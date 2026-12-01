@@ -236,4 +236,50 @@ Amrita Vishwa Vidyapeetham
 
 ---
 
+## Local Development Setup (Day 0)
+
+### 1. Database (PostgreSQL)
+
+Option A — Using Docker:
+```bash
+cp .env.example .env
+# Set POSTGRES_PASSWORD in .env to a strong local-only password.
+docker compose up -d postgres
+```
+
+After starting PostgreSQL, copy `backend/.env.example` to `backend/.env` and set
+`DATABASE_URL` to use the same password. For local PostgreSQL, create a database
+named `missing_piece` and set the appropriate `DATABASE_URL` in `backend/.env`.
+
+### 2. Backend (FastAPI)
+
+```bash
+cd backend
+pip install -r requirements.txt
+cp .env.example .env
+# Seed the 3-store, 12-bay, 6-tech, 30-part, 3-supplier, 20-RO dataset:
+python seed.py
+# Start the API server:
+uvicorn main:app --reload --port 8000
+```
+
+Run backend tests:
+```bash
+cd backend
+set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+pytest -v
+```
+
+### 3. Frontend (React + Vite)
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173` in your browser. Vite proxies `/notes`, `/stalls`, `/checks`, `/plans`, `/bays`, `/events`, `/audit`, and `/scenarios` to `http://localhost:8000`.
+
+---
+
 *Missing Piece – Making every service bay count.*
