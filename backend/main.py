@@ -1,0 +1,49 @@
+from contextlib import asynccontextmanager
+from apscheduler.schedulers.background import BackgroundScheduler
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from database import Base, engine, SessionLocal
+from seed import seed_database
+from spot.night_check import night_check
+from spot.router import router as spot_router
+
+scheduler = BackgroundScheduler()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    with SessionLocal() as db:
+        seed_database(db, reset=False)
+
+    # Schedule night-before check every evening at 19:00
+    if not scheduler.running:
+        scheduler.add_job(night_check, "cron", hour=19, minute=0, id="night_check_job", replace_existing=True)
+        scheduler.start()
+    yield
+    if scheduler.running:
+        scheduler.shutdown(wait=False)
+
+
+app = FastAPI(
+    title="Missing Piece API",
+    description="AI-powered Service Parts Shortage Resolver Agent",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(spot_router, tags=["Phase 1 - Spot"])
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "missing-piece"}

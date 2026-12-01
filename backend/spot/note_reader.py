@@ -1,0 +1,253 @@
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+import difflib
+import json
+import re
+from typing import Any, Dict, List, Optional
+import httpx
+from sqlalchemy.orm import Session
+
+from config import settings
+from database import SessionLocal
+from models import Part
+
+KEYWORD_MAP: Dict[str, str] = {
+    "water pump": "water pump",
+    "pump leak": "water pump",
+    "coolant pump": "water pump",
+    "coolant leak": "water pump",
+    "brake pads": "brake pads",
+    "brake pad": "brake pads",
+    "pads": "brake pads",
+    "squeal": "brake pads",
+    "squealing": "brake pads",
+    "brake rotors": "brake rotors",
+    "brake rotor": "brake rotors",
+    "rotors": "brake rotors",
+    "rotor": "brake rotors",
+    "warped rotor": "brake rotors",
+    "oil filter": "oil filter",
+    "engine oil": "engine oil",
+    "alternator": "alternator",
+    "charging": "alternator",
+    "battery": "battery",
+    "dead battery": "battery",
+    "strut": "strut assembly",
+    "strut assembly": "strut assembly",
+    "shock": "strut assembly",
+}
+
+FUZZY_VOCAB: Dict[str, str] = {
+    "water": "water pump",
+    "pump": "water pump",
+    "coolant": "water pump",
+    "pads": "brake pads",
+    "squeal": "brake pads",
+    "rotor": "brake rotors",
+    "rotors": "brake rotors",
+    "alternator": "alternator",
+    "battery": "battery",
+    "filter": "oil filter",
+    "strut": "strut assembly",
+}
+
+
+def lookup_part(name: str, db: Optional[Session] = None) -> List[Dict[str, str]]:
+    """Tool function for the LLM to look up valid part categories and part numbers."""
+    own_session = db is None
+    session = db or SessionLocal()
+    try:
+        term = f"%{name.strip()}%"
+        rows = (
+            session.query(Part)
+            .filter((Part.category.ilike(term)) | (Part.name.ilike(term)))
+            .limit(10)
+            .all()
+        )
+        return [
+            {"part_no": r.part_no, "category": r.category, "name": r.name}
+            for r in rows
+        ]
+    finally:
+        if own_session:
+            session.close()
+
+
+def keyword_fallback(note: str) -> Dict[str, Any]:
+    """
+    Deterministic keyword + fuzzy spelling fallback when AI is off, times out (>3s),
+    errors, or has <60% confidence.
+    """
+    text = (note or "").lower().strip()
+    if not text:
+        return {"part_category": None, "confidence": 0.0, "read_by": "unrecognized"}
+
+    # 1. Exact phrase / keyword match (longest phrases first)
+    for phrase in sorted(KEYWORD_MAP.keys(), key=len, reverse=True):
+        if phrase in text:
+            return {
+                "part_category": KEYWORD_MAP[phrase],
+                "confidence": 0.85,
+                "read_by": "keywords",
+            }
+
+    # 2. Fuzzy token match for typos like "watr pump leakng"
+    tokens = re.findall(r"[a-z]+", text)
+    vocab_keys = list(FUZZY_VOCAB.keys())
+    for tok in tokens:
+        if len(tok) < 4:
+            continue
+        matches = difflib.get_close_matches(tok, vocab_keys, n=1, cutoff=0.75)
+        if matches:
+            return {
+                "part_category": FUZZY_VOCAB[matches[0]],
+                "confidence": 0.72,
+                "read_by": "keywords",
+            }
+
+    return {"part_category": None, "confidence": 0.0, "read_by": "unrecognized"}
+
+
+def _call_gemini(note: str, db: Session) -> Dict[str, Any]:
+    import google.generativeai as genai
+
+    genai.configure(api_key=settings.GEMINI_API_KEY)
+
+    def lookup_part_tool(name: str) -> str:
+        """Look up matching automotive part categories in the parts catalog."""
+        return json.dumps(lookup_part(name, db=db))
+
+    model = genai.GenerativeModel(
+        model_name=settings.GEMINI_MODEL,
+        tools=[lookup_part_tool],
+        generation_config={"temperature": 0.0},
+    )
+    chat = model.start_chat(enable_automatic_function_calling=True)
+    prompt = (
+        "You are an automotive service assistant. Read this technician's note and "
+        "identify the single primary part category needed. Use the lookup_part_tool "
+        "to verify the category in the catalog. Respond ONLY with valid JSON: "
+        '{"part_category": "<category or null>", "confidence": <0.0 to 1.0>}.\n\n'
+        f'Technician note: "{note}"'
+    )
+    response = chat.send_message(prompt)
+    raw = (response.text or "").strip()
+    match = re.search(r"\{.*\}", raw, re.DOTALL)
+    if not match:
+        raise ValueError(f"Non-JSON response from Gemini: {raw}")
+    parsed = json.loads(match.group(0))
+    return {
+        "part_category": parsed.get("part_category"),
+        "confidence": float(parsed.get("confidence", 0.0)),
+        "read_by": "AI",
+    }
+
+
+def _call_openai(note: str, db: Session) -> Dict[str, Any]:
+    headers = {
+        "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup_part",
+                "description": "Look up part categories and part numbers in the catalog.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                    "required": ["name"],
+                },
+            },
+        }
+    ]
+    messages: List[Dict[str, Any]] = [
+        {
+            "role": "system",
+            "content": (
+                "Identify the primary part category needed from the technician note. "
+                "Use lookup_part to verify. Reply ONLY with JSON: "
+                '{"part_category": "<category or null>", "confidence": <0.0-1.0>}.'
+            ),
+        },
+        {"role": "user", "content": note},
+    ]
+    with httpx.Client(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
+        resp = client.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers=headers,
+            json={
+                "model": settings.OPENAI_MODEL,
+                "temperature": 0,
+                "messages": messages,
+                "tools": tools,
+            },
+        )
+        resp.raise_for_status()
+        msg = resp.json()["choices"][0]["message"]
+
+        if msg.get("tool_calls"):
+            messages.append(msg)
+            for tc in msg["tool_calls"]:
+                args = json.loads(tc["function"]["arguments"])
+                tool_result = lookup_part(args.get("name", ""), db=db)
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": json.dumps(tool_result),
+                    }
+                )
+            resp2 = client.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers=headers,
+                json={
+                    "model": settings.OPENAI_MODEL,
+                    "temperature": 0,
+                    "messages": messages,
+                },
+            )
+            resp2.raise_for_status()
+            msg = resp2.json()["choices"][0]["message"]
+
+    raw = (msg.get("content") or "").strip()
+    match = re.search(r"\{.*\}", raw, re.DOTALL)
+    if not match:
+        raise ValueError(f"Non-JSON response from OpenAI: {raw}")
+    parsed = json.loads(match.group(0))
+    return {
+        "part_category": parsed.get("part_category"),
+        "confidence": float(parsed.get("confidence", 0.0)),
+        "read_by": "AI",
+    }
+
+
+def read_note(note: str, db: Optional[Session] = None) -> Dict[str, Any]:
+    """
+    Read a technician's note using the LLM (with lookup_part tool, temperature 0,
+    3-second timeout). Falls back to keyword rules if AI is disabled, errors,
+    times out, or returns < 60% confidence.
+    """
+    if not settings.LLM_ENABLED or (not settings.GEMINI_API_KEY and not settings.OPENAI_API_KEY):
+        return keyword_fallback(note)
+
+    own_session = db is None
+    session = db or SessionLocal()
+    try:
+        def _invoke() -> Dict[str, Any]:
+            if settings.GEMINI_API_KEY:
+                return _call_gemini(note, session)
+            return _call_openai(note, session)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(_invoke)
+            result = future.result(timeout=settings.LLM_TIMEOUT_SECONDS)
+
+        if result.get("part_category") and float(result.get("confidence", 0.0)) >= 0.60:
+            return result
+        return keyword_fallback(note)
+    except (FuturesTimeoutError, Exception):
+        return keyword_fallback(note)
+    finally:
+        if own_session:
+            session.close()
