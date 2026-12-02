@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from config import settings
@@ -10,6 +10,27 @@ if settings.DATABASE_URL.startswith("sqlite"):
 engine = create_engine(settings.DATABASE_URL, connect_args=connect_args)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+
+_ADDITIVE_COLUMNS = {
+    "stalls": {
+        "confidence": "DOUBLE PRECISION" if not settings.DATABASE_URL.startswith("sqlite") else "REAL",
+        "note_category": "TEXT",
+    },
+}
+
+
+def ensure_columns() -> None:
+    """Add any missing columns listed in _ADDITIVE_COLUMNS (safe to run repeatedly)."""
+    insp = inspect(engine)
+    existing_tables = set(insp.get_table_names())
+    with engine.begin() as conn:
+        for table, columns in _ADDITIVE_COLUMNS.items():
+            if table not in existing_tables:
+                continue
+            present = {c["name"] for c in insp.get_columns(table)}
+            for name, col_type in columns.items():
+                if name not in present:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {col_type}"))
 
 
 def get_db():

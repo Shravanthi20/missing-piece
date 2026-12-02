@@ -1,0 +1,36 @@
+# Missing Piece · Documentation
+
+> **No service bay should sit idle waiting for a part.**
+> An AI agent that spots a stalled repair, finds the right part across stores and suppliers, and re-plans the bays, with one tap from the service manager.
+
+TEK-QUBIT: Women of Impact 2026 · Theme 1: AI & Automation · Team ImaginAI (Shravanthi S, Saravana Priyaa C R)
+
+## Documents
+
+| # | Document | Audience | Summary |
+|---|----------|----------|---------|
+| 1 | [Problem and solution](01-problem-and-solution.md) | Everyone | Why a missing part freezes a $1,000-a-day bay, and the Spot → Source → Re-plan answer |
+| 2 | [Architecture](02-architecture.md) | Engineering | Layers, components, end-to-end sequence, event queue and fail-safe design |
+| 3 | [Data model](03-data-model.md) | Engineering | Tables, columns, relationships and seed data |
+| 4 | [API contracts](04-api-contracts.md) | Engineering | Endpoints and the Stall and Option hand-over objects |
+| 5 | [Technical design specification](05-technical-design.md) | Engineering | Detailed design of Spot, Source, Re-plan and Trust, with acceptance criteria and risks |
+| 6 | [UI guide](06-ui-guide.md) | Design, engineering | Screens, design system and interface rules |
+| 7 | [Setup and runbook](07-setup-and-runbook.md) | Engineering | Local setup, configuration and troubleshooting |
+| 8 | [Testing and validation](08-testing-and-validation.md) | Engineering, QA | Automated tests, edge-case matrix and the 50-scenario evaluation |
+| 9 | [Demo script](09-demo-script.md) | Presenters | The 2-minute walkthrough with recovery steps |
+| 10 | [Decision log](10-decisions.md) | Engineering | Architecture decision records |
+
+## Component status
+
+| Component | Scope | Status |
+|-----------|-------|--------|
+| Platform | Repository, schema, seed data, application shell, API contracts | Complete |
+| Spot | Note interpretation, VIN fitment, stock check, night-before check, Stuck screen | Complete |
+| Source | Option collection, total-cost ranking, stock locking, Found screen | Designed |
+| Re-plan | CP-SAT scheduling, event handling, Moving screen | Designed |
+| Trust | Approval gate, audit log, event queue, scenario evaluation | Designed · runtime AI switch complete |
+
+## Guiding principle
+
+**Maths decides. AI explains. Humans approve. The system executes.**
+Every number (cost, ranking, schedule) comes from deterministic code. The language model reads unstructured notes and writes plain-language explanations; it never changes a number. Nothing is ordered, moved or sent until the manager approves.

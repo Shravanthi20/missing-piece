@@ -114,6 +114,8 @@ CREATE TABLE IF NOT EXISTS stalls (
     missing JSONB NOT NULL DEFAULT '[]'::jsonb,
     held JSONB NOT NULL DEFAULT '[]'::jsonb,
     read_by TEXT NOT NULL DEFAULT 'AI',
+    confidence DOUBLE PRECISION,
+    note_category TEXT,
     status TEXT NOT NULL DEFAULT 'open',
     flagged_at TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP

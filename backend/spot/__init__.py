@@ -1,1 +1,1 @@
-"""Phase 1 (Spot): catch the stall."""
+"""Spot: catch the stall."""

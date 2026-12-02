@@ -29,7 +29,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Missing Piece API",
     description="AI-powered Service Parts Shortage Resolver Agent",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 
@@ -41,7 +41,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(spot_router, tags=["Phase 1 - Spot"])
+app.include_router(spot_router, tags=["Spot"])
 
 
 @app.get("/health")

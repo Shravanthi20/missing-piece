@@ -89,7 +89,11 @@ def fit_part(vin: str, category: str, db: Optional[Session] = None) -> Optional[
     own_session = db is None
     session = db or SessionLocal()
     try:
-        vehicle = decode_vin(vin, db=session)
+        try:
+            vehicle = decode_vin(vin, db=session)
+        except Exception:  # noqa: BLE001 - offline or bad VIN: no fit, a person checks
+            session.rollback()
+            return None
         make = vehicle["Make"]
         model = vehicle["Model"]
         year = int(vehicle["ModelYear"])

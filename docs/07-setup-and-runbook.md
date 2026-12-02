@@ -1,0 +1,96 @@
+# 7 · Setup and runbook
+
+## Prerequisites
+
+| Tool | Version |
+|------|---------|
+| Python | 3.11+ |
+| Node.js | 18+ |
+| PostgreSQL | 16 (Docker or a local install) |
+| Docker Desktop | optional, for Postgres and Redis |
+
+## 1. Database
+
+**Option A: Docker**
+
+```powershell
+Copy-Item .env.example .env       # then set POSTGRES_PASSWORD in .env
+docker compose up -d postgres
+```
+
+**Option B: local PostgreSQL**
+
+Create a database called `missing_piece` and note the `postgres` user's password.
+
+**Option C: no Postgres (quick look only)**
+
+Set `DATABASE_URL=sqlite:///./missing_piece.db` in `backend/.env`. Everything in Spot works; the Source row-lock test needs Postgres.
+
+## 2. Backend
+
+```powershell
+cd backend
+pip install -r requirements.txt
+Copy-Item .env.example .env       # set DATABASE_URL (and an LLM key if you have one)
+python seed.py                    # drop and reload the demo data
+uvicorn main:app --reload --port 8000
+```
+
+API docs: http://localhost:8000/docs. On start-up the server creates any missing tables and seeds an empty database, so `python seed.py` is only needed to reset.
+
+## 3. Frontend
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Open http://localhost:5173. Vite proxies the API paths to port 8000.
+
+## Environment variables (`backend/.env`)
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `DATABASE_URL` | `postgresql://postgres:postgres@localhost:5432/missing_piece` | SQLAlchemy URL |
+| `LLM_ENABLED` | `true` | Master switch for the AI layer |
+| `LLM_TIMEOUT_SECONDS` | `3.0` | AI time budget before the fallback answers |
+| `GEMINI_API_KEY` | empty | Used first if set |
+| `OPENAI_API_KEY` | empty | Used if no Gemini key |
+| `GEMINI_MODEL` / `OPENAI_MODEL` | `gemini-2.0-flash` / `gpt-4o-mini` | Model names |
+| `IDLE_BAY_COST_PER_HOUR` | `125.0` | $ per idle bay-hour |
+| `LOANER_CAR_COST` | `50.0` | Wait cost when a promise is missed |
+| `DEMO_MODE` | `true` | Enables `POST /demo/reset`; set `false` outside demos |
+
+`backend/.env` is loaded from the backend folder wherever you start the server. Never commit `.env` files (they are in `.gitignore`).
+
+## Tests
+
+```powershell
+cd backend
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
+python -m pytest -q
+```
+
+Tests use their own SQLite file and switch the AI off, so they need no network or keys.
+
+```powershell
+cd frontend
+npm run build
+```
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---------|-----|
+| `password authentication failed for user "postgres"` on start-up | The password in `DATABASE_URL` doesn't match your Postgres. Use the password you set for Docker (`.env`) or for your local install |
+| `connection refused` on port 5432 | Postgres isn't running: `docker compose up -d postgres`, or start the Windows service `postgresql-x64-*` |
+| Screen says "Can't reach the API" | The backend isn't on port 8000; start `uvicorn` |
+| `column stalls.confidence does not exist` | An old database; restart the server (it adds the column) or run `python seed.py` |
+| Note always "Read by keyword rules" | No LLM key, or the AI switch is off. That's expected; it's the fail-safe |
+| Blank page after editing many files at once | Vite cached a half-written file; restart `npm run dev` |
+| Night check shows no warnings | It checks **tomorrow**; seed data dates are relative to the day you seeded. Reset the demo data |
+
+## Resetting for a rehearsal
+
+Tap **Reset demo data** in the sidebar, or `POST /demo/reset`, or `python seed.py`.

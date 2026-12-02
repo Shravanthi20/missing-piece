@@ -3,7 +3,7 @@
 from datetime import date, datetime, time, timedelta
 from sqlalchemy.orm import Session
 
-from database import Base, engine, SessionLocal
+from database import Base, SessionLocal, engine, ensure_columns
 from models import (
     Alternative,
     Bay,
@@ -22,6 +22,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
     if reset:
         Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
+    ensure_columns()
 
     if db.query(Store).count() > 0:
         return
@@ -167,7 +168,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
     db.add_all(parts)
     db.flush()
 
-    # Approved alternative example for Phase 2
+    # Approved alternative example for Source
     db.add(Alternative(part_no="TOY-WP-2021", alt_part_no="CAM-WP-2021", approved=False))
 
     # 7. Stock across the 3 stores

@@ -79,15 +79,16 @@ def keyword_fallback(note: str) -> Dict[str, Any]:
     """
     text = (note or "").lower().strip()
     if not text:
-        return {"part_category": None, "confidence": 0.0, "read_by": "unrecognized"}
+        return {"part_category": None, "confidence": 0.0, "read_by": "unrecognized", "evidence": None}
 
     # 1. Exact phrase / keyword match (longest phrases first)
     for phrase in sorted(KEYWORD_MAP.keys(), key=len, reverse=True):
-        if phrase in text:
+        if re.search(r"\b" + re.escape(phrase), text):
             return {
                 "part_category": KEYWORD_MAP[phrase],
                 "confidence": 0.85,
                 "read_by": "keywords",
+                "evidence": phrase,
             }
 
     # 2. Fuzzy token match for typos like "watr pump leakng"
@@ -102,9 +103,25 @@ def keyword_fallback(note: str) -> Dict[str, Any]:
                 "part_category": FUZZY_VOCAB[matches[0]],
                 "confidence": 0.72,
                 "read_by": "keywords",
+                "evidence": f"{tok} ≈ {matches[0]}",
             }
 
-    return {"part_category": None, "confidence": 0.0, "read_by": "unrecognized"}
+    return {"part_category": None, "confidence": 0.0, "read_by": "unrecognized", "evidence": None}
+
+
+def llm_provider() -> Optional[str]:
+    """Which LLM would be used right now, or None when the AI layer is off."""
+    if not settings.LLM_ENABLED:
+        return None
+    if settings.GEMINI_API_KEY:
+        return "gemini"
+    if settings.OPENAI_API_KEY:
+        return "openai"
+    return None
+
+
+# One long-lived pool so a slow LLM call never blocks the request past the timeout.
+_LLM_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="llm")
 
 
 def _call_gemini(note: str, db: Session) -> Dict[str, Any]:
@@ -226,28 +243,47 @@ def read_note(note: str, db: Optional[Session] = None) -> Dict[str, Any]:
     """
     Read a technician's note using the LLM (with lookup_part tool, temperature 0,
     3-second timeout). Falls back to keyword rules if AI is disabled, errors,
-    times out, or returns < 60% confidence.
+    times out, or returns < 60% confidence. The result says why in `fallback_reason`.
     """
-    if not settings.LLM_ENABLED or (not settings.GEMINI_API_KEY and not settings.OPENAI_API_KEY):
-        return keyword_fallback(note)
+    provider = llm_provider()
+    if provider is None:
+        result = keyword_fallback(note)
+        result["fallback_reason"] = "AI switched off" if not settings.LLM_ENABLED else "No LLM API key"
+        return result
 
     own_session = db is None
     session = db or SessionLocal()
     try:
         def _invoke() -> Dict[str, Any]:
-            if settings.GEMINI_API_KEY:
-                return _call_gemini(note, session)
-            return _call_openai(note, session)
+            # The tool runs on the worker thread, so give it its own session.
+            with SessionLocal() as tool_db:
+                if provider == "gemini":
+                    return _call_gemini(note, tool_db)
+                return _call_openai(note, tool_db)
 
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(_invoke)
+        future = _LLM_POOL.submit(_invoke)
+        try:
             result = future.result(timeout=settings.LLM_TIMEOUT_SECONDS)
+        except FuturesTimeoutError:
+            future.cancel()
+            fb = keyword_fallback(note)
+            fb["fallback_reason"] = f"AI took longer than {settings.LLM_TIMEOUT_SECONDS:g}s"
+            return fb
 
-        if result.get("part_category") and float(result.get("confidence", 0.0)) >= 0.60:
-            return result
-        return keyword_fallback(note)
-    except (FuturesTimeoutError, Exception):
-        return keyword_fallback(note)
+        category = result.get("part_category")
+        if category and str(category).lower() not in ("null", "none"):
+            if float(result.get("confidence", 0.0)) >= 0.60:
+                result["part_category"] = str(category).lower().strip()
+                result.setdefault("evidence", None)
+                result["fallback_reason"] = None
+                return result
+        fb = keyword_fallback(note)
+        fb["fallback_reason"] = "AI less than 60% confident"
+        return fb
+    except Exception as exc:  # noqa: BLE001 - any AI failure must fall back, never 500
+        fb = keyword_fallback(note)
+        fb["fallback_reason"] = f"AI error ({type(exc).__name__})"
+        return fb
     finally:
         if own_session:
             session.close()

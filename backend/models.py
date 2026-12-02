@@ -152,6 +152,8 @@ class Stall(Base):
     missing = Column(JSON, nullable=False, default=list)
     held = Column(JSON, nullable=False, default=list)
     read_by = Column(Text, nullable=False, default="AI")
+    confidence = Column(Float, nullable=True)
+    note_category = Column(Text, nullable=True)
     status = Column(Text, nullable=False, default="open")
     flagged_at = Column(Text, nullable=False, default="")
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

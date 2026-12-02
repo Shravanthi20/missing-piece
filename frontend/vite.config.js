@@ -1,20 +1,27 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+const API = "http://localhost:8000";
+const apiPaths = [
+  "/notes",
+  "/stalls",
+  "/checks",
+  "/board",
+  "/repair-orders",
+  "/system",
+  "/demo",
+  "/plans",
+  "/bays",
+  "/events",
+  "/audit",
+  "/scenarios",
+  "/health",
+];
+
 export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
-    proxy: {
-      "/notes": "http://localhost:8000",
-      "/stalls": "http://localhost:8000",
-      "/checks": "http://localhost:8000",
-      "/plans": "http://localhost:8000",
-      "/bays": "http://localhost:8000",
-      "/events": "http://localhost:8000",
-      "/audit": "http://localhost:8000",
-      "/scenarios": "http://localhost:8000",
-      "/health": "http://localhost:8000"
-    }
-  }
+    proxy: Object.fromEntries(apiPaths.map((p) => [p, API])),
+  },
 });

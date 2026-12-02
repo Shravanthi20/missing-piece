@@ -10,7 +10,7 @@ def check_stock(
 ) -> Dict[str, Any]:
     """
     Split part_nos into 'held' (in stock after reservations) and 'missing' (zero left).
-    Held parts on a stall are a soft hold; Phase 2's reserve() makes it final after approval.
+    Held parts on a stall are a soft hold; Source's reserve() makes it final after approval.
     """
     own_session = db is None
     session = db or SessionLocal()

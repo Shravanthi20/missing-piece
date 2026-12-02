@@ -15,10 +15,11 @@ class PartStatusItem(BaseModel):
     name: str
     status: str  # "0 in stock" | "In stock · held" | "needs a person to check"
     available_qty: int = 0
+    source: str = ""  # why this part is on the stall: "Tech note" or the job type
 
 
 class StallOut(BaseModel):
-    """Hand-over object from Phase 1 (Spot) to Phase 2 (Source) and Screen 1 (Stuck)."""
+    """Hand-over object from Spot to Source and Screen 1 (Stuck)."""
     id: int
     ro_id: int
     bay: str
@@ -31,10 +32,70 @@ class StallOut(BaseModel):
     parts_detail: List[PartStatusItem] = Field(default_factory=list)
     read_by: str = "AI"
     confidence: Optional[float] = None
+    note_category: Optional[str] = None
     needs_human_check: bool = False
     flagged_at: str = ""
     status: str = "open"
     created_at: Optional[datetime] = None
+    # Extra context for Screen 1 (Stuck); Source only needs the fields above.
+    store_id: int = 0
+    store_name: str = ""
+    job_type: str = ""
+    customer_name: str = ""
+    promised_at: Optional[datetime] = None
+    idle_cost_per_hour: float = 125.0
+    # Only on the POST /notes response
+    processing_ms: Optional[int] = None
+    evidence: Optional[str] = None
+    fallback_reason: Optional[str] = None
+
+
+class BayCard(BaseModel):
+    bay_id: int
+    bay: str
+    status: str  # "blocked" | "working" | "booked" | "free"
+    ro_id: Optional[int] = None
+    job_type: Optional[str] = None
+    customer_name: Optional[str] = None
+    vehicle_label: Optional[str] = None
+    tech_name: Optional[str] = None
+    promised_at: Optional[datetime] = None
+    stall_id: Optional[int] = None
+    queue: List[int] = Field(default_factory=list)
+
+
+class BoardOut(BaseModel):
+    store_id: int
+    store_name: str
+    bays: List[BayCard]
+
+
+class RepairOrderOut(BaseModel):
+    id: int
+    store_id: int
+    bay: str
+    job_type: str
+    customer_name: str
+    vehicle_label: str
+    vin: str
+    tech_name: str
+    status: str
+    scheduled_date: date_type
+    promised_at: datetime
+    duration_minutes: int
+
+
+class SystemStatus(BaseModel):
+    llm_enabled: bool
+    llm_provider: Optional[str]
+    llm_timeout_seconds: float
+    database: str
+    demo_mode: bool
+    idle_bay_cost_per_hour: float
+
+
+class LlmToggleIn(BaseModel):
+    enabled: bool
 
 
 class NightWarningOut(BaseModel):
@@ -66,7 +127,7 @@ class NightCheckOut(BaseModel):
 
 
 class OptionOut(BaseModel):
-    """Shared contract for Phase 2 (Source) -> Phase 3 & 4."""
+    """Shared contract for Source -> Re-plan & 4."""
     rank: int
     source: str
     part_no: str
