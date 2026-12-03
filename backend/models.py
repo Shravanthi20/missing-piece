@@ -160,6 +160,27 @@ class Stall(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+class AppState(Base):
+    """Small key/value settings the app keeps between restarts (e.g. the demo clock offset)."""
+
+    __tablename__ = "app_state"
+
+    key = Column(Text, primary_key=True)
+    value = Column(Text, nullable=False)
+
+
+class Schedule(Base):
+    """One re-plan of a store's day (Re-plan). The newest row per store is the live plan."""
+
+    __tablename__ = "schedules"
+
+    id = Column(Integer, primary_key=True, index=True)
+    store_id = Column(Integer, ForeignKey("stores.id"), nullable=False, index=True)
+    reason = Column(Text, nullable=False)
+    schedule = Column(JSON, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class Alternative(Base):
     __tablename__ = "alternatives"
 

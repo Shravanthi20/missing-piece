@@ -359,13 +359,22 @@ function ConfirmSheet({ picks, plan, onCancel, onConfirm, busy }) {
               <small>Everyone on the floor can see the bay is sorted.</small>
             </span>
           </li>
-          <li className="later">
+          <li>
             <span className="step-dot">
               <Icon.Calendar width={14} height={14} />
             </span>
             <span>
-              <strong>Next: re-plan the bays and text {plan.customer_name} a new pickup time</strong>
-              <small>Coming in the Moving step.</small>
+              <strong>Re-plan the bays around the part's arrival</strong>
+              <small>Waiting work moves into {plan.bay} so nobody stands idle, and {plan.customer_name} gets a new pickup time.</small>
+            </span>
+          </li>
+          <li className="later">
+            <span className="step-dot">
+              <Icon.Send width={14} height={14} />
+            </span>
+            <span>
+              <strong>Text {plan.customer_name} the new pickup time</strong>
+              <small>Coming next.</small>
             </span>
           </li>
         </ol>
@@ -530,7 +539,11 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
             </h1>
             <p className="hero-sub">
               {firstPick.eta_hours != null
-                ? `Arrives ${fmtTime(firstPick.arrives_at)}. ${stall.bay} now shows “Part coming”, so nobody chases it twice.`
+                ? `Arrives ${fmtTime(firstPick.arrives_at)}. ${
+                    plan.pickup_at
+                      ? `The bays are re-planned: ${stall.customer_name}'s car is ready at ${fmtTime(plan.pickup_at)}.`
+                      : `${stall.bay} now shows “Part coming”, so nobody chases it twice.`
+                  }`
                 : `${stall.bay} now shows “Part coming”. Call the supplier to confirm the delivery time.`}
             </p>
             <div className="hero-actions">

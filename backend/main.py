@@ -8,6 +8,8 @@ from seed import seed_database
 from spot.night_check import night_check
 from spot.router import router as spot_router
 from source.router import router as source_router
+from replan.router import router as replan_router
+from customer.router import router as customer_router
 
 scheduler = BackgroundScheduler()
 
@@ -44,6 +46,8 @@ app.add_middleware(
 
 app.include_router(spot_router, tags=["Spot"])
 app.include_router(source_router, tags=["Source"])
+app.include_router(replan_router, tags=["Re-plan"])
+app.include_router(customer_router, tags=["Customer"])
 
 
 @app.get("/health")

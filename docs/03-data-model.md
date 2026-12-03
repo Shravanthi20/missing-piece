@@ -192,11 +192,11 @@ erDiagram
 |------|------:|------------|
 | Stores | 3 | Store A Downtown (home), Store B sister store (22.5 km), Store C Westside (45 km) |
 | Bays | 12 | 4 per store |
-| Technicians | 6 | Ravi, Maya and Carlos at Store A; Elena and Marcus at B; Priya at C |
+| Technicians | 7 | Ravi, Maya, Carlos and Omar at Store A; Elena and Marcus at B; Priya at C |
 | Vehicles | 6 | Sarah's 2021 RAV4 2.5L `2T3F1RFV5MW204521`, a 2015 RAV4 for the "different year" test, plus a CR-V, F-150, Camry and Outback |
 | Parts | 30 | Per make, model, year range and engine |
 | Suppliers | 3 | Supplier A, B (no delivery time) and C, across 4 price rows |
-| Repair orders | 20 | RO #4521 is Sarah's SUV in Bay 3 (brake job, promised 1 PM) |
+| Repair orders | 21 | RO #4521 is Sarah's SUV in Bay 3 (brake job, promised 1 PM) |
 
 **The demo hinge:** Store A has **0** water pumps `TOY-WP-2021` but 4 pads and 4 rotors. The sister store has 2 water pumps. Store C has none, so Source ranks the sister store ($335) first and Supplier A ($730) second, with Supplier B (no delivery time) last.
 

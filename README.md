@@ -105,7 +105,7 @@ flowchart LR
 | Foundation: repo, database schema, seed data, app shell, API contracts | ✅ Done |
 | **Spot**: note reading, VIN fitment, stock check, night-before check, Stuck screen | ✅ Done, 11 automated tests |
 | **Source**: options, scoring, stock locks, order keys, AI explanation, Found screen | ✅ Done, 19 automated tests (4 need PostgreSQL) |
-| **Re-plan**: OR-Tools scheduler, no-shows, walk-ins, Moving screen | 🛠 Specified; the Moving screen already draws today's live bookings |
+| **Re-plan**: OR-Tools scheduler, approval re-plan, no-shows, walk-ins, late parts, Moving screen | ✅ Done, 31 automated tests |
 | **Trust**: approval gate, audit log, event queue, 50-scenario test | 🛠 Specified; the live AI on/off switch is built |
 
 ### The Stuck screen
@@ -176,7 +176,7 @@ Tests use their own SQLite file and switch the AI off, so they need no network o
 
 ## Demo data
 
-A made-up dealer group: **3 stores, 12 bays, 6 technicians** with skills and shifts, **30 parts**, **3 suppliers** and **20 repair orders**.
+A made-up dealer group: **3 stores, 12 bays, 7 technicians** with skills and shifts, **30 parts**, **3 suppliers** and **21 repair orders**. Store A's four bays are all busy in the morning (Bay 4: Grace's suspension repair with Omar), so while Sarah's water pump is on its way, Bay 3 is the only bay that can take waiting work.
 The hero case is **RO #4521**: Sarah's 2021 Toyota RAV4 2.5L in Bay 3 for a brake job, promised at 1:00 PM. The home store has no water pump for it; the sister store has two.
 
 ## API

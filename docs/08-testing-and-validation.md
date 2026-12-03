@@ -6,7 +6,7 @@
 |-------|-------|---------|
 | Spot | `backend/tests/test_spot.py` (11 tests) | SQLite, AI off |
 | Source | `backend/tests/test_source.py` (19 tests) | SQLite; the 4 lock tests need PostgreSQL via `TEST_POSTGRES_URL` and are skipped without it |
-| Re-plan | `backend/tests/test_replan.py` (to build) | SQLite |
+| Re-plan | `backend/tests/test_replan.py` (31 tests, 20 of them random days) | SQLite |
 | Trust | `backend/tests/test_trust.py` (to build) | PostgreSQL |
 
 Run: `cd backend; $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD="1"; python -m pytest -q`
@@ -37,8 +37,8 @@ TEST_POSTGRES_URL=postgresql://<user>@localhost:5432/missing_piece_test python -
 | Sister store sold out | Next option wins | Source | `test_sister_store_sold_out_supplier_a_wins`, `test_approve_falls_back_when_the_sister_store_runs_out` |
 | Double tap on Approve | One order | Source | `test_approve_reserves_once_and_freezes_the_plan`, `test_pg_double_tap_same_order_key` |
 | AI changes a number | Template used instead | Source | `test_ai_explanation_is_used_only_if_it_keeps_the_numbers` |
-| Tech without the skill | Never assigned | Re-plan | to build (20 random cases) |
-| No-show / walk-in / late part | Sensible new plan | Re-plan | to build |
+| Tech without the skill | Never assigned | Re-plan | `test_random_days_never_break_skills_bays_or_shifts` (20 random days) |
+| No-show / walk-in / late part | Sensible new plan | Re-plan | `test_no_show_frees_the_slot_and_waiting_work_moves_up`, `test_walk_in_is_slotted_into_free_time_with_a_skilled_technician`, `test_late_part_moves_the_restart_and_the_pickup`, `test_a_part_too_late_for_today_is_reported_not_squeezed_in` |
 | Failure after Approve | Full rollback, logged | Trust | to build |
 
 ## The 50-scenario test

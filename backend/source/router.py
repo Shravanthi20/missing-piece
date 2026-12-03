@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+import clock
 from config import settings
 from database import get_db
 from models import Bay, Part, Plan, RepairOrder, Stall, Store, Vehicle
@@ -14,18 +15,18 @@ from source.explain import explain
 from source.options import option_reason, ranked_options
 from source.reserve import OutOfStock, reserve
 from spot.note_reader import llm_provider
+from replan.service import latest_schedule, replan
 
 router = APIRouter()
 
 PENDING_AFTER_APPROVAL = [
-    "Re-plan the bays with the part's arrival time (Phase 3)",
     "Text the customer and write the audit log (Phase 4)",
 ]
 
 
 def _now() -> datetime:
     """The current local time (tests pin it)."""
-    return datetime.now().replace(second=0, microsecond=0)
+    return clock.now()
 
 
 def reference_time(stall: Stall, ro: RepairOrder) -> datetime:
@@ -114,6 +115,7 @@ def _plan_out(plan: Optional[Plan], stall: Stall, ro, bay, store, vehicle) -> Pl
         options=groups[0]["options"] if groups else [],
         parts=groups,
         chosen=chosen,
+        pickup_at=((plan.schedule or {}).get("pickups", {}).get(str(ro.id)) if plan else None),
     )
 
 
@@ -286,6 +288,17 @@ def approve_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Sess
     # only, so the stall moves from "Stuck" to "Parts on the way" (GET /sourcing).
     for stall in db.query(Stall).filter(Stall.ro_id == plan.ro_id, Stall.status == "open").all():
         stall.status = "sourced"
+    # Re-plan the bays with the part's arrival time. If the scheduler fails, the part is still
+    # reserved and the old plan stays; the response says so rather than undoing the order.
+    ro = db.query(RepairOrder).filter(RepairOrder.id == plan.ro_id).first()
+    pickup_at, changes, replanned = None, [], False
+    try:
+        schedule = replan(ro.store_id, f"approved plan #{plan.id}", db, plan=plan, commit=False)
+        pickup = schedule["pickups"].get(str(plan.ro_id))
+        pickup_at = datetime.fromisoformat(pickup) if pickup else None
+        changes, replanned = schedule["changes"], True
+    except Exception:  # noqa: BLE001 - never lose an approval because the re-plan failed
+        changes = ["The bays could not be re-planned automatically; plan them by hand."]
     db.commit()
     return ApproveOut(
         plan_id=plan.id,
@@ -294,6 +307,9 @@ def approve_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Sess
         reservations=reservations,
         chosen=chosen,
         pending_steps=PENDING_AFTER_APPROVAL,
+        replanned=replanned,
+        pickup_at=pickup_at,
+        changes=changes,
     )
 
 
@@ -315,12 +331,15 @@ def parts_on_the_way(store_id: Optional[int] = None, db: Session = Depends(get_d
         decision = (plan.chosen_option or {}) if plan else {}
         chosen = decision.get("options", [])
         arrivals = [c["arrives_at"] for c in chosen if c.get("arrives_at")]
+        live = latest_schedule(ro.store_id, db)
+        pickup = (live.schedule.get("pickups", {}).get(str(ro.id)) if live else None) or None
         out.append(
             OnTheWayOut(
                 stall=_build_stall_out(stall, db),
                 plan_id=plan.id if plan else None,
                 approved_by=decision.get("approved_by", ""),
                 approved_at=decision.get("approved_at"),
+                pickup_at=pickup,
                 arrives_at=max(arrivals) if arrivals and len(arrivals) == len(chosen) else None,
                 chosen=chosen,
             )

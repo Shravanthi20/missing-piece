@@ -3150,3 +3150,668 @@ kbd {
 .agent-steps.static li {
   animation-fill-mode: backwards;
 }
+
+/* ===================== Moving (Re-plan) ===================== */
+
+.moving-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 24px;
+  align-items: start;
+}
+
+.moving-main {
+  min-width: 0;
+}
+
+.changes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.changes li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  background: var(--mp-card);
+  border: 1px solid var(--mp-border-soft);
+  font-size: 15px;
+  color: var(--mp-text-2);
+  animation: fade-up 0.45s var(--ease) backwards;
+}
+
+.changes li.is-first {
+  color: var(--mp-text);
+  border-color: var(--mp-tint-border-strong);
+  background: var(--ai-card-bg);
+}
+
+.change-dot {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--mp-recessed);
+  color: var(--mp-text-3);
+}
+
+.is-first .change-dot {
+  background: var(--ai-gradient);
+  color: #fff;
+}
+
+/* Timeline */
+.tline-card {
+  padding: 18px 18px 14px;
+  overflow-x: auto;
+}
+
+.tline {
+  min-width: 760px;
+}
+
+.tline-scale,
+.tline-body {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+}
+
+.tline-scale > div {
+  position: relative;
+  height: 22px;
+  font-size: 12px;
+  color: var(--mp-text-3);
+}
+
+.tline-scale > div span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.tline-names span {
+  display: flex;
+  align-items: center;
+  font-weight: 600;
+}
+
+.tline-tracks {
+  position: relative;
+}
+
+.tline-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--mp-border-soft);
+}
+
+.tline-row:first-child {
+  border-top: none;
+}
+
+.tline-hour {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dashed var(--mp-border-soft);
+}
+
+.tline-now {
+  position: absolute;
+  top: -6px;
+  bottom: 0;
+  border-left: 2px solid var(--mp-accent-text);
+  z-index: 3;
+}
+
+.tline-now em {
+  position: absolute;
+  top: -16px;
+  left: 4px;
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--mp-accent-text);
+}
+
+.tline-job {
+  position: absolute;
+  border-radius: 10px;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
+  transition: left 0.7s var(--ease), top 0.7s var(--ease), width 0.7s var(--ease), box-shadow 0.2s, transform 0.2s;
+  animation: fade 0.4s ease;
+  z-index: 2;
+}
+
+.tline-job:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.3);
+  z-index: 4;
+}
+
+.tline-job strong {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tline-job span,
+.tline-job small {
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tline-job.is-restart {
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.14) 25%, transparent 25%, transparent 50%, rgba(255, 255, 255, 0.14) 50%, rgba(255, 255, 255, 0.14) 75%, transparent 75%);
+  background-size: 14px 14px;
+}
+
+.tline-job.is-moved {
+  box-shadow: 0 0 0 2px var(--mp-accent-text), 0 8px 22px rgba(37, 99, 235, 0.35);
+}
+
+.tline-job.is-late::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--error-icon);
+}
+
+.tline-job.is-fixed {
+  opacity: 0.75;
+}
+
+.tline-job.is-stuck {
+  outline: 2px dashed var(--error-icon);
+}
+
+.tline-tag {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  background: rgba(255, 255, 255, 0.92);
+  color: #1d4ed8;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.tline-tag.tag-quiet {
+  color: var(--gray-700);
+}
+
+.tline-arrival {
+  position: absolute;
+  z-index: 3;
+  transform: translateX(-50%);
+  transition: left 0.7s var(--ease), top 0.7s var(--ease);
+}
+
+.tline-arrival i,
+.tl-diamond {
+  display: block;
+  width: 12px;
+  height: 12px;
+  background: var(--warning-icon);
+  transform: rotate(45deg);
+  border-radius: 2px;
+  box-shadow: 0 0 0 3px var(--mp-card);
+}
+
+.tline-arrival i {
+  margin: -6px auto 0;
+}
+
+.tline-arrival em {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--warning-text);
+  background: var(--mp-card);
+  padding: 1px 6px;
+  border-radius: 6px;
+}
+
+.legend .sw.job-oil,
+.legend .sw.job-brake,
+.legend .sw.job-battery {
+  border-radius: 3px;
+}
+
+.tl-diamond {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  box-shadow: none;
+}
+
+.waiting-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.waiting-item {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--mp-border-soft);
+  background: var(--mp-card);
+}
+
+.waiting-item small {
+  display: block;
+  color: var(--mp-text-3);
+  font-size: 13px;
+}
+
+.pickups {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pickups li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid var(--mp-border-soft);
+  animation: fade-up 0.4s var(--ease) backwards;
+}
+
+.pickups li:first-child {
+  border-top: none;
+}
+
+.pickups small {
+  display: block;
+  font-size: 12px;
+  color: var(--mp-text-3);
+}
+
+.pickup-time {
+  text-align: right;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pickup-time .late {
+  color: var(--error-text);
+}
+
+.pickup-time .ok {
+  color: var(--success-text);
+}
+
+.events .event {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--mp-border-soft);
+}
+
+.event-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.event-row .field {
+  flex: 1;
+  min-width: 0;
+}
+
+.event-row .btn {
+  padding: 11px 14px;
+  font-size: 14px;
+}
+
+.event-what {
+  flex: 1;
+  font-size: 14px;
+  color: var(--mp-text-2);
+}
+
+@media (max-width: 1080px) {
+  .moving-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Timeline refinements: marker band, corner dots, "now" label below */
+.tline-now {
+  top: 0;
+  bottom: -18px;
+}
+
+.tline-now em {
+  top: auto;
+  bottom: -2px;
+  left: 6px;
+  white-space: nowrap;
+}
+
+.tline-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.55);
+}
+
+.tline-dot.dot-quiet {
+  background: rgba(255, 255, 255, 0.6);
+  box-shadow: none;
+}
+
+.tl-movedot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 2px #2563eb;
+}
+
+.tline-arrival i {
+  margin: 0 auto;
+}
+
+.tline-arrival em {
+  top: -2px;
+  left: 12px;
+  transform: none;
+}
+
+.tline-job strong,
+.tline-job span,
+.tline-job small {
+  padding-right: 12px;
+}
+
+.tline-tracks {
+  margin-bottom: 18px;
+}
+
+/* ===================== Moving, round 2: colour only what changed ===================== */
+
+.tline-job {
+  background: var(--mp-recessed);
+  color: var(--mp-text);
+  border: 1px solid var(--mp-border);
+  box-shadow: none;
+}
+
+.tline-job span,
+.tline-job small {
+  color: var(--mp-text-2);
+  opacity: 1;
+}
+
+.tline-job:hover {
+  box-shadow: var(--shadow-lg);
+}
+
+.tline-job.is-moved {
+  background: var(--mp-tint);
+  border: 2px solid var(--blue-600);
+  box-shadow: none;
+}
+
+.tline-job.is-restart {
+  background-color: var(--mp-tint);
+  background-image: repeating-linear-gradient(135deg, transparent 0 8px, rgba(127, 176, 255, 0.12) 8px 16px);
+  border: 2px solid var(--blue-600);
+}
+
+.tline-job.is-late::after {
+  height: 4px;
+}
+
+.tline-job.is-fixed {
+  opacity: 0.55;
+}
+
+.tline-job.is-short small,
+.tline-job.is-tiny small,
+.tline-job.is-tiny span {
+  display: none;
+}
+
+.tline-job.is-tiny {
+  padding: 4px 6px;
+}
+
+.tline-empty {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-30%);
+  font-size: 13px;
+  color: var(--mp-text-3);
+  font-style: italic;
+}
+
+.key {
+  display: inline-block;
+  width: 16px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--mp-recessed);
+  border: 1px solid var(--mp-border);
+}
+
+.key-moved {
+  background: var(--mp-tint);
+  border: 2px solid var(--blue-600);
+}
+
+.key-late {
+  box-shadow: inset 0 -3px 0 var(--error-icon);
+}
+
+.key-fixed {
+  opacity: 0.55;
+}
+
+/* Events side by side under the top section */
+.events-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.event-card {
+  background: var(--mp-card);
+  border: 1px solid var(--mp-border-soft);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--mp-shadow);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.event-card h3 {
+  font-size: 16px;
+}
+
+.event-card .subtle {
+  margin: 0;
+  flex: 1;
+}
+
+.event-card .btn {
+  margin-top: auto;
+}
+
+.event-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: var(--mp-tint);
+  color: var(--mp-accent-text);
+}
+
+.event-icon.warn {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.event-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+/* What changed: rows with thin lines, not boxes */
+.change-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--mp-border-soft);
+}
+
+.change-rows li {
+  padding: 11px 2px;
+  border-bottom: 1px solid var(--mp-border-soft);
+  font-size: 15px;
+  color: var(--mp-text-2);
+  animation: fade-up 0.4s var(--ease) backwards;
+}
+
+.change-rows li.is-first {
+  color: var(--mp-text);
+  font-weight: 600;
+}
+
+/* Text the customer */
+.phone {
+  margin-top: 18px;
+  padding: 16px;
+  border-radius: 18px;
+  background: var(--mp-page);
+  border: 1px solid var(--mp-border-soft);
+}
+
+.phone-bubble {
+  background: var(--ai-gradient);
+  color: #fff;
+  padding: 12px 14px;
+  border-radius: 16px 16px 4px 16px;
+  font-size: 15px;
+  line-height: 1.45;
+  margin-left: 12%;
+  animation: fade-up 0.4s var(--ease);
+}
+
+.phone small {
+  display: block;
+  text-align: right;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--mp-text-3);
+}
+
+.sheet .subtle {
+  margin: 14px 0 0;
+}
+
+@media (max-width: 1080px) {
+  .events-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.demo-time {
+  color: var(--warning-text);
+}
+
+/* Review round: restart style, sent chip */
+.tline-job.is-restart {
+  background-color: var(--mp-recessed);
+  background-image: repeating-linear-gradient(135deg, transparent 0 8px, rgba(245, 158, 11, 0.16) 8px 16px);
+  border: 1px solid var(--warning-border);
+}
+
+.tline-job.is-restart.is-moved {
+  border: 2px solid var(--blue-600);
+}
+
+.key-restart {
+  background-image: repeating-linear-gradient(135deg, transparent 0 3px, rgba(245, 158, 11, 0.5) 3px 6px);
+  border-color: var(--warning-border);
+}
+
+.hero-actions {
+  align-items: center;
+}
+
+.sent-chip {
+  margin-top: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--success-text);
+  animation: fade-up 0.4s var(--ease);
+}
+
+/* The job that waited for its part looks like any other job; the amber diamond marks the arrival */
+.tline-job.is-restart {
+  background-image: none;
+  background-color: var(--mp-recessed);
+  border: 1px solid var(--mp-border);
+}
+
+.tline-job.is-restart.is-moved {
+  border: 2px solid var(--blue-600);
+  background-color: var(--mp-tint);
+}
+
+/* The "now" line passes behind the job blocks so it never covers their text */
+.tline-now {
+  z-index: 1;
+}

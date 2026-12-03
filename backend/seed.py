@@ -1,9 +1,12 @@
-"""Seed script for Missing Piece: 3 stores, 4 bays each, 6 technicians, 30 parts, 3 suppliers, 20 repair orders."""
+"""Seed script for Missing Piece: 3 stores, 4 bays each, 7 technicians, 30 parts, 3 suppliers, 21 repair orders."""
 
 from datetime import date, datetime, time, timedelta
+from typing import Optional
+
 from sqlalchemy.orm import Session
 
 from config import settings
+import clock
 from database import Base, SessionLocal, engine, ensure_columns
 from models import (
     Alternative,
@@ -22,13 +25,12 @@ from models import (
 STORY_ANCHOR = time(10, 15)  # the story's "now": Ravi flags the pump at 10:18
 
 
-def demo_anchor() -> datetime:
-    """T for the demo day: DEMO_CLOCK if set, else now rounded up to the next 15 minutes."""
-    today = date.today()
-    if settings.DEMO_CLOCK:
-        hr, mn = (int(x) for x in settings.DEMO_CLOCK.split(":"))
-        return datetime.combine(today, time(hr, mn))
-    now = datetime.now().replace(second=0, microsecond=0)
+def demo_anchor(db: Optional[Session] = None) -> datetime:
+    """
+    T for the demo day: start the shop clock (DEMO_CLOCK, or 10:15 AM outside 8 AM-6 PM, or
+    the real time) and round up to the next 15 minutes.
+    """
+    now = clock.start_day(db=db)
     return now + timedelta(minutes=(-now.minute) % 15)
 
 
@@ -60,6 +62,14 @@ def seed_database(db: Session, reset: bool = False) -> None:
     db.add_all(bays)
     db.flush()
 
+    # Story times move with the demo clock (see demo_anchor); shifts are stored as "HH:MM".
+    anchor = demo_anchor(db)
+    today = anchor.date()
+
+    def shift(hr: int, mn: int = 0) -> str:
+        t = anchor + (datetime.combine(today, time(hr, mn)) - datetime.combine(today, STORY_ANCHOR))
+        return t.strftime("%H:%M")
+
     # 3. Technicians (6 technicians with skills & shifts)
     technicians = [
         Technician(
@@ -67,48 +77,59 @@ def seed_database(db: Session, reset: bool = False) -> None:
             store_id=1,
             name="Ravi",
             skills=["brake job", "water pump replacement", "oil change", "alternator replacement"],
-            shift_start="08:00",
-            shift_end="17:00",
+            shift_start=shift(8, 0),
+            shift_end=shift(17, 0),
         ),
         Technician(
             id=2,
             store_id=1,
             name="Maya",
             skills=["oil change", "battery replacement", "brake job"],
-            shift_start="08:00",
-            shift_end="17:00",
+            shift_start=shift(8, 0),
+            shift_end=shift(17, 0),
         ),
         Technician(
             id=3,
             store_id=1,
             name="Carlos",
-            skills=["brake job", "suspension repair", "oil change"],
-            shift_start="09:00",
-            shift_end="18:00",
+            # battery replacement: Carlos is booked on Liam's battery job (RO #4523) today
+            skills=["brake job", "suspension repair", "oil change", "battery replacement"],
+            shift_start=shift(9, 0),
+            shift_end=shift(18, 0),
         ),
         Technician(
             id=4,
             store_id=2,
             name="Elena",
             skills=["brake job", "water pump replacement", "oil change"],
-            shift_start="08:00",
-            shift_end="17:00",
+            shift_start=shift(8, 0),
+            shift_end=shift(17, 0),
         ),
         Technician(
             id=5,
             store_id=2,
             name="Marcus",
             skills=["oil change", "battery replacement", "alternator replacement"],
-            shift_start="08:00",
-            shift_end="17:00",
+            shift_start=shift(8, 0),
+            shift_end=shift(17, 0),
         ),
         Technician(
             id=6,
             store_id=3,
             name="Priya",
             skills=["brake job", "water pump replacement", "suspension repair"],
-            shift_start="08:00",
-            shift_end="17:00",
+            shift_start=shift(8, 0),
+            shift_end=shift(17, 0),
+        ),
+        # A 4th technician at Store A, so all four bays are busy in the morning: Bay 3 is the
+        # only bay that can take waiting work while Sarah's part is on its way.
+        Technician(
+            id=7,
+            store_id=1,
+            name="Omar",
+            skills=["suspension repair", "brake job"],
+            shift_start=shift(8, 0),
+            shift_end=shift(17, 0),
         ),
     ]
     db.add_all(technicians)
@@ -122,6 +143,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
         Vehicle(vin="1FTEW1EP5LFA10234", make="Ford", model="F-150", year=2020, engine="2.7L"),
         Vehicle(vin="4T1G11AK9MU512345", make="Toyota", model="Camry", year=2021, engine="2.5L"),
         Vehicle(vin="4S4BTANC5M3118822", make="Subaru", model="Outback", year=2021, engine="2.5L"),
+        Vehicle(vin="2T3W1RFV8NW125587", make="Toyota", model="RAV4", year=2022, engine="2.5L"),
     ]
     db.add_all(vehicles)
     db.flush()
@@ -212,10 +234,9 @@ def seed_database(db: Session, reset: bool = False) -> None:
     db.flush()
 
     # 9. 20 Repair Orders (including RO #4521 Sarah's SUV in Bay 3, today's waiting jobs, and tomorrow's bookings)
-    today = date.today()
+    today = anchor.date()
     tomorrow = today + timedelta(days=1)
 
-    anchor = demo_anchor()
 
     def at(hr: int, mn: int = 0) -> datetime:
         """A story time today (e.g. 13:00), moved so that 10:15 in the story is T."""
@@ -245,6 +266,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
         RepairOrder(id=4524, vin="4T1G11AK9MU512345", store_id=1, bay_id=4, tech_id=2, job_type="oil change", customer_name="Emma", status="scheduled", scheduled_date=today, promised_at=at(14, 0), duration_minutes=60),
         RepairOrder(id=4525, vin="2T3BFREV8FW312018", store_id=1, bay_id=1, tech_id=1, job_type="brake job", customer_name="Noah", status="scheduled", scheduled_date=today, promised_at=at(15, 30), duration_minutes=90),
         RepairOrder(id=4526, vin="4S4BTANC5M3118822", store_id=1, bay_id=2, tech_id=3, job_type="brake job", customer_name="Olivia", status="scheduled", scheduled_date=today, promised_at=at(16, 0), duration_minutes=90),
+        # Bay 4 is busy all morning: Grace's suspension repair with Omar, under way since 10:00 (story time).
+        RepairOrder(id=4541, vin="2T3W1RFV8NW125587", store_id=1, bay_id=4, tech_id=7, job_type="suspension repair", customer_name="Grace", status="in_progress", scheduled_date=today, promised_at=at(13, 0), duration_minutes=180),
         RepairOrder(id=4527, vin="5J6RW2H89LA014210", store_id=1, bay_id=4, tech_id=2, job_type="oil change", customer_name="Ava", status="completed", scheduled_date=today, promised_at=at(9, 30), duration_minutes=60),
         # Tomorrow's bookings at Store 1 (night_check will flag RO #4528 & #4529!)
         RepairOrder(id=4528, vin="5J6RW2H89LA014210", store_id=1, bay_id=1, tech_id=1, job_type="alternator replacement", customer_name="Ethan", status="scheduled", scheduled_date=tomorrow, promised_at=dt(tomorrow, 11, 0), duration_minutes=90),
@@ -270,4 +293,4 @@ def seed_database(db: Session, reset: bool = False) -> None:
 if __name__ == "__main__":
     with SessionLocal() as session:
         seed_database(session, reset=True)
-        print("Seeded Missing Piece database successfully (3 stores, 12 bays, 6 techs, 30 parts, 20 ROs).")
+        print("Seeded Missing Piece database successfully (3 stores, 12 bays, 7 techs, 30 parts, 21 ROs).")
