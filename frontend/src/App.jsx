@@ -154,6 +154,8 @@ export default function App() {
   }, [go]);
 
   const activeIndex = STEPS.findIndex((s) => s.id === active);
+  // The shop's clock: real time, or a normal working day when the demo was started off-hours.
+  const shopNow = new Date(now + (status?.shop_offset_seconds || 0) * 1000);
 
   return (
     <div className="app">
@@ -200,8 +202,8 @@ export default function App() {
               <span>
                 <strong>Store A · Downtown</strong>
                 <small>
-                  {new Date(now).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })} ·{" "}
-                  {fmtTime(new Date(now))}
+                  {shopNow.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })} · {fmtTime(shopNow)}
+                  {status?.shop_clock_shifted && <span className="demo-time"> · demo time</span>}
                 </small>
               </span>
             </div>
@@ -231,7 +233,7 @@ export default function App() {
             notify={notify}
           />
         )}
-        {active === "moving" && <MovingScreen />}
+        {active === "moving" && <MovingScreen notify={notify} onGoStuck={() => go("stuck")} />}
       </main>
 
       {toast && (

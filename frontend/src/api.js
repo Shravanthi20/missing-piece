@@ -28,6 +28,11 @@ export const api = {
   repairOrders: (storeId) => request(`/repair-orders${storeId ? `?store_id=${storeId}` : ""}`),
   options: (stallId) => request(`/stalls/${stallId}/options`),
   sourcing: (storeId = 1) => request(`/sourcing?store_id=${storeId}`),
+  schedule: (storeId = 1) => request(`/schedule?store_id=${storeId}`),
+  baySchedule: (bayId) => request(`/bays/${bayId}/schedule`),
+  event: (body) => request("/events", { method: "POST", body: JSON.stringify(body) }),
+  sendMessage: (roId, text) => request("/messages", { method: "POST", body: JSON.stringify({ ro_id: roId, text }) }),
+  messages: (roId) => request(`/messages?ro_id=${roId}`),
   approvePlan: (planId, body) =>
     request(`/plans/${planId}/approve`, { method: "POST", body: JSON.stringify(body) }),
   status: () => request("/system/status"),

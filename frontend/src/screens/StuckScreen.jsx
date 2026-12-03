@@ -651,7 +651,11 @@ function OnTheWayCard({ item, onView }) {
         Total cost {dollars(chosen.reduce((s, c) => s + c.total, 0))}.
       </p>
       <footer className="stall-foot">
-        <span className="subtle">Next: re-plan the bays and text {stall.customer_name} a new pickup time.</span>
+        <span className="subtle">
+          {item.pickup_at
+            ? `Bays re-planned: ${stall.customer_name}'s car is ready at ${fmtTime(item.pickup_at)}.`
+            : `Next: re-plan the bays and text ${stall.customer_name} a new pickup time.`}
+        </span>
         <button className="btn btn-secondary" onClick={() => onView(stall)}>
           See the plan <Icon.Arrow width={16} height={16} />
         </button>
