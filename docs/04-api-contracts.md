@@ -21,9 +21,10 @@ Base URL in development: `http://localhost:8000` (Vite proxies these paths from 
 | `GET` | `/health` | Shared | Built | Liveness |
 | `GET` | `/stalls/{id}/options` | Source | Built | Ranked **Option** list per missing part; saves it as a `proposed` plan (nothing reserved) |
 | `GET` | `/sourcing?store_id=1` | Source | Built | Approved stalls whose part is on its way: the stall, what was chosen, and when it arrives |
-| `POST` | `/plans/{id}/approve` | Trust | Partly built | Source part built: locks the plan, reserves each chosen part, marks it approved. Re-plan, text and log still to add. Moves the RO's open stall to `sourced`, so it leaves `GET /stalls` and the bay shows `waiting` on `/board` |
-| `GET` | `/bays/{id}/schedule` | Re-plan | To build | A bay's timeline for the day |
-| `POST` | `/events` | Re-plan | To build | `no_show`, `walk_in` or `part_late` |
+| `POST` | `/plans/{id}/approve` | Trust | Partly built | Source part built: locks the plan, reserves each chosen part, marks it approved. Also re-plans the bays with the part's arrival time (`replanned`, `pickup_at`, `changes` in the response); text and log still to add. Moves the RO's open stall to `sourced`, so it leaves `GET /stalls` and the bay shows `waiting` on `/board` |
+| `GET` | `/bays/{id}/schedule` | Re-plan | Built | A bay's timeline for the day (from the live plan) |
+| `GET` | `/schedule?store_id=1` | Re-plan | Built | The store's live plan: every job's bay, technician and times, what changed, pickup times, jobs waiting or not fitting today. Before any re-plan it shows the day as booked |
+| `POST` | `/events` | Re-plan | Built | `no_show`, `walk_in` or `part_late`: applies it, re-plans the store and returns `{event, message, schedule}`. `409` for a no-show on a job already started; `404`/`422` for an unknown plan or bad walk-in |
 | `GET` | `/audit` | Trust | To build | The audit log |
 | `POST` | `/scenarios/run` | Trust | To build | Runs the 50-scenario test and returns the results |
 

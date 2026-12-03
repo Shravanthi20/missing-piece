@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Missing Piece · Technical design specification |
 | **Version** | 1.0 |
-| **Status** | Spot and Source implemented · Re-plan and Trust approved for build |
+| **Status** | Spot, Source and Re-plan implemented · Trust approved for build |
 | **Authors** | Team ImaginAI |
 | **Related** | [Architecture](02-architecture.md) · [Data model](03-data-model.md) · [API contracts](04-api-contracts.md) · [Testing](08-testing-and-validation.md) |
 
@@ -63,7 +63,7 @@ Design principle: **deterministic code decides, the language model explains, the
 |-----------|----------------|--------|----------------|--------|
 | **Spot** | Read notes, fit parts to the VIN, check stock, warn about tomorrow | Stuck | `POST /notes`, `GET /stalls`, `POST /checks/night` | Implemented |
 | **Source** | Collect options, score total cost, lock stock, explain the winner | Found | `GET /stalls/{id}/options` | Implemented |
-| **Re-plan** | Re-schedule bays and technicians with CP-SAT; handle events | Moving | `GET /bays/{id}/schedule`, `POST /events` | Planned |
+| **Re-plan** | Re-schedule bays and technicians with CP-SAT; handle events | Moving | `GET /bays/{id}/schedule`, `POST /events` | Implemented |
 | **Trust** | Approval gate, audit log, event queue, fail-safe, scenario test | Audit log | `POST /plans/{id}/approve`, `GET /audit`, `POST /scenarios/run` | Planned (AI switch implemented) |
 
 ---
@@ -259,7 +259,11 @@ Concurrency tests must run on PostgreSQL; SQLite does not honour `FOR UPDATE`.
 
 ## 6. Re-plan · bay scheduling
 
-**Status:** planned · **Code:** `backend/replan/` · **Screen:** Moving
+**Status:** implemented · **Code:** `backend/replan/` · **Tests:** `backend/tests/test_replan.py` · **Screen:** Moving
+
+Implementation notes: the day is anchored on the demo clock (not fixed to 8 AM–6 PM); labour for repairs found during a job comes from `ADDED_LABOR_MINUTES` in `config.py` (water pump 105 min, so Sarah's job is 120 + 105 = 225 min); a small tie-breaker keeps the stuck bay's crew working, so the waiting oil change moves into Bay 3 with Ravi. Every re-plan is saved in the `schedules` table (newest = live plan) and on the approved plan's `plans.schedule`.
+
+**Shop clock** (`backend/clock.py`): during 8 AM–6 PM the shop clock is the real time. A demo reset outside those hours (or with `DEMO_CLOCK` set) starts the shop day at 10:15 AM and the clock ticks on from there; the offset is kept in the `app_state` table. Every "now" and "today" in the backend reads this clock, and the header shows "demo time" when it is shifted.
 
 ### 6.1 Purpose
 
