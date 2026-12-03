@@ -51,9 +51,11 @@ def _available(db: Session, store_id: int, part_no: str) -> int:
     return max(0, stock.qty - stock.reserved) if stock else 0
 
 
-def _part_source(part: Optional[Part], stall: Stall, job_type: str) -> str:
+def _part_source(part: Optional[Part], stall: Stall, job_type: str, job_categories: Optional[List[str]] = None) -> str:
     if part and stall.note_category and part.category.lower() == stall.note_category.lower():
         return "Tech note"
+    if part and job_categories is not None and part.category.lower() not in job_categories:
+        return "Earlier note"  # found by a previous note on this job, still on the stall
     return job_type.title() if job_type else "Job"
 
 
@@ -64,6 +66,7 @@ def _build_stall_out(stall: Stall, db: Session) -> StallOut:
     store = db.query(Store).filter(Store.id == ro.store_id).first() if ro else None
     vehicle = db.query(Vehicle).filter(Vehicle.vin == ro.vin).first() if ro else None
     job_type = ro.job_type if ro else ""
+    job_categories = [c.lower() for c in parts_for_job(job_type, db=db)] if job_type else None
 
     parts_detail: List[PartStatusItem] = []
     for pno, status in [(p, "0 in stock") for p in stall.missing or []] + [
@@ -77,7 +80,7 @@ def _build_stall_out(stall: Stall, db: Session) -> StallOut:
                 name=part.name if part else pno,
                 status=status,
                 available_qty=_available(db, ro.store_id, pno) if ro and status != "0 in stock" else 0,
-                source=_part_source(part, stall, job_type),
+                source=_part_source(part, stall, job_type, job_categories),
             )
         )
     # The part named in the note is the headline; list it first.
@@ -105,6 +108,7 @@ def _build_stall_out(stall: Stall, db: Session) -> StallOut:
         vehicle_label=_vehicle_label(vehicle, ro.vin if ro else ""),
         tech_name=tech.name if tech else "Technician",
         note=stall.note,
+        notes=stall.notes or ([{"text": stall.note, "flagged_at": stall.flagged_at, "category": stall.note_category}] if stall.note else []),
         missing=stall.missing or [],
         held=stall.held or [],
         parts_detail=parts_detail,
@@ -155,27 +159,45 @@ def post_note(payload: NoteIn, db: Session = Depends(get_db)):
             if matched:
                 part_nos.append(matched)
 
-    stock_res = check_stock(ro.store_id, part_nos, db=db)
-    flagged_at = payload.flagged_at or datetime.now().strftime("%I:%M %p").lstrip("0")
-    ro.status = "stalled"
-
     stall = (
         db.query(Stall)
         .filter(Stall.ro_id == ro.id, Stall.status == "open")
         .order_by(Stall.id.desc())
         .first()
     )
+    # A new note adds to what earlier notes found; it never erases a part that is still
+    # missing (e.g. "engine oil low" after "water pump leaking" keeps the pump on the job).
+    if stall is not None:
+        for pno in stall.missing or []:
+            if pno not in part_nos:
+                part_nos.append(pno)
+
+    stock_res = check_stock(ro.store_id, part_nos, db=db)
+    flagged_at = payload.flagged_at or datetime.now().strftime("%I:%M %p").lstrip("0")
+    # Every part understood and on the shelf: the job isn't stuck. The note is still recorded
+    # (status "clear") so the tech gets an answer, but the bay isn't blocked.
+    all_on_shelf = read_by != "unrecognized" and not stock_res["missing"] and bool(stock_res["held"])
+    if all_on_shelf:
+        if ro.status == "stalled":
+            ro.status = "in_progress"
+    else:
+        ro.status = "stalled"
+
+    entry = {"text": payload.note.strip(), "flagged_at": flagged_at, "category": discovered_category}
     if stall is None:
-        stall = Stall(ro_id=ro.id, status="open")
+        # A new stuck job: the idle clock and the flag time start here, once.
+        stall = Stall(ro_id=ro.id, status="open", flagged_at=flagged_at, created_at=datetime.utcnow(), notes=[])
         db.add(stall)
+    elif not stall.notes:
+        stall.notes = [{"text": stall.note, "flagged_at": stall.flagged_at, "category": stall.note_category}]
+    stall.notes = list(stall.notes or []) + [entry]
     stall.note = payload.note.strip()
     stall.missing = stock_res["missing"]
     stall.held = stock_res["held"]
     stall.read_by = read_by
     stall.confidence = confidence
     stall.note_category = discovered_category
-    stall.flagged_at = flagged_at
-    stall.created_at = datetime.utcnow()
+    stall.status = "clear" if all_on_shelf else "open"
     db.commit()
     db.refresh(stall)
 
@@ -257,6 +279,10 @@ def get_board(store_id: int = Query(1), db: Session = Depends(get_db)):
     open_stalls: Dict[int, int] = {
         s.ro_id: s.id for s in db.query(Stall).filter(Stall.status == "open").all()
     }
+    # Stalls whose fix was approved in Source: the part is on its way.
+    sourced_stalls: Dict[int, int] = {
+        s.ro_id: s.id for s in db.query(Stall).filter(Stall.status == "sourced").all()
+    }
     techs = {t.id: t.name for t in db.query(Technician).filter(Technician.store_id == store_id).all()}
 
     cards: List[BayCard] = []
@@ -270,6 +296,8 @@ def get_board(store_id: int = Query(1), db: Session = Depends(get_db)):
         current = in_bay[0]
         if current.id in open_stalls:
             status = "blocked"
+        elif current.id in sourced_stalls:
+            status = "waiting"
         elif current.status in ("in_progress", "stalled"):
             status = "working"
         else:
@@ -286,7 +314,7 @@ def get_board(store_id: int = Query(1), db: Session = Depends(get_db)):
                 vehicle_label=_vehicle_label(vehicle, current.vin),
                 tech_name=techs.get(current.tech_id),
                 promised_at=current.promised_at,
-                stall_id=open_stalls.get(current.id),
+                stall_id=open_stalls.get(current.id, sourced_stalls.get(current.id)),
                 queue=[r.id for r in in_bay[1:]],
             )
         )

@@ -21,10 +21,24 @@ class Settings:
 
     # Demo helpers (POST /demo/reset). Turn off outside local demos.
     DEMO_MODE: bool = os.getenv("DEMO_MODE", "true").lower() in ("true", "1", "yes")
+    # The demo day is anchored on T: today's bookings sit at the same distance from T as
+    # the story's times sit from 10:15 (Sarah's 1:00 PM promise = T + 2h45). Empty = the
+    # moment the data is seeded or reset, rounded up to the next quarter hour. Set e.g.
+    # DEMO_CLOCK=10:15 to pin the original story times (tests and rehearsals do this).
+    DEMO_CLOCK: str = os.getenv("DEMO_CLOCK", "")
 
     # Cost constants
     IDLE_BAY_COST_PER_HOUR: float = float(os.getenv("IDLE_BAY_COST_PER_HOUR", "125.0"))
     LOANER_CAR_COST: float = float(os.getenv("LOANER_CAR_COST", "50.0"))
+
+    # Source: sister-store transfers. Delivery time = distance / speed + packing time.
+    TRANSFER_SPEED_KMH: float = float(os.getenv("TRANSFER_SPEED_KMH", "30.0"))
+    TRANSFER_PACK_HOURS: float = float(os.getenv("TRANSFER_PACK_HOURS", "0.25"))
+    # Transfer price = dealer cost (cheapest supplier price for the part) + handling fee;
+    # the default is used when no supplier lists the part. Courier fee is the delivery cost.
+    TRANSFER_HANDLING_FEE: float = float(os.getenv("TRANSFER_HANDLING_FEE", "20.0"))
+    TRANSFER_DEFAULT_PART_PRICE: float = float(os.getenv("TRANSFER_DEFAULT_PART_PRICE", "150.0"))
+    TRANSFER_COURIER_FEE: float = float(os.getenv("TRANSFER_COURIER_FEE", "30.0"))
 
 
 settings = Settings()

@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS stalls (
     read_by TEXT NOT NULL DEFAULT 'AI',
     confidence DOUBLE PRECISION,
     note_category TEXT,
+    notes JSONB,
     status TEXT NOT NULL DEFAULT 'open',
     flagged_at TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP

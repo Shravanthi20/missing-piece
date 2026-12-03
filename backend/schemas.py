@@ -27,6 +27,7 @@ class StallOut(BaseModel):
     vehicle_label: str = ""
     tech_name: str = ""
     note: str = ""
+    notes: List[dict[str, Any]] = Field(default_factory=list)  # every note on the job, oldest first
     missing: List[str] = Field(default_factory=list)
     held: List[str] = Field(default_factory=list)
     parts_detail: List[PartStatusItem] = Field(default_factory=list)
@@ -53,7 +54,7 @@ class StallOut(BaseModel):
 class BayCard(BaseModel):
     bay_id: int
     bay: str
-    status: str  # "blocked" | "working" | "booked" | "free"
+    status: str  # "blocked" | "waiting" (part approved, on its way) | "working" | "booked" | "free"
     ro_id: Optional[int] = None
     job_type: Optional[str] = None
     customer_name: Optional[str] = None
@@ -138,8 +139,83 @@ class OptionOut(BaseModel):
     total: float
     reason: str
     flags: List[str] = Field(default_factory=list)
+    # Extra detail for Screen 2 (Found) and the approval gate; the fields above are the contract.
+    source_type: str = ""  # "sister_store" | "supplier"
+    source_id: Optional[int] = None
+    part_name: str = ""
+    original_part_no: str = ""
+    is_alternative: bool = False
+    part_cost: float = 0.0
+    delivery_cost: float = 0.0
+    arrives_at: Optional[datetime] = None
+    total_known: bool = True
+    distance_km: Optional[float] = None
+    available_qty: Optional[int] = None
+    order_key: str = ""
+
+
+class PartOptionsOut(BaseModel):
+    """Ranked options for one missing part."""
+    part_no: str
+    part_name: str = ""
+    category: str = ""
+    options: List[OptionOut] = Field(default_factory=list)
+    explanation_by: str = "template"  # "AI" | "template"
+    empty_reason: Optional[str] = None  # set when no source has the part
+
+
+class PlanOptionsOut(BaseModel):
+    """GET /stalls/{id}/options. `options` is the primary missing part's ranked list."""
+    plan_id: Optional[int] = None
+    plan_status: str = "proposed"
+    stall_id: int
+    ro_id: int
+    bay: str = ""
+    store_id: int = 0
+    store_name: str = ""
+    vehicle_label: str = ""
+    customer_name: str = ""
+    promised_at: Optional[datetime] = None
+    flagged_at: str = ""
+    reference_time: Optional[datetime] = None
+    idle_cost_per_hour: float = 125.0
+    loaner_cost: float = 50.0
+    options: List[OptionOut] = Field(default_factory=list)
+    parts: List[PartOptionsOut] = Field(default_factory=list)
+    chosen: List[dict[str, Any]] = Field(default_factory=list)
 
 
 class ApprovePlanIn(BaseModel):
     manager_id: str = "manager-1"
+    # The option the manager picked for the primary part (default: rank 1).
     option: Optional[dict[str, Any]] = None
+    # Or one pick per missing part; any part left out gets its rank-1 option.
+    options: Optional[List[dict[str, Any]]] = None
+
+
+class ReservationOut(BaseModel):
+    order_key: str
+    part_no: str
+    source: str
+    status: str
+    fell_back_from: Optional[str] = None  # set when the chosen source ran out and the next option was used
+
+
+class ApproveOut(BaseModel):
+    plan_id: int
+    status: str
+    approved_by: str
+    already_approved: bool = False
+    reservations: List[ReservationOut] = Field(default_factory=list)
+    chosen: List[dict[str, Any]] = Field(default_factory=list)
+    pending_steps: List[str] = Field(default_factory=list)
+
+
+class OnTheWayOut(BaseModel):
+    """GET /sourcing: an approved stall whose part is on its way."""
+    stall: StallOut
+    plan_id: Optional[int] = None
+    approved_by: str = ""
+    approved_at: Optional[str] = None
+    arrives_at: Optional[datetime] = None  # when the last chosen part arrives; None if any time is unconfirmed
+    chosen: List[dict[str, Any]] = Field(default_factory=list)
