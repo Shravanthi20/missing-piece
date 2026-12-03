@@ -1,18 +1,100 @@
-import React, { useCallback, useState } from "react";
-import { api } from "./api.js";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { api, fmtTime } from "./api.js";
 import { useNow, usePolling } from "./hooks.js";
 import { Icon } from "./components/Icons.jsx";
+import { useRipple, useSpotlight } from "./components/Fx.jsx";
 import StuckScreen from "./screens/StuckScreen.jsx";
 import FoundScreen from "./screens/FoundScreen.jsx";
 import MovingScreen from "./screens/MovingScreen.jsx";
 
-const SCREENS = [
-  { id: "stuck", label: "Stuck", step: "Spot", soon: false, icon: Icon.Alert, hint: "Catch the stall" },
-  { id: "found", label: "Found", step: "Source", soon: true, icon: Icon.Search, hint: "Find the best fix" },
-  { id: "moving", label: "Moving", step: "Re-plan", soon: true, icon: Icon.Calendar, hint: "Keep the bay earning" },
+// The whole product is one story: a bay gets stuck, we find the fix, the bay keeps moving.
+const STEPS = [
+  { id: "stuck", label: "Stuck", hint: "Catch the stall" },
+  { id: "found", label: "Found", hint: "Pick the best fix" },
+  { id: "moving", label: "Moving", hint: "Keep the bay earning" },
 ];
 
-const FLOW = ["Spot", "Source", "Re-plan", "Approve"];
+function DemoMenu({ status, statusError, onToggleAi, onReset }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (e) => {
+      if (ref.current && !ref.current.contains(e.target)) setOpen(false);
+    };
+    const esc = (e) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+
+  const aiOn = Boolean(status?.llm_provider);
+  const aiText = !status
+    ? "Connecting…"
+    : aiOn
+      ? `On · ${status.llm_provider === "gemini" ? "Gemini" : "OpenAI"}`
+      : status.llm_enabled
+        ? "No AI key set up"
+        : "Off · keyword matching";
+
+  return (
+    <div className="demo-menu" ref={ref}>
+      <button
+        className={`demo-trigger ${open ? "open" : ""}`}
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        aria-haspopup="true"
+      >
+        <span className={`dot ${aiOn ? "dot-ai" : ""}`} />
+        Demo
+        <Icon.Chevron width={14} height={14} />
+      </button>
+      {open && (
+        <div className="demo-pop" role="menu">
+          <div className="demo-pop-title">Demo controls</div>
+          <button className="demo-row" onClick={onToggleAi} disabled={!status} role="menuitemcheckbox" aria-checked={aiOn}>
+            <span>
+              <strong>AI note reading</strong>
+              <small>{aiText}</small>
+            </span>
+            <span className={`switch ${aiOn ? "on" : ""}`} aria-hidden="true">
+              <span />
+            </span>
+          </button>
+          <p className="demo-hint">
+            Switch the AI off to show that keyword matching still reads the note and the maths still ranks the fixes.
+          </p>
+          {status?.demo_mode && (
+            <button
+              className="demo-row"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onReset();
+              }}
+            >
+              <span>
+                <strong>Reset demo data</strong>
+                <small>Sarah's car back in Bay 3, nothing ordered</small>
+              </span>
+              <Icon.Reset width={16} height={16} />
+            </button>
+          )}
+          <div className="demo-keys">
+            Keys <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> switch steps · <kbd>Esc</kbd> closes panels
+          </div>
+          <div className="demo-foot">
+            {status ? `Database: ${status.database}` : statusError ? "API offline" : "…"} · Team ImaginAI
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function App() {
   const [active, setActive] = useState("stuck");
@@ -28,12 +110,17 @@ export default function App() {
     setTimeout(() => setToast((t) => (t && t.id === id ? null : t)), 4200);
   }, []);
 
+  const go = useCallback((id) => {
+    setActive(id);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
+
   async function toggleAi() {
     if (!status) return;
     try {
       const next = await api.setLlm(!status.llm_enabled);
       await refreshStatus();
-      notify(next.llm_enabled ? "AI note reading switched on" : "AI switched off: keyword rules take over", "info");
+      notify(next.llm_enabled ? "AI note reading is on" : "AI is off. Keyword matching takes over.", "info");
     } catch (err) {
       notify(err.message, "error");
     }
@@ -43,149 +130,109 @@ export default function App() {
     try {
       await api.resetDemo();
       setSelectedStall(null);
-      setActive("stuck");
-      notify("Demo data reset: RO #4521 is back in Bay 3", "success");
+      go("stuck");
+      notify("Demo reset: Sarah's car is back in Bay 3", "success");
       window.dispatchEvent(new Event("mp:refresh"));
     } catch (err) {
       notify(err.message, "error");
     }
   }
 
-  const screen = SCREENS.find((s) => s.id === active);
-  const flowIndex = FLOW.indexOf(screen.step);
-  const aiLabel = !status
-    ? "Connecting…"
-    : status.llm_provider
-      ? `AI on · ${status.llm_provider === "gemini" ? "Gemini" : "OpenAI"}`
-      : status.llm_enabled
-        ? "AI not configured"
-        : "AI off · keyword rules";
-  const aiHint = !status
-    ? ""
-    : status.llm_provider
-      ? "Tap to switch the AI off"
-      : status.llm_enabled
-        ? "Add an LLM key to backend/.env"
-        : "Tap to switch the AI on";
+  useSpotlight();
+  useRipple();
+
+  // Keys 1, 2, 3 jump between the steps (ignored while typing in a field).
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+      const step = STEPS[Number(e.key) - 1];
+      if (step) go(step.id);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [go]);
+
+  const activeIndex = STEPS.findIndex((s) => s.id === active);
 
   return (
-    <div className="shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-mark">
-            <Icon.Puzzle width={20} height={20} />
-          </div>
-          <div>
-            <div className="brand-title">Missing Piece</div>
-            <div className="brand-sub">Parts Shortage Resolver</div>
-          </div>
-        </div>
-
-        <div className="store-chip">
-          <span className="store-dot" />
-          <div>
-            <div className="store-name">Store A · Downtown</div>
-            <div className="store-sub">Service · 4 bays · 3 techs</div>
-          </div>
-        </div>
-
-        <nav className="side-nav" aria-label="Workflow screens">
-          <div className="side-label">Workflow</div>
-          {SCREENS.map((s) => {
-            const IconCmp = s.icon;
-            return (
-              <button
-                key={s.id}
-                className={`side-link ${active === s.id ? "active" : ""}`}
-                onClick={() => setActive(s.id)}
-              >
-                <IconCmp />
-                <span className="side-link-text">
-                  <span>{s.label}</span>
-                  <small>{s.hint}</small>
-                </span>
-                {s.id === "stuck" && stallCount > 0 && <span className="side-badge">{stallCount}</span>}
-                {s.soon && <span className="side-tag">Soon</span>}
-              </button>
-            );
-          })}
-          <div className="side-label">Trust</div>
-          <button className="side-link disabled" disabled title="Coming soon">
-            <Icon.Shield />
-            <span className="side-link-text">
-              <span>Audit log</span>
-              <small>Every step, with its reason</small>
+    <div className="app">
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">
+              <Icon.Puzzle width={18} height={18} />
             </span>
-            <span className="side-tag">Soon</span>
-          </button>
-        </nav>
-
-        <div className="side-footer">
-          <button
-            className={`ai-switch ${status?.llm_provider ? "on" : "off"}`}
-            onClick={toggleAi}
-            disabled={!status}
-            title="Switch the AI layer on or off. The keyword rules keep the agent working either way."
-          >
-            <span className="ai-switch-knob" />
-            <span className="ai-switch-text">
-              <strong>{aiLabel}</strong>
-              <small>{aiHint}</small>
-            </span>
-          </button>
-          {status?.demo_mode && (
-            <button className="ghost-btn" onClick={resetDemo}>
-              <Icon.Reset width={15} height={15} /> Reset demo data
-            </button>
-          )}
-          <div className="side-meta">
-            {status ? `DB · ${status.database}` : statusError ? "API offline" : "…"} · Team ImaginAI
+            <span className="brand-name">Missing Piece</span>
+            <span className="concept-tag">Concept for Tekion ARC</span>
           </div>
-        </div>
-      </aside>
 
-      <div className="workspace">
-        <header className="topbar">
-          <div className="flow" aria-label="Agent flow">
-            {FLOW.map((step, i) => (
-              <React.Fragment key={step}>
-                <div className={`flow-step ${i < flowIndex ? "done" : ""} ${i === flowIndex ? "current" : ""}`}>
-                  <span className="flow-num">{i < flowIndex ? <Icon.Check width={12} height={12} /> : i + 1}</span>
-                  {step}
-                </div>
-                {i < FLOW.length - 1 && <span className="flow-line" />}
-              </React.Fragment>
-            ))}
-          </div>
+          <nav className="journey" aria-label="Steps">
+            <div className="journey-steps">
+              {STEPS.map((s, i) => (
+                <button
+                  key={s.id}
+                  className={`journey-step ${i === activeIndex ? "active" : ""} ${i < activeIndex ? "done" : ""}`}
+                  onClick={() => go(s.id)}
+                  aria-current={i === activeIndex ? "step" : undefined}
+                >
+                  <span className="journey-num">{i < activeIndex ? <Icon.Check width={12} height={12} /> : i + 1}</span>
+                  <span className="journey-text">
+                    <span>
+                      {s.label}
+                      {s.id === "stuck" && stallCount > 0 && <span className="journey-count">{stallCount}</span>}
+                    </span>
+                    <small>{s.hint}</small>
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="flow" aria-hidden="true">
+              {STEPS.map((s, i) => (
+                <span key={s.id} className={`step ${i < activeIndex ? "done" : ""} ${i === activeIndex ? "active" : ""}`} />
+              ))}
+            </div>
+          </nav>
+
           <div className="topbar-right">
-            <span className={`live ${statusError ? "down" : ""}`}>
-              <span className="live-dot" />
-              {statusError ? "API offline" : "Live"}
-            </span>
-            <span className="clock">
-              {new Date(now).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}
-              <strong>{new Date(now).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}</strong>
-            </span>
-            <span className="avatar" title="Service manager">SM</span>
+            <div className="store">
+              <span className={`live-dot ${statusError ? "down" : ""}`} title={statusError ? "API offline" : "Live"} />
+              <span>
+                <strong>Store A · Downtown</strong>
+                <small>
+                  {new Date(now).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })} ·{" "}
+                  {fmtTime(new Date(now))}
+                </small>
+              </span>
+            </div>
+            <DemoMenu status={status} statusError={statusError} onToggleAi={toggleAi} onReset={resetDemo} />
           </div>
-        </header>
+        </div>
+      </header>
 
-        <main className="content">
-          {active === "stuck" && (
-            <StuckScreen
-              onCountChange={setStallCount}
-              notify={notify}
-              aiStatus={status}
-              onSource={(stall) => {
-                setSelectedStall(stall);
-                setActive("found");
-              }}
-            />
-          )}
-          {active === "found" && <FoundScreen stall={selectedStall} onBack={() => setActive("stuck")} />}
-          {active === "moving" && <MovingScreen />}
-        </main>
-      </div>
+      <main className="page" key={active}>
+        {active === "stuck" && (
+          <StuckScreen
+            onCountChange={setStallCount}
+            notify={notify}
+            aiStatus={status}
+            onSource={(stall) => {
+              setSelectedStall(stall);
+              go("found");
+            }}
+          />
+        )}
+        {active === "found" && (
+          <FoundScreen
+            stall={selectedStall}
+            onBack={() => go("stuck")}
+            onNext={() => go("moving")}
+            onApproved={() => setStallCount((c) => Math.max(0, c - 1))}
+            notify={notify}
+          />
+        )}
+        {active === "moving" && <MovingScreen />}
+      </main>
 
       {toast && (
         <div className={`toast toast-${toast.tone}`} role="status" key={toast.id}>

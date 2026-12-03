@@ -15,6 +15,7 @@ const apiPaths = [
   "/events",
   "/audit",
   "/scenarios",
+  "/sourcing",
   "/health",
 ];
 
