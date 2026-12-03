@@ -7,6 +7,7 @@ from database import Base, engine, SessionLocal
 from seed import seed_database
 from spot.night_check import night_check
 from spot.router import router as spot_router
+from source.router import router as source_router
 
 scheduler = BackgroundScheduler()
 
@@ -42,6 +43,7 @@ app.add_middleware(
 )
 
 app.include_router(spot_router, tags=["Spot"])
+app.include_router(source_router, tags=["Source"])
 
 
 @app.get("/health")
