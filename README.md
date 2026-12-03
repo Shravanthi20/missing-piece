@@ -104,7 +104,7 @@ flowchart LR
 |-------|-------|
 | Foundation: repo, database schema, seed data, app shell, API contracts | ✅ Done |
 | **Spot**: note reading, VIN fitment, stock check, night-before check, Stuck screen | ✅ Done, 11 automated tests |
-| **Source**: options, scoring, stock locks, Found screen | 🛠 Specified; the Found screen already shows the live hand-over |
+| **Source**: options, scoring, stock locks, order keys, AI explanation, Found screen | ✅ Done, 19 automated tests (4 need PostgreSQL) |
 | **Re-plan**: OR-Tools scheduler, no-shows, walk-ins, Moving screen | 🛠 Specified; the Moving screen already draws today's live bookings |
 | **Trust**: approval gate, audit log, event queue, 50-scenario test | 🛠 Specified; the live AI on/off switch is built |
 

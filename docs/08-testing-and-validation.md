@@ -5,11 +5,18 @@
 | Suite | Where | Runs on |
 |-------|-------|---------|
 | Spot | `backend/tests/test_spot.py` (11 tests) | SQLite, AI off |
-| Source | `backend/tests/test_source.py` (to build) | PostgreSQL for the lock test |
+| Source | `backend/tests/test_source.py` (19 tests) | SQLite; the 4 lock tests need PostgreSQL via `TEST_POSTGRES_URL` and are skipped without it |
 | Re-plan | `backend/tests/test_replan.py` (to build) | SQLite |
 | Trust | `backend/tests/test_trust.py` (to build) | PostgreSQL |
 
 Run: `cd backend; $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD="1"; python -m pytest -q`
+
+To include the PostgreSQL row-lock tests, point `TEST_POSTGRES_URL` at an empty scratch database (the tests drop and recreate its tables):
+
+```bash
+createdb missing_piece_test
+TEST_POSTGRES_URL=postgresql://<user>@localhost:5432/missing_piece_test python -m pytest -q
+```
 
 ## Edge-case matrix
 
@@ -25,9 +32,11 @@ Run: `cd backend; $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD="1"; python -m pytest -q`
 | Wrong VIN / no internet | No fit → a person checks; demo VINs still fit offline | Spot | `test_unknown_vin_offline_needs_a_person` |
 | Different model year | Different part number | Spot | `test_vin_decode_and_fit_part_year_difference` |
 | Same RO posted twice | One stall, updated | Spot | `test_repost_updates_the_same_stall_and_tags_sources` |
-| Two approvals at once | One reservation | Source | to build |
-| Supplier with no ETA | "Call to confirm", ranked last | Source | to build |
-| Sister store sold out | Next option wins | Source | to build |
+| Two approvals at once | One reservation; the other falls back to the next option | Source | `test_pg_many_bays_race_for_the_last_part`, `test_pg_two_approvals_at_once_for_the_last_part`, `test_pg_two_approvals_of_the_same_plan` |
+| Supplier with no ETA | "Call to confirm", ranked last | Source | `test_missing_eta_is_flagged_never_guessed_and_ranked_last`, `test_switching_off_a_suppliers_eta_moves_it_below_known_options` |
+| Sister store sold out | Next option wins | Source | `test_sister_store_sold_out_supplier_a_wins`, `test_approve_falls_back_when_the_sister_store_runs_out` |
+| Double tap on Approve | One order | Source | `test_approve_reserves_once_and_freezes_the_plan`, `test_pg_double_tap_same_order_key` |
+| AI changes a number | Template used instead | Source | `test_ai_explanation_is_used_only_if_it_keeps_the_numbers` |
 | Tech without the skill | Never assigned | Re-plan | to build (20 random cases) |
 | No-show / walk-in / late part | Sensible new plan | Re-plan | to build |
 | Failure after Approve | Full rollback, logged | Trust | to build |
