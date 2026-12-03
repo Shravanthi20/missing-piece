@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+import clock
 import source.explain as explain_mod
 import source.router as source_router
 from config import settings
@@ -445,13 +446,13 @@ def test_a_new_note_after_approval_starts_a_fresh_stall_and_plan():
 def test_live_clock_keeps_the_story_numbers(monkeypatch):
     """Unpinned: bookings sit relative to the reset time and the note is flagged 'now'."""
     settings.DEMO_CLOCK = ""
-    monkeypatch.setattr(source_router, "_now", lambda: datetime.now().replace(second=0, microsecond=0))
+    monkeypatch.setattr(source_router, "_now", clock.now)
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         seed_database(db, reset=False)
         ro = db.query(RepairOrder).filter(RepairOrder.id == 4521).one()
-        assert ro.promised_at > datetime.now()  # promise is still ahead of us
+        assert ro.promised_at > clock.now()  # promise is still ahead of us
     with TestClient(app) as client:
         stall = client.post("/notes", json={"ro_id": 4521, "note": "Water pump leaking"}).json()
         totals = [o["total"] for o in client.get(f"/stalls/{stall['id']}/options").json()["options"]]

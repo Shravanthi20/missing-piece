@@ -40,5 +40,23 @@ class Settings:
     TRANSFER_DEFAULT_PART_PRICE: float = float(os.getenv("TRANSFER_DEFAULT_PART_PRICE", "150.0"))
     TRANSFER_COURIER_FEE: float = float(os.getenv("TRANSFER_COURIER_FEE", "30.0"))
 
+    # Re-plan: the scheduler works in 15-minute slots and stops searching after 5 seconds.
+    SLOT_MINUTES: int = 15
+    SOLVER_TIME_LIMIT_SECONDS: float = float(os.getenv("SOLVER_TIME_LIMIT_SECONDS", "5"))
+    # Extra labour when a technician finds another repair during a job (minutes, by part).
+    # Sarah's brake job (120 min) + water pump (105 min) = 225 min: 11:30 AM to 3:15 PM.
+    ADDED_LABOR_MINUTES: dict = {
+        "water pump": 105,
+        "alternator": 90,
+        "strut assembly": 90,
+        "brake rotors": 30,
+        "brake pads": 30,
+        "battery": 30,
+        "oil filter": 15,
+        "engine oil": 15,
+    }
+    DEFAULT_ADDED_LABOR_MINUTES: int = 60
+    PICKUP_BUFFER_MINUTES: int = 15  # pickup time = end of the car's last job + 15 minutes
+
 
 settings = Settings()

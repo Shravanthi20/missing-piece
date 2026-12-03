@@ -93,6 +93,9 @@ class SystemStatus(BaseModel):
     database: str
     demo_mode: bool
     idle_bay_cost_per_hour: float
+    shop_now: Optional[datetime] = None  # the shop's clock (a demo started off-hours runs on 10:15 AM time)
+    shop_clock_shifted: bool = False
+    shop_offset_seconds: float = 0.0  # shop time minus real time
 
 
 class LlmToggleIn(BaseModel):
@@ -183,6 +186,7 @@ class PlanOptionsOut(BaseModel):
     options: List[OptionOut] = Field(default_factory=list)
     parts: List[PartOptionsOut] = Field(default_factory=list)
     chosen: List[dict[str, Any]] = Field(default_factory=list)
+    pickup_at: Optional[datetime] = None  # set once the approval has re-planned the bays
 
 
 class ApprovePlanIn(BaseModel):
@@ -209,6 +213,9 @@ class ApproveOut(BaseModel):
     reservations: List[ReservationOut] = Field(default_factory=list)
     chosen: List[dict[str, Any]] = Field(default_factory=list)
     pending_steps: List[str] = Field(default_factory=list)
+    replanned: bool = False
+    pickup_at: Optional[datetime] = None  # the car's new pickup time from the re-plan
+    changes: List[str] = Field(default_factory=list)
 
 
 class OnTheWayOut(BaseModel):
@@ -218,4 +225,5 @@ class OnTheWayOut(BaseModel):
     approved_by: str = ""
     approved_at: Optional[str] = None
     arrives_at: Optional[datetime] = None  # when the last chosen part arrives; None if any time is unconfirmed
+    pickup_at: Optional[datetime] = None  # the car's pickup time in the live bay plan
     chosen: List[dict[str, Any]] = Field(default_factory=list)

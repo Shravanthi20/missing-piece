@@ -2,6 +2,7 @@ from datetime import date, timedelta
 from typing import List, Optional
 from sqlalchemy.orm import Session
 
+import clock
 from database import SessionLocal
 from models import Bay, NightWarning, Part, RepairOrder, Vehicle
 from schemas import NightWarningOut, PartStatusItem
@@ -54,7 +55,7 @@ def night_check(
     Check tomorrow's repair orders against stock, expand jobs into parts,
     fit them to each VIN, and record warnings for any missing parts.
     """
-    check_date = target_date or (date.today() + timedelta(days=1))
+    check_date = target_date or (clock.today() + timedelta(days=1))
     own_session = db is None
     session = db or SessionLocal()
     try:

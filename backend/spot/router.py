@@ -5,6 +5,7 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
+import clock
 from config import settings
 from database import SessionLocal, get_db
 from models import Bay, NightWarning, Part, RepairOrder, Stall, Stock, Store, Technician, Vehicle
@@ -173,7 +174,7 @@ def post_note(payload: NoteIn, db: Session = Depends(get_db)):
                 part_nos.append(pno)
 
     stock_res = check_stock(ro.store_id, part_nos, db=db)
-    flagged_at = payload.flagged_at or datetime.now().strftime("%I:%M %p").lstrip("0")
+    flagged_at = payload.flagged_at or clock.now().strftime("%I:%M %p").lstrip("0")
     # Every part understood and on the shelf: the job isn't stuck. The note is still recorded
     # (status "clear") so the tech gets an answer, but the bay isn't blocked.
     all_on_shelf = read_by != "unrecognized" and not stock_res["missing"] and bool(stock_res["held"])
@@ -214,7 +215,7 @@ def get_stalls(db: Session = Depends(get_db)):
     stalls = db.query(Stall).filter(Stall.status == "open").order_by(Stall.id.desc()).all()
     warnings = (
         db.query(NightWarning)
-        .filter(NightWarning.check_date >= date.today())
+        .filter(NightWarning.check_date >= clock.today())
         .order_by(NightWarning.check_date.asc(), NightWarning.ro_id.asc())
         .all()
     )
@@ -253,7 +254,7 @@ def run_night_check(
     db: Session = Depends(get_db),
 ):
     """Run the night-before stock check for tomorrow's (or specified date's) bookings."""
-    target = (payload.date if payload and payload.date else None) or (date.today() + timedelta(days=1))
+    target = (payload.date if payload and payload.date else None) or (clock.today() + timedelta(days=1))
     warnings = night_check(target_date=target, db=db)
     return NightCheckOut(check_date=target, warnings_count=len(warnings), warnings=warnings)
 
@@ -265,7 +266,7 @@ def get_board(store_id: int = Query(1), db: Session = Depends(get_db)):
     if not store:
         raise HTTPException(status_code=404, detail=f"Store #{store_id} not found")
 
-    today = date.today()
+    today = clock.today()
     ros = (
         db.query(RepairOrder)
         .filter(
@@ -328,7 +329,7 @@ def list_repair_orders(
     db: Session = Depends(get_db),
 ):
     """Open repair orders, used by the note composer to pick an RO."""
-    target = on or date.today()
+    target = on or clock.today()
     q = db.query(RepairOrder).filter(
         RepairOrder.scheduled_date == target, RepairOrder.status.in_(ACTIVE_RO_STATUSES)
     )
@@ -367,6 +368,9 @@ def _system_status() -> SystemStatus:
         database="sqlite" if url.startswith("sqlite") else "postgresql",
         demo_mode=settings.DEMO_MODE,
         idle_bay_cost_per_hour=settings.IDLE_BAY_COST_PER_HOUR,
+        shop_now=clock.now(),
+        shop_clock_shifted=clock.is_shifted(),
+        shop_offset_seconds=clock.offset_seconds(),
     )
 
 
