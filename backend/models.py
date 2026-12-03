@@ -154,6 +154,7 @@ class Stall(Base):
     read_by = Column(Text, nullable=False, default="AI")
     confidence = Column(Float, nullable=True)
     note_category = Column(Text, nullable=True)
+    notes = Column(JSON, nullable=True)  # every note on this job: [{text, flagged_at, category}]
     status = Column(Text, nullable=False, default="open")
     flagged_at = Column(Text, nullable=False, default="")
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

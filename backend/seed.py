@@ -3,6 +3,7 @@
 from datetime import date, datetime, time, timedelta
 from sqlalchemy.orm import Session
 
+from config import settings
 from database import Base, SessionLocal, engine, ensure_columns
 from models import (
     Alternative,
@@ -16,6 +17,19 @@ from models import (
     Technician,
     Vehicle,
 )
+
+
+STORY_ANCHOR = time(10, 15)  # the story's "now": Ravi flags the pump at 10:18
+
+
+def demo_anchor() -> datetime:
+    """T for the demo day: DEMO_CLOCK if set, else now rounded up to the next 15 minutes."""
+    today = date.today()
+    if settings.DEMO_CLOCK:
+        hr, mn = (int(x) for x in settings.DEMO_CLOCK.split(":"))
+        return datetime.combine(today, time(hr, mn))
+    now = datetime.now().replace(second=0, microsecond=0)
+    return now + timedelta(minutes=(-now.minute) % 15)
 
 
 def seed_database(db: Session, reset: bool = False) -> None:
@@ -181,8 +195,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
         # Store 2 (Sister store has TOY-WP-2021 in stock!)
         qty2 = 2 if p.part_no == "TOY-WP-2021" else 3
         stock_rows.append(Stock(store_id=2, part_no=p.part_no, qty=qty2, reserved=0))
-        # Store 3
-        qty3 = 1 if p.part_no == "TOY-WP-2021" else 2
+        # Store 3 (sold out of TOY-WP-2021, so the sister store is the only transfer)
+        qty3 = 0 if p.part_no == "TOY-WP-2021" else 2
         stock_rows.append(Stock(store_id=3, part_no=p.part_no, qty=qty3, reserved=0))
     db.add_all(stock_rows)
     db.flush()
@@ -201,6 +215,12 @@ def seed_database(db: Session, reset: bool = False) -> None:
     today = date.today()
     tomorrow = today + timedelta(days=1)
 
+    anchor = demo_anchor()
+
+    def at(hr: int, mn: int = 0) -> datetime:
+        """A story time today (e.g. 13:00), moved so that 10:15 in the story is T."""
+        return anchor + (datetime.combine(today, time(hr, mn)) - datetime.combine(today, STORY_ANCHOR))
+
     def dt(d: date, hr: int, mn: int = 0) -> datetime:
         return datetime.combine(d, time(hr, mn))
 
@@ -216,16 +236,16 @@ def seed_database(db: Session, reset: bool = False) -> None:
             customer_name="Sarah",
             status="in_progress",
             scheduled_date=today,
-            promised_at=dt(today, 13, 0),
+            promised_at=at(13, 0),
             duration_minutes=120,
         ),
         # Today's other Store 1 ROs (including waiting oil change for Bay 3 re-plan)
-        RepairOrder(id=4522, vin="5J6RW2H89LA014210", store_id=1, bay_id=1, tech_id=2, job_type="oil change", customer_name="David", status="scheduled", scheduled_date=today, promised_at=dt(today, 12, 0), duration_minutes=60),
-        RepairOrder(id=4523, vin="1FTEW1EP5LFA10234", store_id=1, bay_id=2, tech_id=3, job_type="battery replacement", customer_name="Liam", status="in_progress", scheduled_date=today, promised_at=dt(today, 11, 30), duration_minutes=45),
-        RepairOrder(id=4524, vin="4T1G11AK9MU512345", store_id=1, bay_id=4, tech_id=2, job_type="oil change", customer_name="Emma", status="scheduled", scheduled_date=today, promised_at=dt(today, 14, 0), duration_minutes=60),
-        RepairOrder(id=4525, vin="2T3BFREV8FW312018", store_id=1, bay_id=1, tech_id=1, job_type="brake job", customer_name="Noah", status="scheduled", scheduled_date=today, promised_at=dt(today, 15, 30), duration_minutes=90),
-        RepairOrder(id=4526, vin="4S4BTANC5M3118822", store_id=1, bay_id=2, tech_id=3, job_type="brake job", customer_name="Olivia", status="scheduled", scheduled_date=today, promised_at=dt(today, 16, 0), duration_minutes=90),
-        RepairOrder(id=4527, vin="5J6RW2H89LA014210", store_id=1, bay_id=4, tech_id=2, job_type="oil change", customer_name="Ava", status="completed", scheduled_date=today, promised_at=dt(today, 9, 30), duration_minutes=60),
+        RepairOrder(id=4522, vin="5J6RW2H89LA014210", store_id=1, bay_id=1, tech_id=2, job_type="oil change", customer_name="David", status="scheduled", scheduled_date=today, promised_at=at(12, 0), duration_minutes=60),
+        RepairOrder(id=4523, vin="1FTEW1EP5LFA10234", store_id=1, bay_id=2, tech_id=3, job_type="battery replacement", customer_name="Liam", status="in_progress", scheduled_date=today, promised_at=at(11, 30), duration_minutes=45),
+        RepairOrder(id=4524, vin="4T1G11AK9MU512345", store_id=1, bay_id=4, tech_id=2, job_type="oil change", customer_name="Emma", status="scheduled", scheduled_date=today, promised_at=at(14, 0), duration_minutes=60),
+        RepairOrder(id=4525, vin="2T3BFREV8FW312018", store_id=1, bay_id=1, tech_id=1, job_type="brake job", customer_name="Noah", status="scheduled", scheduled_date=today, promised_at=at(15, 30), duration_minutes=90),
+        RepairOrder(id=4526, vin="4S4BTANC5M3118822", store_id=1, bay_id=2, tech_id=3, job_type="brake job", customer_name="Olivia", status="scheduled", scheduled_date=today, promised_at=at(16, 0), duration_minutes=90),
+        RepairOrder(id=4527, vin="5J6RW2H89LA014210", store_id=1, bay_id=4, tech_id=2, job_type="oil change", customer_name="Ava", status="completed", scheduled_date=today, promised_at=at(9, 30), duration_minutes=60),
         # Tomorrow's bookings at Store 1 (night_check will flag RO #4528 & #4529!)
         RepairOrder(id=4528, vin="5J6RW2H89LA014210", store_id=1, bay_id=1, tech_id=1, job_type="alternator replacement", customer_name="Ethan", status="scheduled", scheduled_date=tomorrow, promised_at=dt(tomorrow, 11, 0), duration_minutes=90),
         RepairOrder(id=4529, vin="1FTEW1EP5LFA10234", store_id=1, bay_id=2, tech_id=3, job_type="brake job", customer_name="Sophia", status="scheduled", scheduled_date=tomorrow, promised_at=dt(tomorrow, 12, 0), duration_minutes=90),
@@ -233,13 +253,13 @@ def seed_database(db: Session, reset: bool = False) -> None:
         RepairOrder(id=4531, vin="4T1G11AK9MU512345", store_id=1, bay_id=4, tech_id=1, job_type="brake job", customer_name="Isabella", status="scheduled", scheduled_date=tomorrow, promised_at=dt(tomorrow, 14, 0), duration_minutes=90),
         RepairOrder(id=4532, vin="4S4BTANC5M3118822", store_id=1, bay_id=1, tech_id=1, job_type="alternator replacement", customer_name="Lucas", status="scheduled", scheduled_date=tomorrow, promised_at=dt(tomorrow, 15, 0), duration_minutes=90),
         # Store 2 ROs
-        RepairOrder(id=4533, vin="2T3F1RFV5MW204521", store_id=2, bay_id=5, tech_id=4, job_type="brake job", customer_name="Mia", status="scheduled", scheduled_date=today, promised_at=dt(today, 13, 0), duration_minutes=90),
-        RepairOrder(id=4534, vin="5J6RW2H89LA014210", store_id=2, bay_id=6, tech_id=5, job_type="oil change", customer_name="Jacob", status="scheduled", scheduled_date=today, promised_at=dt(today, 11, 0), duration_minutes=60),
+        RepairOrder(id=4533, vin="2T3F1RFV5MW204521", store_id=2, bay_id=5, tech_id=4, job_type="brake job", customer_name="Mia", status="scheduled", scheduled_date=today, promised_at=at(13, 0), duration_minutes=90),
+        RepairOrder(id=4534, vin="5J6RW2H89LA014210", store_id=2, bay_id=6, tech_id=5, job_type="oil change", customer_name="Jacob", status="scheduled", scheduled_date=today, promised_at=at(11, 0), duration_minutes=60),
         RepairOrder(id=4535, vin="1FTEW1EP5LFA10234", store_id=2, bay_id=7, tech_id=4, job_type="water pump replacement", customer_name="Amelia", status="scheduled", scheduled_date=tomorrow, promised_at=dt(tomorrow, 14, 0), duration_minutes=120),
         RepairOrder(id=4536, vin="4T1G11AK9MU512345", store_id=2, bay_id=8, tech_id=5, job_type="battery replacement", customer_name="Harper", status="scheduled", scheduled_date=tomorrow, promised_at=dt(tomorrow, 10, 0), duration_minutes=45),
         # Store 3 ROs
-        RepairOrder(id=4537, vin="4S4BTANC5M3118822", store_id=3, bay_id=9, tech_id=6, job_type="brake job", customer_name="Evelyn", status="scheduled", scheduled_date=today, promised_at=dt(today, 12, 30), duration_minutes=90),
-        RepairOrder(id=4538, vin="2T3BFREV8FW312018", store_id=3, bay_id=10, tech_id=6, job_type="water pump replacement", customer_name="Daniel", status="scheduled", scheduled_date=today, promised_at=dt(today, 15, 0), duration_minutes=120),
+        RepairOrder(id=4537, vin="4S4BTANC5M3118822", store_id=3, bay_id=9, tech_id=6, job_type="brake job", customer_name="Evelyn", status="scheduled", scheduled_date=today, promised_at=at(12, 30), duration_minutes=90),
+        RepairOrder(id=4538, vin="2T3BFREV8FW312018", store_id=3, bay_id=10, tech_id=6, job_type="water pump replacement", customer_name="Daniel", status="scheduled", scheduled_date=today, promised_at=at(15, 0), duration_minutes=120),
         RepairOrder(id=4539, vin="5J6RW2H89LA014210", store_id=3, bay_id=11, tech_id=6, job_type="brake job", customer_name="Ella", status="scheduled", scheduled_date=tomorrow, promised_at=dt(tomorrow, 13, 0), duration_minutes=90),
         RepairOrder(id=4540, vin="1FTEW1EP5LFA10234", store_id=3, bay_id=12, tech_id=6, job_type="brake job", customer_name="Henry", status="scheduled", scheduled_date=tomorrow, promised_at=dt(tomorrow, 16, 0), duration_minutes=90),
     ]

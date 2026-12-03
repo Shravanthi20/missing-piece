@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Missing Piece · Technical design specification |
 | **Version** | 1.0 |
-| **Status** | Spot implemented · Source, Re-plan and Trust approved for build |
+| **Status** | Spot and Source implemented · Re-plan and Trust approved for build |
 | **Authors** | Team ImaginAI |
 | **Related** | [Architecture](02-architecture.md) · [Data model](03-data-model.md) · [API contracts](04-api-contracts.md) · [Testing](08-testing-and-validation.md) |
 
@@ -62,7 +62,7 @@ Design principle: **deterministic code decides, the language model explains, the
 | Component | Responsibility | Screen | Main endpoints | Status |
 |-----------|----------------|--------|----------------|--------|
 | **Spot** | Read notes, fit parts to the VIN, check stock, warn about tomorrow | Stuck | `POST /notes`, `GET /stalls`, `POST /checks/night` | Implemented |
-| **Source** | Collect options, score total cost, lock stock, explain the winner | Found | `GET /stalls/{id}/options` | Planned |
+| **Source** | Collect options, score total cost, lock stock, explain the winner | Found | `GET /stalls/{id}/options` | Implemented |
 | **Re-plan** | Re-schedule bays and technicians with CP-SAT; handle events | Moving | `GET /bays/{id}/schedule`, `POST /events` | Planned |
 | **Trust** | Approval gate, audit log, event queue, fail-safe, scenario test | Audit log | `POST /plans/{id}/approve`, `GET /audit`, `POST /scenarios/run` | Planned (AI switch implemented) |
 
@@ -162,7 +162,7 @@ A second note on an RO that already has an open stall updates that stall rather 
 
 ## 5. Source · part sourcing and ranking
 
-**Status:** planned · **Code:** `backend/source/` · **Screen:** Found
+**Status:** implemented · **Code:** `backend/source/` · **Tests:** `backend/tests/test_source.py` · **Screen:** Found
 
 ### 5.1 Purpose
 

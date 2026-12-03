@@ -15,6 +15,7 @@ _ADDITIVE_COLUMNS = {
     "stalls": {
         "confidence": "DOUBLE PRECISION" if not settings.DATABASE_URL.startswith("sqlite") else "REAL",
         "note_category": "TEXT",
+        "notes": "JSON",
     },
 }
 

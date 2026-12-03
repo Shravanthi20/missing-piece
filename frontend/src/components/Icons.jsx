@@ -118,4 +118,32 @@ export const Icon = {
       <circle cx="16.5" cy="18" r="1.5" />
     </svg>
   ),
+  ThumbUp: (p) => (
+    <svg {...base} {...p}>
+      <path d="M7 10.5V20H4.5A1.5 1.5 0 0 1 3 18.5v-6.5A1.5 1.5 0 0 1 4.5 10.5zM7 10.5l3.6-6.3a1.6 1.6 0 0 1 2.9 1.2L12.8 9h5.4a2 2 0 0 1 2 2.4l-1.3 6.8a2 2 0 0 1-2 1.8H7" />
+    </svg>
+  ),
+  Chevron: (p) => (
+    <svg {...base} {...p}>
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  ),
+  Truck: (p) => (
+    <svg {...base} {...p}>
+      <path d="M3 6.5h11v9.5H3zM14 10h4l3 3v3h-7" />
+      <circle cx="7" cy="17.5" r="1.8" />
+      <circle cx="17" cy="17.5" r="1.8" />
+    </svg>
+  ),
+  Store: (p) => (
+    <svg {...base} {...p}>
+      <path d="M4 9.5 5.5 4h13L20 9.5M4 9.5h16M4 9.5v10h16v-10M9.5 19.5v-5h5v5" />
+    </svg>
+  ),
+  Phone: (p) => (
+    <svg {...base} {...p}>
+      <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" />
+      <path d="M11 18.5h2" />
+    </svg>
+  ),
 };

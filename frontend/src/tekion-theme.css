@@ -1,0 +1,170 @@
+/* =====================================================================
+   Missing Piece: theme based on Tekion's public design system
+   Colours from tekion.com's CSS variables; look matched to Tekion's
+   "Technician AI" demo video (real ARC screens are LIGHT, AI is BLUE).
+   Concept built for Tekion ARC. Do NOT use Tekion's logo, font or AI orb.
+
+   Imported once in main.jsx, before styles.css.
+   Manrope (a free look-alike for Tekion Sans) is loaded by index.html.
+   Light (ARC product look) is the default.
+   For a dark intro/outro screen, put data-theme="dark" on that wrapper.
+   ===================================================================== */
+
+:root {
+  /* ---------- Tekion greys ---------- */
+  --gray-950: #0a0c10; --gray-900: #141820; --gray-850: #1e2230; --gray-800: #222630;
+  --gray-700: #32363f; --gray-600: #454b56; --gray-500: #636b78; --gray-400: #8a9099;
+  --gray-300: #bbc0cc; --gray-200: #dadce1; --gray-100: #eceef3; --gray-50: #f5f7fa; --white: #fff;
+
+  /* ---------- Brand + AI colours ---------- */
+  --teal-500: #00c3b4;                                   /* Tekion brand teal: use rarely      */
+  --blue-600: #2563eb;                                   /* links and "Add" actions, like ARC  */
+  --blue-100: #dbeafe;
+  --ai-gradient: linear-gradient(90deg, #087aff, #01b3ff);        /* Tekion AI blue gradient   */
+  --ai-sparkle:  linear-gradient(135deg, #5e35dd, #5b84f5);       /* purple-blue AI sparkle     */
+  --ai-card-bg:  linear-gradient(180deg, #f5f8ff 0%, #f8f6ff 100%);/* soft tint on AI cards     */
+  --ai-card-border: #dfe6fb;
+  --hero-bg: radial-gradient(1200px 600px at 70% 0%, #e6eeff 0%, #f5f7fa 45%, #ffffff 100%);
+
+  /* ---------- Light theme (default, like real ARC screens) ---------- */
+  --mp-page: var(--gray-50);
+  --mp-card: var(--white);
+  --mp-card-raised: var(--white);
+  --mp-recessed: var(--gray-100);
+  --mp-border: var(--gray-200);
+  --mp-border-soft: var(--gray-100);
+  --mp-text: var(--gray-800);
+  --mp-text-2: var(--gray-600);
+  --mp-text-3: var(--gray-500);
+  --mp-link: var(--blue-600);
+  --mp-shadow: 0 1px 2px rgba(16,24,40,.04), 0 8px 24px rgba(16,24,40,.06);
+
+  --error-icon: #ef4444;   --error-text: #dc2626;   --error-bg: #fff1f0;   --error-border: #fecaca;
+  --warning-icon: #f59e0b; --warning-text: #b45309; --warning-bg: #fffbeb; --warning-border: #fcd34d;
+  --success-icon: #10b981; --success-text: #047857; --success-bg: #e8fdf5; --success-border: #6ee7b7;
+
+  --btn-primary-bg: var(--gray-800); --btn-primary-text: var(--white); --btn-primary-hover: var(--gray-950);
+
+  /* ---------- Missing Piece meanings ---------- */
+  --mp-stuck: var(--error-icon);  --mp-waiting: var(--warning-icon);  --mp-moving: var(--success-icon);
+  --cost-part: var(--gray-400); --cost-delivery: var(--gray-300); --cost-idle-bay: var(--error-icon);
+  --cost-wait: var(--warning-icon); --cost-saved: var(--success-text);
+
+  --font: 'Manrope', Verdana, sans-serif;
+  --radius-sm: 8px; --radius: 12px; --radius-lg: 16px;
+  --max-width: 1420px;
+}
+
+/* ---------- Dark theme: for the intro / outro screens only ---------- */
+[data-theme="dark"] {
+  --mp-page: var(--gray-950); --mp-card: var(--gray-900); --mp-card-raised: var(--gray-850);
+  --mp-recessed: var(--gray-850); --mp-border: var(--gray-700); --mp-border-soft: var(--gray-850);
+  --mp-text: var(--white); --mp-text-2: var(--gray-300); --mp-text-3: var(--gray-400); --mp-link: #60a5fa;
+  --mp-shadow: none;
+  --error-text: #fca5a5;   --error-bg: #ef44441f;   --error-border: #fca5a540;
+  --warning-text: #fcd34d; --warning-bg: #f59e0b1f; --warning-border: #fcd34d40;
+  --success-text: #6ee7b7; --success-bg: #10b9811f; --success-border: #6ee7b740;
+  --btn-primary-bg: var(--white); --btn-primary-text: var(--gray-800); --btn-primary-hover: var(--gray-50);
+  --ai-card-bg: #1d232f; --ai-card-border: #363636;
+  background: var(--mp-page); color: var(--mp-text);
+}
+
+/* ===================== Base ===================== */
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--mp-page); color: var(--mp-text); font-family: var(--font);
+       font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+h1, h2 { font-weight: 300; letter-spacing: -0.02em; line-height: 1.15; margin: 0; }
+h1 { font-size: 40px; } h2 { font-size: 28px; }
+h3 { font-size: 18px; font-weight: 600; margin: 0; }
+/* Two-tone headline, like "Pattern identification / across similar vehicles" */
+.headline-2tone { font-weight: 300; font-size: 40px; letter-spacing: -0.02em; }
+.headline-2tone .soft { color: var(--mp-text-3); }
+.muted { color: var(--mp-text-2); }  .subtle { color: var(--mp-text-3); font-size: 14px; }
+a, .link { color: var(--mp-link); font-weight: 600; text-decoration: none; cursor: pointer; }
+.big-number { font-size: 44px; font-weight: 300; letter-spacing: -0.02em; line-height: 1; }
+.big-number.saved { color: var(--cost-saved); }
+.hero-bg { background: var(--hero-bg); }   /* soft white-to-blue backdrop from the video */
+
+/* ===================== Cards ===================== */
+.card { background: var(--mp-card); border: 1px solid var(--mp-border-soft); border-radius: var(--radius-lg);
+        padding: 24px; box-shadow: var(--mp-shadow); }
+.card.is-selected { border-color: var(--blue-600); box-shadow: 0 0 0 1px var(--blue-600) inset, var(--mp-shadow); }
+/* Small floating info cards (like "Critical history", "Voice note" in the video) */
+.mini-card { background: var(--mp-card); border-radius: var(--radius); padding: 14px 16px;
+             box-shadow: 0 10px 30px rgba(16,24,40,.08); border: 1px solid var(--mp-border-soft); }
+
+/* ===================== AI Suggested card (ARC pattern from the video) ===================== */
+.ai-card { background: var(--ai-card-bg); border: 1px solid var(--ai-card-border); border-radius: var(--radius-lg);
+           padding: 16px 20px; position: relative; overflow: hidden; }
+.ai-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.ai-basis { margin-left: auto; font-size: 13px; color: var(--mp-text-2); }
+.ai-sparkle { width: 16px; height: 16px; background: var(--ai-sparkle); display: inline-block;
+              clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%); }
+.ai-item { padding: 10px 0; border-top: 1px solid var(--ai-card-border); }
+.ai-why { color: var(--mp-text-2); }
+.ai-row { display: flex; align-items: center; gap: 16px; margin-top: 6px; padding-left: 12px;
+          border-left: 2px solid #5b84f5; color: var(--mp-text); }
+.ai-row .link { margin-left: auto; }
+.ai-feedback { color: var(--mp-text-3); letter-spacing: 6px; }
+.ai-powered { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--mp-text-3); margin-top: 8px; }
+
+/* ===================== Buttons ===================== */
+.btn { font: 600 16px/1 var(--font); border-radius: var(--radius-sm); padding: 14px 22px; cursor: pointer;
+       border: 1px solid transparent; transition: background .15s, border-color .15s, transform .1s; }
+.btn:active { transform: scale(.98); }
+.btn-primary { background: var(--btn-primary-bg); color: var(--btn-primary-text); }
+.btn-primary:hover { background: var(--btn-primary-hover); }
+.btn-secondary { background: transparent; color: var(--mp-text); border-color: var(--mp-border); }
+.btn-secondary:hover { background: var(--mp-recessed); }
+.btn-ai { background: var(--ai-gradient); color: #fff; }      /* the one Approve button */
+
+/* ===================== Badges ===================== */
+.badge { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600;
+         padding: 3px 10px; border-radius: 999px; border: 1px solid; }
+.badge-stuck   { color: var(--error-text);   background: var(--error-bg);   border-color: var(--error-border); }
+.badge-waiting { color: var(--warning-text); background: var(--warning-bg); border-color: var(--warning-border); }
+.badge-moving  { color: var(--success-text); background: var(--success-bg); border-color: var(--success-border); }
+.badge-fit     { color: var(--blue-600); background: #eff5ff; border-color: var(--blue-100); }
+
+/* ===================== Stacked cost bar ===================== */
+.cost-bar { display: flex; height: 14px; border-radius: 999px; overflow: hidden; background: var(--mp-recessed); gap: 2px; }
+.cost-bar .seg { display: block; min-width: 3px; }
+.cost-bar .part { background: var(--cost-part); } .cost-bar .delivery { background: var(--cost-delivery); }
+.cost-bar .idle { background: var(--cost-idle-bay); } .cost-bar .wait { background: var(--cost-wait); }
+
+/* ===================== Agent-at-work timeline (steps tick in one by one) ===================== */
+.agent-steps { list-style: none; margin: 0; padding: 0; }
+.agent-steps li { display: grid; grid-template-columns: 84px 20px 1fr; gap: 10px; align-items: center; padding: 6px 0;
+                  opacity: 0; animation: fade-up .45s ease forwards; }
+.agent-steps li:nth-child(1) { animation-delay: .2s; } .agent-steps li:nth-child(2) { animation-delay: .9s; }
+.agent-steps li:nth-child(3) { animation-delay: 1.6s; } .agent-steps li:nth-child(4) { animation-delay: 2.3s; }
+.agent-steps li:nth-child(5) { animation-delay: 3.0s; }
+.agent-steps .time { font-size: 13px; color: var(--mp-text-3); font-variant-numeric: tabular-nums; }
+.agent-steps .tick { width: 18px; height: 18px; border-radius: 50%; background: var(--success-icon); }
+
+/* ===================== Waveform (voice note / tech note coming in) ===================== */
+.wave { display: flex; align-items: center; gap: 3px; height: 28px; }
+.wave span { width: 3px; border-radius: 2px; background: var(--ai-gradient); animation: wave 1.1s ease-in-out infinite; }
+.wave span:nth-child(odd) { animation-delay: .15s; } .wave span:nth-child(3n) { animation-delay: .35s; }
+
+/* ===================== Progress line (Stuck > Found > Moving) ===================== */
+.flow { display: flex; gap: 8px; }
+.flow .step { flex: 1; height: 4px; border-radius: 999px; background: var(--mp-recessed); transition: background .4s; }
+.flow .step.done { background: var(--gray-400); }
+.flow .step.active { background: var(--ai-gradient); }
+
+/* ===================== Bay red -> green ===================== */
+.bay { border-left: 4px solid var(--mp-stuck); transition: border-color .6s ease, background .6s ease; }
+.bay.is-moving { border-left-color: var(--mp-moving); background: var(--success-bg); }
+
+/* ===================== Motion helpers ===================== */
+.fade-up { opacity: 0; animation: fade-up .5s ease forwards; }
+.typing { overflow: hidden; white-space: nowrap; border-right: 2px solid currentColor;
+          width: 0; animation: typing 2.2s steps(48, end) forwards, caret .8s step-end infinite; }
+@keyframes fade-up { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes typing { to { width: 100%; } }
+@keyframes caret { 50% { border-color: transparent; } }
+@keyframes wave { 0%, 100% { height: 6px; } 50% { height: 26px; } }
+
+.concept-tag { font-size: 12px; color: var(--mp-text-3); border: 1px solid var(--mp-border); border-radius: 999px; padding: 3px 10px; }

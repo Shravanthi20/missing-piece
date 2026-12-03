@@ -1,0 +1,233 @@
+"""
+Collect every way to get a missing part and score it by the total cost of the delay.
+
+    total = part + delivery + (hours until arrival x IDLE_BAY_COST_PER_HOUR) + wait cost
+    wait cost = LOANER_CAR_COST if the part arrives after the promised pickup time, else 0
+
+Options with a known arrival time rank first, by total. A supplier with no delivery
+time is kept, flagged "call to confirm delivery time", and ranked below all of them.
+"""
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from config import settings
+from models import Alternative, Part, RepairOrder, Stock, Store, Supplier, Vehicle
+
+FLAG_NO_ETA = "call to confirm delivery time"
+FLAG_ALTERNATIVE = "approved alternative part"
+
+
+def _money(x: float) -> float:
+    return round(float(x), 2)
+
+
+def transfer_eta_hours(distance_km: float) -> float:
+    """Courier time between stores: distance at TRANSFER_SPEED_KMH plus packing time."""
+    return round(distance_km / settings.TRANSFER_SPEED_KMH + settings.TRANSFER_PACK_HOURS, 2)
+
+
+def transfer_part_price(part_no: str, db: Session) -> float:
+    """Internal transfer price: dealer cost (cheapest supplier price) plus a handling fee."""
+    cheapest = db.query(func.min(Supplier.price)).filter(Supplier.part_no == part_no).scalar()
+    base = cheapest if cheapest is not None else settings.TRANSFER_DEFAULT_PART_PRICE
+    return _money(base + settings.TRANSFER_HANDLING_FEE)
+
+
+def _fits(part: Part, vehicle: Optional[Vehicle]) -> bool:
+    """Same make, model and model year range as the car (engine is checked when both are known)."""
+    if vehicle is None:
+        return False
+    if part.make.lower() != vehicle.make.lower() or part.model.lower() != vehicle.model.lower():
+        return False
+    if not (part.year_from <= vehicle.year <= part.year_to):
+        return False
+    return not (part.engine and vehicle.engine) or part.engine.lower() == vehicle.engine.lower()
+
+
+def _candidate_parts(part_no: str, db: Session, vehicle: Optional[Vehicle] = None) -> List[Part]:
+    """The VIN-matched part itself, then any approved alternatives to it that also fit the car."""
+    parts: List[Part] = []
+    original = db.query(Part).filter(Part.part_no == part_no).first()
+    if original:
+        parts.append(original)
+    alt_nos = [
+        a.alt_part_no
+        for a in db.query(Alternative)
+        .filter(Alternative.part_no == part_no, Alternative.approved.is_(True))
+        .order_by(Alternative.id)
+        .all()
+    ]
+    for alt_no in alt_nos:
+        alt = db.query(Part).filter(Part.part_no == alt_no).first()
+        if alt and alt.part_no != part_no and _fits(alt, vehicle):
+            parts.append(alt)
+    return parts
+
+
+def find_options(part_no: str, store_id: int, db: Session, vehicle: Optional[Vehicle] = None) -> List[Dict[str, Any]]:
+    """
+    Every way to get `part_no` to `store_id`: sister stores with at least one unreserved,
+    supplier rows, and the same two for approved alternative parts. Unscored.
+    """
+    home = db.query(Store).filter(Store.id == store_id).first()
+    home_km = home.distance_km if home else 0.0
+    options: List[Dict[str, Any]] = []
+
+    for part in _candidate_parts(part_no, db, vehicle):
+        is_alt = part.part_no != part_no
+        base_flags = [FLAG_ALTERNATIVE] if is_alt else []
+
+        # 1. Sister stores where qty - reserved >= 1
+        rows = (
+            db.query(Stock, Store)
+            .join(Store, Store.id == Stock.store_id)
+            .filter(
+                Stock.part_no == part.part_no,
+                Stock.store_id != store_id,
+                (Stock.qty - Stock.reserved) >= 1,
+            )
+            .order_by(Store.id)
+            .all()
+        )
+        for stock, store in rows:
+            # distance_km is measured from the home store (Store A); use the gap between the two.
+            distance = abs(store.distance_km - home_km)
+            options.append(
+                {
+                    "source": store.name,
+                    "source_type": "sister_store",
+                    "source_id": store.id,
+                    "part_no": part.part_no,
+                    "part_name": part.name,
+                    "original_part_no": part_no,
+                    "is_alternative": is_alt,
+                    "part_cost": transfer_part_price(part.part_no, db),
+                    "delivery_cost": _money(settings.TRANSFER_COURIER_FEE),
+                    "eta_hours": transfer_eta_hours(distance),
+                    "distance_km": round(distance, 1),
+                    "available_qty": stock.qty - stock.reserved,
+                    "flags": list(base_flags),
+                }
+            )
+
+        # 2. Supplier rows for this part
+        for sup in db.query(Supplier).filter(Supplier.part_no == part.part_no).order_by(Supplier.id).all():
+            flags = list(base_flags)
+            if sup.eta_hours is None:
+                flags.append(FLAG_NO_ETA)
+            options.append(
+                {
+                    "source": sup.name,
+                    "source_type": "supplier",
+                    "source_id": sup.id,
+                    "part_no": part.part_no,
+                    "part_name": part.name,
+                    "original_part_no": part_no,
+                    "is_alternative": is_alt,
+                    "part_cost": _money(sup.price),
+                    "delivery_cost": _money(sup.delivery_cost),
+                    "eta_hours": None if sup.eta_hours is None else float(sup.eta_hours),
+                    "distance_km": None,
+                    "available_qty": None,
+                    "flags": flags,
+                }
+            )
+    return options
+
+
+def score(option: Dict[str, Any], ro: RepairOrder, reference_time: datetime) -> Dict[str, Any]:
+    """Add part_and_delivery, idle_bay_cost, wait_cost, total and arrives_at to an option."""
+    scored = dict(option)
+    part_and_delivery = _money(option["part_cost"] + option["delivery_cost"])
+    eta = option.get("eta_hours")
+    scored["part_and_delivery"] = part_and_delivery
+
+    if eta is None:
+        # Never guess a delivery time: idle and wait costs are unknown until someone calls.
+        scored.update(idle_bay_cost=0.0, wait_cost=0.0, total=part_and_delivery, arrives_at=None, total_known=False)
+        return scored
+
+    arrives_at = reference_time + timedelta(hours=eta)
+    idle = _money(eta * settings.IDLE_BAY_COST_PER_HOUR)
+    late = ro.promised_at is not None and arrives_at > ro.promised_at
+    wait = _money(settings.LOANER_CAR_COST if late else 0.0)
+    scored.update(
+        idle_bay_cost=idle,
+        wait_cost=wait,
+        total=_money(part_and_delivery + idle + wait),
+        arrives_at=arrives_at,
+        total_known=True,
+    )
+    return scored
+
+
+def rank(options: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Known arrival time first (by total, then sooner), unknown arrival last (by total)."""
+    ordered = sorted(
+        options,
+        key=lambda o: (
+            o.get("eta_hours") is None,
+            o["total"],
+            o.get("eta_hours") or 0.0,
+            o["is_alternative"],
+            o["source"],
+        ),
+    )
+    for i, o in enumerate(ordered, start=1):
+        o["rank"] = i
+    return ordered
+
+
+def order_key(ro_id: int, option: Dict[str, Any]) -> str:
+    """Unique per RO, part and source, so a retry or double tap can never order twice."""
+    return f"{ro_id}:{option['part_no']}:{option['source_type']}-{option['source_id']}"
+
+
+def ranked_options(
+    part_no: str, ro: RepairOrder, reference_time: datetime, db: Session
+) -> List[Dict[str, Any]]:
+    """find_options -> score -> rank, with an order key on each option."""
+    vehicle = db.query(Vehicle).filter(Vehicle.vin == ro.vin).first()
+    scored = [score(o, ro, reference_time) for o in find_options(part_no, ro.store_id, db, vehicle)]
+    ranked = rank(scored)
+    for o in ranked:
+        o["order_key"] = order_key(ro.id, o)
+    return ranked
+
+
+def option_reason(option: Dict[str, Any], top: Dict[str, Any]) -> str:
+    """Short deterministic line for options other than #1."""
+    if option.get("eta_hours") is None:
+        return "No delivery time from the supplier: call to confirm before choosing it."
+    if top.get("eta_hours") is None:
+        return "Known delivery time."
+    parts: List[str] = []
+    extra = _money(option["total"] - top["total"])
+    if extra > 0:
+        parts.append(f"${extra:,.0f} more than #1")
+    later = round(option["eta_hours"] - top["eta_hours"], 2)
+    if later > 0:
+        parts.append(f"arrives {_hours(later)} later")
+    elif later < 0:
+        parts.append(f"arrives {_hours(-later)} sooner")
+    if option["wait_cost"] > 0:
+        parts.append("misses the promised time (loaner car)")
+    text = ", ".join(parts) or "Same total as #1"
+    return text[0].upper() + text[1:] + "."
+
+
+def _hours(h: float) -> str:
+    h = round(h, 2)
+    if h == int(h):
+        n = int(h)
+        return f"{n} hour" if n == 1 else f"{n} hours"
+    if h < 1:
+        return f"{round(h * 60)} minutes"
+    return f"{h:g} hours"
+
+
+def hours_text(h: Optional[float]) -> str:
+    return "unknown" if h is None else _hours(h)

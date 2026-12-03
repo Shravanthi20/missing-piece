@@ -16,24 +16,42 @@ async function request(path, options = {}) {
 export const api = {
   stalls: () => request("/stalls"),
   stall: (id) => request(`/stalls/${id}`),
-  postNote: (roId, note) =>
-    request("/notes", { method: "POST", body: JSON.stringify({ ro_id: Number(roId), note }) }),
+  postNote: (roId, note, flaggedAt) =>
+    request("/notes", {
+      method: "POST",
+      body: JSON.stringify({ ro_id: Number(roId), note, ...(flaggedAt ? { flagged_at: flaggedAt } : {}) }),
+    }),
   dismissStall: (id) => request(`/stalls/${id}/dismiss`, { method: "POST" }),
   nightCheck: (date) =>
     request("/checks/night", { method: "POST", body: JSON.stringify(date ? { date } : {}) }),
   board: (storeId = 1) => request(`/board?store_id=${storeId}`),
   repairOrders: (storeId) => request(`/repair-orders${storeId ? `?store_id=${storeId}` : ""}`),
+  options: (stallId) => request(`/stalls/${stallId}/options`),
+  sourcing: (storeId = 1) => request(`/sourcing?store_id=${storeId}`),
+  approvePlan: (planId, body) =>
+    request(`/plans/${planId}/approve`, { method: "POST", body: JSON.stringify(body) }),
   status: () => request("/system/status"),
   setLlm: (enabled) =>
     request("/system/llm", { method: "POST", body: JSON.stringify({ enabled }) }),
   resetDemo: () => request("/demo/reset", { method: "POST" }),
 };
 
+/** The one time format in the app: "11:30 AM". Accepts a Date, an ISO string or "10:18 am". */
 export function fmtTime(value) {
   if (!value) return "";
-  const d = new Date(value);
+  if (typeof value === "string") {
+    const m = value.trim().match(/^(\d{1,2}):(\d{2})\s*([ap])\.?m\.?$/i);
+    if (m) return `${Number(m[1])}:${m[2]} ${m[3].toUpperCase()}M`;
+  }
+  const d = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(d.getTime())) return String(value);
-  return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const h = d.getHours();
+  return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h >= 12 ? "PM" : "AM"}`;
+}
+
+/** "1 part" / "2 parts" */
+export function plural(n, one, many = `${one}s`) {
+  return n === 1 ? one : many;
 }
 
 export function fmtDuration(ms) {

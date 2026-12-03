@@ -19,8 +19,9 @@ Base URL in development: `http://localhost:8000` (Vite proxies these paths from 
 | `POST` | `/system/llm` | Shared | Built | Switch the AI layer on or off at runtime |
 | `POST` | `/demo/reset` | Shared | Built | Reseed the demo data (only when `DEMO_MODE=true`) |
 | `GET` | `/health` | Shared | Built | Liveness |
-| `GET` | `/stalls/{id}/options` | Source | To build | Ranked **Option** list for a stall |
-| `POST` | `/plans/{id}/approve` | Trust | To build | The approval gate: reserve, re-plan, text, log |
+| `GET` | `/stalls/{id}/options` | Source | Built | Ranked **Option** list per missing part; saves it as a `proposed` plan (nothing reserved) |
+| `GET` | `/sourcing?store_id=1` | Source | Built | Approved stalls whose part is on its way: the stall, what was chosen, and when it arrives |
+| `POST` | `/plans/{id}/approve` | Trust | Partly built | Source part built: locks the plan, reserves each chosen part, marks it approved. Re-plan, text and log still to add. Moves the RO's open stall to `sourced`, so it leaves `GET /stalls` and the bay shows `waiting` on `/board` |
 | `GET` | `/bays/{id}/schedule` | Re-plan | To build | A bay's timeline for the day |
 | `POST` | `/events` | Re-plan | To build | `no_show`, `walk_in` or `part_late` |
 | `GET` | `/audit` | Trust | To build | The audit log |
@@ -88,7 +89,8 @@ The full response from `POST /notes` and `GET /stalls` adds the fields Screen 1 
 - `status` per part is one of `"0 in stock"`, `"In stock · held"`, `"needs a person to check"`.
 - `processing_ms`, `evidence` and `fallback_reason` are only on the `POST /notes` response.
 - `created_at` is UTC (with `Z`); `promised_at` is the store's local time.
-- Posting a second note for an RO that already has an open stall **updates** that stall instead of adding another.
+- Posting a second note for an RO that already has an open stall **updates** that stall instead of adding another. The new note **adds** parts: anything an earlier note found that is still missing stays on the stall (tagged `"Earlier note"`). `notes` lists every note on the job, oldest first; `note` is the latest. `flagged_at` and `created_at` keep the first note's time, so the idle clock never restarts.
+- If the note is understood and every part is on the shelf, nothing is stuck: the stall is saved with `status: "clear"`, the RO is not marked stalled, and it does not appear in `GET /stalls` or block the bay on `/board`. A note naming no part stays `open` (it needs a person).
 
 ### Option (Source → manager → Re-plan and Trust)
 
@@ -110,7 +112,21 @@ The full response from `POST /notes` and `GET /stalls` adds the fields Screen 1 
 ```
 
 - `eta_hours` is `null` when a supplier gave no delivery time; `flags` then contains `"call to confirm delivery time"` and the option ranks below every option with a known time.
-- `reason` comes from the AI (≤ 25 words) or the template; it never changes a number.
+- `reason` comes from the AI (≤ 25 words) or the template; it never changes a number. An AI sentence containing a number that is not one of the scores is thrown away and the template is used.
+- The response from `GET /stalls/{id}/options` wraps the options:
+
+```json
+{
+  "plan_id": 1, "plan_status": "proposed", "stall_id": 1, "ro_id": 4521,
+  "options": [ …Option…, … ],
+  "parts": [{"part_no": "TOY-WP-2021", "part_name": "…", "category": "water pump",
+             "explanation_by": "template", "options": [ …Option…, … ]}],
+  "chosen": []
+}
+```
+
+  `options` is the first missing part's list (the part from the tech note); `parts` has one list per missing part. Each Option also carries `source_type` (`sister_store` | `supplier`), `source_id`, `part_cost`, `delivery_cost`, `arrives_at`, `total_known`, `is_alternative` and `order_key`.
+- Arrival times count from the stall's `flagged_at` on the RO's day. Once a plan is approved, the endpoint returns it as approved and stops recomputing it.
 
 ## Request bodies
 
@@ -134,7 +150,9 @@ POST /system/llm
 ```http
 POST /plans/{id}/approve         (Trust)
 {"manager_id": "manager-1", "option": { …Option… }}
+{"manager_id": "manager-1", "options": [ …one Option per missing part… ]}
 ```
+Only `part_no`, `source_type` and `source_id` are read from each option; the numbers come from the saved plan. Body optional (default: rank 1 for every part). A second call returns `already_approved: true` with the same reservations. If the chosen sister store has just run out, the next option is reserved and `fell_back_from` says so. `422` for an option not in the plan. `409` if the job is no longer stuck (dismissed, cleared or already sourced), if nothing on the plan is still missing, or if nothing can be reserved. Approving marks any other proposed plan for the job `superseded`.
 
 ```http
 POST /events                     (Re-plan)
