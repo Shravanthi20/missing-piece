@@ -190,7 +190,7 @@ class PlanOptionsOut(BaseModel):
 
 
 class ApprovePlanIn(BaseModel):
-    manager_id: str = "manager-1"
+    manager_id: str = "Service manager"
     # The option the manager picked for the primary part (default: rank 1).
     option: Optional[dict[str, Any]] = None
     # Or one pick per missing part; any part left out gets its rank-1 option.
@@ -216,6 +216,14 @@ class ApproveOut(BaseModel):
     replanned: bool = False
     pickup_at: Optional[datetime] = None  # the car's new pickup time from the re-plan
     changes: List[str] = Field(default_factory=list)
+    # The text to the customer, drafted after the approval commits. Nothing is sent until the
+    # manager reads it and presses Send (POST /messages).
+    draft_text: Optional[str] = None
+    drafted_by: Optional[str] = None  # "AI" or "template"
+    # The car doesn't fit today: no text was sent; the manager chooses overtime or tomorrow first.
+    decision_needed: bool = False
+    held_reason: Optional[str] = None
+    knock_on: List[str] = Field(default_factory=list)  # other customers this approval moved
 
 
 class OnTheWayOut(BaseModel):

@@ -492,7 +492,7 @@ def test_a_second_note_adds_parts_and_never_erases_a_missing_one():
 
 
 
-# ---------- Bugs found in the Phase 2 audit ----------
+# ---------- Dismissed jobs, stock, duplicate plans, arrival times ----------
 
 
 def test_no_plan_and_no_approval_for_a_dismissed_job():
@@ -525,7 +525,7 @@ def test_approval_supersedes_other_proposals():
     with TestClient(app) as client:
         stall = _post_hero(client)
         first = client.get(f"/stalls/{stall['id']}/options").json()["plan_id"]
-        with SessionLocal() as db:  # a stray duplicate proposal, as concurrent loads used to create
+        with SessionLocal() as db:  # a duplicate proposal, as concurrent loads can create
             db.add(Plan(ro_id=4521, options=db.query(Plan).get(first).options, status="proposed"))
             db.commit()
         client.post(f"/plans/{first}/approve", json={})
