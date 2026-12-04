@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { api, fmtTime } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "./Icons.jsx";
+import { useT } from "../roles/i18n.jsx";
 
 /** "Sarah's", or "the walk-in Camry's" for a walk-in labelled "Walk-in · Camry". */
 const possessive = (c = "") => (c.startsWith("Walk-in · ") ? `the walk-in ${c.split(" · ")[1]}'s` : `${c}'s`);
@@ -12,6 +13,7 @@ const possessive = (c = "") => (c.startsWith("Walk-in · ") ? `the walk-in ${c.s
  * `draft` ({text, drafted_by}) is the text drafted at approval; otherwise it is drafted from the live plan.
  */
 export default function TextSheet({ job, draft: handed, onClose, onSent, notify }) {
+  const { t } = useT();
   const sendRef = useRef(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -29,7 +31,7 @@ export default function TextSheet({ job, draft: handed, onClose, onSent, notify 
     try {
       // The pickup time goes with the text, so the plan knows what the customer was told, whatever the wording.
       const sent = await api.sendMessage(job.ro_id, text, draft?.drafted_by, draft?.pickup_at || job.pickup_at);
-      notify(`Text for ${job.customer} saved (demo) · ${fmtTime(sent.sent_at)}`, "success");
+      notify(t("Text for {name} saved (demo) · {time}", { name: job.customer, time: fmtTime(sent.sent_at) }), "success");
       onSent(sent);
       onClose();
     } catch (err) {
@@ -42,25 +44,26 @@ export default function TextSheet({ job, draft: handed, onClose, onSent, notify 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="text-title" onClick={(e) => e.stopPropagation()}>
-        <span className="eyebrow">Check the text before it goes</span>
-        <h2 id="text-title">Text {job.customer}</h2>
+        <span className="eyebrow">{t("Check the text before it goes")}</span>
+        <h2 id="text-title">{t("Text {name}", { name: job.customer })}</h2>
         <div className="phone">
-          <div className="phone-bubble">{text || "Drafting…"}</div>
+          <div className="phone-bubble">{text || t("Drafting…")}</div>
           <small>
-            To {job.customer} · from Store A service
-            {draft?.drafted_by ? ` · drafted ${draft.drafted_by === "AI" ? "by AI" : "from the template"}` : ""}
+            {t("To {name} · from Store A service", { name: job.customer })}
+            {draft?.drafted_by ? ` · ${draft.drafted_by === "AI" ? t("drafted by AI") : t("drafted from the template")}` : ""}
           </small>
         </div>
         <p className="subtle">
-          Nothing goes out until you press Send. Demo: the text is saved to {possessive(job.customer)} repair order (RO #{job.ro_id}); in
-          ARC it would go out through the dealership's own customer texting.
+          {t("Nothing goes out until you press Send. Demo: the text is saved to the repair order (RO #{ro}); in ARC it would go out through the dealership's own customer texting.", {
+            ro: job.ro_id,
+          })}
         </p>
         <div className="sheet-actions">
           <button className="btn btn-secondary" onClick={onClose}>
-            Not now
+            {t("Not now")}
           </button>
           <button className="btn btn-primary" ref={sendRef} onClick={send} disabled={busy || !text}>
-            {busy ? <span className="spinner dark" /> : <Icon.Send width={16} height={16} />} Send text
+            {busy ? <span className="spinner dark" /> : <Icon.Send width={16} height={16} />} {t("Send text")}
           </button>
         </div>
       </div>
