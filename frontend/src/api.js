@@ -1,10 +1,15 @@
 // Thin wrapper over the FastAPI backend (proxied by Vite in dev).
 
+// The signed-in demo user (role apps). Sent as X-User-Id; the guided story signs in as nobody.
+let currentUserId = null;
+export function setUser(id) {
+  currentUserId = id ? String(id) : null;
+}
+
 async function request(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+  const headers = { "Content-Type": "application/json" };
+  if (currentUserId) headers["X-User-Id"] = currentUserId;
+  const res = await fetch(path, { headers, ...options });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     const detail = Array.isArray(body.detail) ? body.detail[0]?.msg : body.detail;
@@ -52,7 +57,38 @@ export const api = {
   setLlm: (enabled) =>
     request("/system/llm", { method: "POST", body: JSON.stringify({ enabled }) }),
   resetDemo: () => request("/demo/reset", { method: "POST" }),
+
+  // Role apps
+  users: () => request("/auth/users"),
+  me: () => request("/auth/me"),
+  techJobs: () => request("/tech/jobs"),
+  techReport: (roId, parts, note) =>
+    request("/tech/report", { method: "POST", body: JSON.stringify({ ro_id: roId, parts, note }) }),
+  voiceConfig: () => request("/tech/voice/config"),
+  techVoice: (body) => request("/tech/voice", { method: "POST", body: JSON.stringify(body) }),
+  inbox: () => request("/manager/inbox"),
+  decide: (id, body) => request(`/manager/approvals/${id}/decide`, { method: "POST", body: JSON.stringify(body) }),
+  managerCustomers: () => request("/manager/customers"),
+  managerRo: (roId) => request(`/manager/ro/${roId}`),
+  managerReply: (roId, text) => request(`/manager/ro/${roId}/reply`, { method: "POST", body: JSON.stringify({ text }) }),
+  managerCall: (roId, text) => request(`/manager/ro/${roId}/call`, { method: "POST", body: JSON.stringify({ text }) }),
+  managerAdjust: (roId, amount, reason) =>
+    request(`/manager/ro/${roId}/adjust`, { method: "POST", body: JSON.stringify({ amount, reason }) }),
+  managerResolve: (roId, text) => request(`/manager/ro/${roId}/resolve`, { method: "POST", body: JSON.stringify({ text }) }),
+  activity: () => request("/manager/activity"),
+  stock: () => request("/manager/stock"),
+  reports: (days = 30) => request(`/manager/reports?days=${days}`),
+  myCar: () => request("/me/car"),
+  chat: (text, person = false, lang = "en") => request("/me/chat", { method: "POST", body: JSON.stringify({ text, person, lang }) }),
+  handover: (mode, address) => request("/me/handover", { method: "POST", body: JSON.stringify({ mode, address }) }),
+  payConfig: () => request("/payments/config"),
+  payOrder: () => request("/payments/order", { method: "POST" }),
+  payVerify: (body) => request("/payments/verify", { method: "POST", body: JSON.stringify(body) }),
 };
+
+export function fmtRupees(n) {
+  return `₹${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 
 /** The one time format in the app: "11:30 AM". Accepts a Date, an ISO string or "10:18 am". */
 export function fmtTime(value) {

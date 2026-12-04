@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 import clock
 from config import settings
 from database import get_db
-from models import Bay, Part, Plan, RepairOrder, Stall, Store, Vehicle
+from models import Bay, Part, Plan, RepairOrder, Stall, Stock, Store, Vehicle
 from schemas import ApproveOut, ApprovePlanIn, OnTheWayOut, PlanOptionsOut, ReservationOut
 from spot.router import _build_stall_out
 from source.explain import explain
@@ -190,6 +190,12 @@ def get_options(stall_id: int, db: Session = Depends(get_db)):
     return _plan_out(plan, stall, ro, bay, store, vehicle)
 
 
+def _last_unit(o: Dict[str, Any], db: Session) -> bool:
+    """True when a sister-store option is that store's last free unit of the part."""
+    s = db.query(Stock).filter(Stock.store_id == o["source_id"], Stock.part_no == o["part_no"]).first()
+    return s is None or s.qty - s.reserved <= 1
+
+
 def _picked_arrival(chosen: List[Dict[str, Any]]) -> Optional[datetime]:
     """When every chosen part is in: the latest arrival, or None if any delivery time is unknown."""
     times = [c.get("arrives_at") for c in chosen]
@@ -301,6 +307,8 @@ def approve_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Sess
         picked = options[start[gi]]
         done = None
         for o in options[start[gi]:]:
+            if o is not picked and o["source_type"] == "sister_store" and _last_unit(o, db):
+                continue  # never fall back onto another store's last unit: its manager hasn't been asked
             try:
                 res = reserve(
                     o["part_no"],

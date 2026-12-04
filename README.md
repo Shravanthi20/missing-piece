@@ -54,11 +54,31 @@ Total cost = part + delivery + (idle bay hours × $125) + customer wait cost
 Supplier A's part is $30 cheaper, but the sister store saves **$395** once the idle bay is counted.
 *Prices are illustrative. $125 = about $1,000 a bay-day ÷ 8 hours.*
 
-### A human stays in charge
+### A human decides whenever someone's time or money is at stake
 
-Nothing happens until the manager taps **Approve**. No part is ordered, no job is moved and no text is sent without that tap, and every decision is logged with its reason.
+The agent fixes a stuck job on its own only when nothing changes for anyone: the car is still ready by the promised time, no other customer's pickup moves, every delivery time is confirmed and the fix costs no more than the limit (`AUTO_APPROVE_LIMIT`). Everything else goes to a person:
 
-**Maths decides. AI explains. Humans approve. The system executes.**
+| Situation | Who decides |
+|-----------|-------------|
+| The customer's car would be late or not ready today (compensation), another customer's pickup would move, a delivery time is unknown, or the fix costs more than the limit | The car's own store manager |
+| The best source is another store's **last unit** of the part | That store's manager, before anything is taken |
+| A customer asks for a person or is unhappy in the chat | The store manager calls or messages them, and can change the price |
+
+Every step, by the agent or a person, is logged with its reason.
+
+**Maths decides. AI explains. People approve what matters. The system executes.**
+
+### Three people, three apps
+
+| App | Who | What they do |
+|-----|-----|--------------|
+| **Technician** (phone) | Ravi | Sees today's jobs, reports a missing part by **voice** (Hindi, Kannada, Tamil or English) or by picking parts that fit the car, and sees each part's state: finding, waiting for approval, on the way, on the shelf |
+| **Service manager** (desk) | Neha (Store A), Arjun (Store B) | Approvals inbox, customers (chat, log a call, change the bill, hand back to the assistant), **reports** (30 days of stock-outs, borrowing between stores, who approved, escalations), activity, stock, plus the floor, day plan and audit views. The same person approves their own store's fixes and is asked when another store wants their last unit |
+| **Customer** (phone) | Sarah | Live status and ready time, in-app updates, chat assistant (answers in the app's language) with hand-over to a person, store pickup or home delivery, bill and Razorpay checkout (test mode) |
+
+`#/live` shows all three side by side on one backend, for presenting. `#/story` keeps the guided single-screen walkthrough. Every role app has a language switch (English, हिन्दी, ಕನ್ನಡ, தமிழ்); the choice carries across all open apps.
+
+**Voice notes.** On a job, the technician taps the mic and says what the car needs: "वाटर पंप लीक हो रहा है और ब्रेक पैड भी घिस गए हैं". Sarvam's speech-to-text (`saaras`) hears the clip twice in parallel, once as said and once translated to English, with the car's part names as key terms. The AI (or keyword rules that also know the common words in Devanagari, Kannada and Tamil script) turns it into a list of parts. Each part has its own approve and retry buttons, and there are **Approve all** and **Retry all** for the batch. Parts that don't fit the car, aren't known, or were already reported are flagged and never logged. Approved parts go through exactly the same report as a picked part.
 
 ---
 
@@ -99,6 +119,12 @@ flowchart LR
 | Approving one fix delays another customer | Shown under Approve before the tap ("This also moves Grace's pickup from 1:45 to 2:30 PM") and written into the approval's log entry; Grace's next text is a short update, not a repeat |
 | A text to the customer | Never sent inside the approval: the text opens for the manager to read and press Send. "Not now" leaves a yellow "hasn't been told" banner with a Text button |
 | The car can't be finished today | Nobody is texted yet: the manager chooses overtime (up to 2 hours) or tomorrow, then the customer gets a real time, never the internal reason |
+| A sister store has one unit left | Its manager is asked first and the job waits. If the unit is gone by the time they answer, the request closes and the agent tries the next source. Two jobs asking for the same unit are shown as competing |
+| A manager picks another store's last unit by hand | Not taken: that store's manager is asked first (or the pick is refused if they already declined). An approval never falls back onto another store's last unit |
+| Another part reported while a manager decides | The open request is withdrawn and one new request covers every part, so nothing is left unsourced |
+| The job moved on before someone answered | The request closes with the reason; nothing is ordered or sent |
+| A discount after the customer paid | The bill shows the refund due, to the manager and the customer |
+| A part said by voice is on the shelf, unknown or doesn't fit | On the shelf: set aside, and the technician is told. Unknown or not fitting: flagged in the list and never logged |
 
 ---
 
@@ -158,7 +184,19 @@ npm run dev
 
 Open http://localhost:5173.
 
-### Try it
+### Try it: the three roles
+
+Open http://localhost:5173 and pick **Live demo: all roles side by side** (or sign in as one person).
+
+1. **Ravi** (left): on Sarah's brake job tap the **mic** and say "the water pump is leaking" (any of the four languages), then **Approve**. Or tap **Report a missing part** and pick **Water pump**. The part shows "Finding it…", then "Waiting for approval".
+2. Store B has only one water pump left, so switch the middle pane to **Arjun · Store B** and tap **Send it**.
+3. Sarah's car would now be late, so switch back to **Neha · Store A**: the request says why. Tick the goodwill discount, **Approve**, then check the text and **Send text**.
+4. **Sarah** (right) sees the new ready time, the text and the discount. In **Chat**, ask "Why is it late?", then write that you want the manager.
+5. **Neha → Customers**: reply, log the call, change the bill, **Mark as sorted**.
+6. **Bill → Pay** opens the Razorpay test checkout once the test keys are in `backend/.env`.
+7. **Neha → Reports**: the last 30 days at Store A, with today's numbers live. Switch the language at the top of any app.
+
+### Try it: the guided story (`#/story`)
 
 1. Under **Technician note**, tap **Ravi's note**, then **Post note**. Bay 3 turns red: the water pump is "0 in stock", and the brake pads and rotors are "In stock · held".
 2. Switch the AI off in the sidebar and post the **Misspelt** note. The keyword rules still find the water pump.
@@ -218,6 +256,11 @@ The hero case is **RO #4521**: Sarah's 2021 Toyota RAV4 2.5L in Bay 3 for a brak
 | `GET` | `/bays/{id}/schedule` | A bay's re-planned day *(Re-plan)* |
 | `POST` | `/events` | No-show, walk-in or late part (`delay_hours` is added to the current arrival) *(Re-plan)* |
 | `POST` | `/repair-orders/{id}/not-today` | The manager's choice for a car that doesn't fit today: `overtime` or `tomorrow` *(Trust)* |
+| `POST` | `/tech/voice` | A voice clip (base64) or typed text → the parts it names, with the transcript and its English translation |
+| `POST` | `/tech/report` | Log parts (and a note) for a job; the agent's pipeline runs |
+| `GET` | `/manager/inbox` · `POST /manager/approvals/{id}/decide` | What the agent may not do alone, and the manager's decision |
+| `GET` | `/manager/reports` | 7, 14 or 30 days at the store: stock-outs, top parts, borrowing, who approved, escalations |
+| `POST` | `/me/chat` | The customer's assistant; `lang` = `en`, `hi`, `kn` or `ta` |
 
 The full contracts, including the Stall and Option hand-over objects, are in [docs/04-api-contracts.md](docs/04-api-contracts.md).
 
