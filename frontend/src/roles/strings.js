@@ -3,6 +3,8 @@
  * {name}-style placeholders are filled in by t(text, vars) and must stay as they are.
  * Anything missing here shows in English.
  */
+import { SCREEN_ROWS } from "./strings.screens.js";
+
 const ROWS = [
   // ---------------------------------------------------------------- shared
   ["Technician", "टेक्नीशियन", "ತಂತ್ರಜ್ಞ", "தொழில்நுட்பர்"],
@@ -315,7 +317,8 @@ const ROWS = [
 
 const CODES = ["en", "hi", "kn", "ta"];
 export const DICT = { hi: {}, kn: {}, ta: {} };
-for (const row of ROWS) for (let i = 1; i < CODES.length; i++) if (row[i]) DICT[CODES[i]][row[0]] = row[i];
+// The screens' rows first, so a role-app row with the same English wins.
+for (const row of [...SCREEN_ROWS, ...ROWS]) for (let i = 1; i < CODES.length; i++) if (row[i]) DICT[CODES[i]][row[0]] = row[i];
 
 /** Part categories, as technicians and customers say them. */
 export const PARTS = {
