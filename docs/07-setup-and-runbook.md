@@ -61,7 +61,6 @@ Open http://localhost:5173. Vite proxies the API paths to port 8000.
 | `IDLE_BAY_COST_PER_HOUR` | `125.0` | $ per idle bay-hour |
 | `LOANER_CAR_COST` | `50.0` | Wait cost when a promise is missed |
 | `DEMO_MODE` | `true` | Enables `POST /demo/reset`; set `false` outside demos |
-| `AUTO_APPROVE_LIMIT` | `400` | The most ($, cost model) the agent may approve without a person, when no pickup moves and delivery is confirmed |
 | `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` | empty | Razorpay **test** keys (`rzp_test_…`) for the customer checkout. Empty hides payment; live keys are refused |
 | `SARVAM_API_KEY` | empty | Sarvam AI key for the technician's voice notes (speech-to-text in Hindi, Kannada, Tamil, English) and for translating the chat assistant's fallback answers. Empty turns the mic off; typing still works |
 | `SARVAM_STT_MODEL` | `saaras:v4` | Sarvam speech-to-text model |

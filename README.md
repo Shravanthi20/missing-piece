@@ -7,6 +7,22 @@ Missing Piece is an AI agent for dealership service departments. It spots a stal
 > TEK-QUBIT: Women of Impact 2026 · Theme 1: AI & Automation · Use case: Service Parts Shortage Resolver Agent
 > Team **ImaginAI**: Shravanthi S · Saravana Priyaa C R · Amrita Vishwa Vidyapeetham
 
+<table>
+<tr>
+<td align="center"><b>Spot</b><br/>a stuck job in seconds,<br/>by note or by voice</td>
+<td align="center"><b>Source</b><br/>the best part across stores,<br/>ranked by the cost of delay</td>
+<td align="center"><b>Re-plan</b><br/>the bays, so nobody<br/>waits on one part</td>
+<td align="center"><b>Follow through</b><br/>texts, reminders, deliveries<br/>and bad parts, handled</td>
+</tr>
+</table>
+
+**What makes it different**
+
+- **Acts alone only when nobody is affected.** Is anyone late? Is this new work? Is it another store's last unit? It asks a person whenever the answer is yes.
+- **Speaks the customer's language.** Texts, chat, names and the whole technician and customer apps work in Tamil, Hindi or Kannada, and the pickup time is never mistranslated.
+- **Doesn't stop at "approved".** It chases a customer who hasn't answered, pings the technician when the part reaches the bay, and finds another part if the first one is wrong or damaged.
+- **Maths decides, AI explains, people approve what matters.** If the AI is down, everything still works.
+
 ---
 
 ## The problem
@@ -38,7 +54,7 @@ flowchart LR
 | 01 | **Spot** · catch the stall | Reads tech notes and flags a stuck job in seconds. Every evening it also checks tomorrow's bookings against stock and warns early. |
 | 02 | **Source** · find the best fix | Searches sister stores, outside suppliers and approved alternatives, all matched to the car's VIN, then ranks them by the **total cost of delay**, not the sticker price. |
 | 03 | **Re-plan** · keep the bay earning | Splits each repair order into one job per skill: the booked work (Sarah's brakes) carries on now, and the repair found during it (the water pump) runs once its part arrives. Jobs already under way stay where they are. Texts the customer an honest new time, fills no-show gaps and slots in walk-ins. |
-| ✓ | **Trust** · safe and measurable | Nothing happens until the manager approves. Every step is logged with its reason. If the AI is down, the maths still works. |
+| 04 | **Trust** · safe and measurable | Nothing happens until the manager approves. Every step is logged with its reason. If the AI is down, the maths still works. |
 
 ### How a fix is ranked
 
@@ -56,15 +72,19 @@ Supplier A's part is $30 cheaper, but the sister store saves **$395** once the i
 
 ### A human decides whenever someone's time or money is at stake
 
-The agent fixes a stuck job on its own only when nothing changes for anyone: the car is still ready by the promised time, no other customer's pickup moves, every delivery time is confirmed and the fix costs no more than the limit (`AUTO_APPROVE_LIMIT`). Everything else goes to a person:
+The agent fixes a stuck job on its own only when nothing changes for anyone: the part belongs to work the customer already agreed to (brake pads for a brake job), the car is still ready by the promised time, no other customer's pickup moves and every delivery time is confirmed. The decision rests on impact, not price. Everything else goes to a person:
 
 | Situation | Who decides |
 |-----------|-------------|
-| The customer's car would be late or not ready today (compensation), another customer's pickup would move, a delivery time is unknown, or the fix costs more than the limit | The car's own store manager |
+| The customer's car would be late or not ready today, another customer's pickup would move, it's new work the customer hasn't agreed to (unless they tapped Approve in the app), or a delivery time is unknown | The car's own store manager |
 | The best source is another store's **last unit** of the part | That store's manager, before anything is taken |
 | A customer asks for a person or is unhappy in the chat | The store manager calls or messages them, and can change the price |
 
 Every step, by the agent or a person, is logged with its reason.
+
+**When the agent approves alone, it also tells the customer.** The text is a fixed, safe template ("we're bringing in the brake pads, arriving about 11:15 AM. Your car will be ready at 1:00 PM, on time.") in the customer's language, and is logged as *sent automatically*. Good news goes out the same way: whenever a re-plan makes a car ready **earlier** than the customer was told, they get the new time without anyone typing it. Bad news (a later time, new work, a price) is always written or checked by a person.
+
+> **Demo case:** Noah's 2015 RAV4 (Ravi, Bay 1) needs brake pads for the brake job he booked. A sister store has them and the car stays on time, so the agent approves, reserves and texts Noah on its own. Sarah's water pump is new work that makes her late, so it still goes to Neha.
 
 **Maths decides. AI explains. People approve what matters. The system executes.**
 
@@ -72,13 +92,44 @@ Every step, by the agent or a person, is logged with its reason.
 
 | App | Who | What they do |
 |-----|-----|--------------|
-| **Technician** (phone) | Ravi | Sees today's jobs, reports a missing part by **voice** (Hindi, Kannada, Tamil or English) or by picking parts that fit the car, and sees each part's state: finding, waiting for approval, on the way, on the shelf |
+| **Technician** (phone) | Ravi | Sees today's jobs, reports a missing part by **voice** (Hindi, Kannada, Tamil or English) or by picking parts that fit the car, sees each part's state (finding, waiting for approval, on the way, delivered to the bay, on the shelf), gets a ping when a part reaches the bay, and can report it as wrong or damaged |
 | **Service manager** (desk) | Neha (Store A), Arjun (Store B) | Approvals inbox, customers (chat, log a call, change the bill, hand back to the assistant), **reports** (30 days of stock-outs, borrowing between stores, who approved, escalations), activity, stock, plus the floor, day plan and audit views. The same person approves their own store's fixes and is asked when another store wants their last unit |
 | **Customer** (phone) | Sarah | Live status and ready time, in-app updates, chat assistant (answers in the app's language) with hand-over to a person, store pickup or home delivery, bill and Razorpay checkout (test mode) |
 
 `#/live` shows all three side by side on one backend, for presenting. `#/story` keeps the guided single-screen walkthrough. Every role app has a language switch (English, हिन्दी, ಕನ್ನಡ, தமிழ்); the choice carries across all open apps.
 
 **Voice notes.** On a job, the technician taps the mic and says what the car needs: "वाटर पंप लीक हो रहा है और ब्रेक पैड भी घिस गए हैं". Sarvam's speech-to-text (`saaras`) hears the clip twice in parallel, once as said and once translated to English, with the car's part names as key terms. The AI (or keyword rules that also know the common words in Devanagari, Kannada and Tamil script) turns it into a list of parts. Each part has its own approve and retry buttons, and there are **Approve all** and **Retry all** for the batch. Parts that don't fit the car, aren't known, or were already reported are flagged and never logged. Approved parts go through exactly the same report as a picked part.
+
+### In the customer's own language
+
+| | What happens |
+|---|---|
+| **Texts** | The manager writes in English and the customer receives the text in their language. The manager sees both versions before pressing Send, and the customer can tap **Show English**. |
+| **Times stay exact** | Sarvam Translate tries first, then the language model, then a hand-written template (Tamil, Hindi and Kannada). A translation is used only if **every clock time in the English is still there**, so "2:15 PM" never becomes the wrong hour. |
+| **Approve in the app** | Instead of "Reply YES", the customer taps **Approve** on the message. It is logged and the job goes on. |
+| **The whole app** | Choose Tamil and the technician and customer apps are fully in Tamil: buttons, plan changes, the agent's reasons, notes, and even **names** (Sarvam transliteration: Ravi → ரவி). The manager's screens stay in English. |
+| **Chat** | The assistant answers in the app's language, and its **Talk to a person** button and the staff names are in that language too. |
+| **Voice** | The AI reads both the technician's words as spoken and the English translation, so a part named in Tamil isn't lost in translation. |
+
+### After the approval: following through
+
+```mermaid
+flowchart LR
+    A["Approved"] --> T["Customer texted<br/>(by a person, or automatically<br/>when nothing changes for them)"]
+    T -->|no answer in 15 min| R["Reminder text<br/>in their language"]
+    R -->|still nothing at 30 min| C["Call task<br/>for the manager"]
+    T -->|taps Approve| OK["Job goes on;<br/>call task closes itself"]
+    A --> P{"Part checked in"}
+    P -->|"It arrived"| D["Delivered to Bay 3<br/>Ravi gets a ping"]
+    P -->|"Wrong part / Damaged"| W["Sent back or written off,<br/>that source left out,<br/>agent finds another"]
+    D -->|"Ravi opens the box: it's wrong"| W
+```
+
+| Event | Who reports it | What Missing Piece does |
+|-------|----------------|-------------------------|
+| **Customer hasn't approved** | Nobody: the agent notices | 15 min: a reminder text. 30 min: a "Call Sarah" task in the manager's Customers list. It closes on its own when she taps Approve. |
+| **Part arrived** | Manager (Day plan → *A part was checked in*) | Marks it delivered to the car's bay. Ravi's phone shows *"Water pump delivered to Bay 3. Ready to fit."* and Sarah's app says it is being fitted. |
+| **Wrong or damaged part** | Manager, or the **technician** from his phone | Returns the part (wrong) or writes it off (damaged), leaves that source out, re-opens the job and lets the agent find another, under the usual approval rules. Ravi gets a red *"Don't fit it"* warning. |
 
 ---
 
@@ -125,6 +176,15 @@ flowchart LR
 | The job moved on before someone answered | The request closes with the reason; nothing is ordered or sent |
 | A discount after the customer paid | The bill shows the refund due, to the manager and the customer |
 | A part said by voice is on the shelf, unknown or doesn't fit | On the shelf: set aside, and the technician is told. Unknown or not fitting: flagged in the list and never logged |
+| A bay sits free but the job waits for a busier one | The plan says why: "with Ravi, the only technician who does alternators" |
+| The agent could approve alone, but it's new work | It still asks, unless the customer already tapped **Approve** in the app. Parts for the booked job (pads for a brake job) don't count as new |
+| Another customer's pickup moves but stays on time | Not a reason to ask a person; it's only a reason if they'd be later than promised or than they were told |
+| A re-plan makes a car ready sooner | The customer is texted the earlier time automatically |
+| A translation drops or changes a time | It's thrown away and the hand-written template is used |
+| The customer doesn't answer | Reminder at 15 minutes, call task at 30. The reminder keeps the pickup time they were already told, so no false "hasn't been told" alert |
+| A part arrives wrong or damaged | The unit is returned or written off and its stock fixed; that store or supplier is never offered again for this car |
+| A part is checked in twice | The second check-in is refused |
+| The first AI call of the day is slow | The AI is warmed up when the backend starts, and the "why" line waits a little longer before falling back to the template |
 
 ---
 
@@ -132,11 +192,12 @@ flowchart LR
 
 | Stage | State |
 |-------|-------|
-| Foundation: repo, database schema, seed data, app shell, API contracts | ✅ Done |
-| **Spot**: note reading, VIN fitment, stock check, night-before check, Stuck screen | ✅ Done, 11 automated tests |
-| **Source**: options, scoring, stock locks, order keys, AI explanation, Found screen | ✅ Done, 33 automated tests (5 need PostgreSQL) |
-| **Re-plan**: OR-Tools scheduler, one job per skill, pinned jobs under way, approval re-plan, no-shows, walk-ins, late parts, Moving screen | ✅ Done, 41 automated tests |
-| **Trust**: approval gate (reserve → re-plan → text → approve, all-or-nothing), knock-on preview, audit log, customer texts and updates, the manager's overtime-or-tomorrow choice, Redis Streams queue, fail-safe AI, stocking tips, 50-scenario test | ✅ Done, 18 automated tests |
+| Foundation: repo, database schema, seed data, app shell, API contracts | Done |
+| **Spot**: note reading, VIN fitment, stock check, night-before check, Stuck screen | Done, 11 automated tests |
+| **Source**: options, scoring, stock locks, order keys, AI explanation, Found screen | Done, 33 automated tests (5 need PostgreSQL) |
+| **Re-plan**: OR-Tools scheduler, one job per skill, pinned jobs under way, approval re-plan, no-shows, walk-ins, late parts, Moving screen | Done, 41 automated tests |
+| **Follow-through**: impact-based auto-approve, automatic texts, translated texts and apps, approve in the app, approval reminders and call tasks, part delivered to the bay, wrong or damaged parts (manager or technician) | Done, part of the 140-test suite |
+| **Trust**: approval gate (reserve → re-plan → text → approve, all-or-nothing), knock-on preview, audit log, customer texts and updates, the manager's overtime-or-tomorrow choice, Redis Streams queue, fail-safe AI, stocking tips, 50-scenario test | Done, 18 automated tests |
 
 ### The Stuck screen
 
@@ -196,6 +257,15 @@ Open http://localhost:5173 and pick **Live demo: all roles side by side** (or si
 6. **Bill → Pay** opens the Razorpay test checkout once the test keys are in `backend/.env`.
 7. **Neha → Reports**: the last 30 days at Store A, with today's numbers live. Switch the language at the top of any app.
 
+### Try it: what the agent does on its own
+
+1. **Reset demo**, then open `#/live`.
+2. **Auto-approve:** in Ravi's app, report **Brake pads** on Noah's job. No approval appears for Neha. The Audit log says *Auto-approved*, and Noah has an automatic text: still on time.
+3. **Part arrives:** Neha → **Day plan** → *A part was checked in* → **It arrived: send it to the bay**. Ravi's phone pings *"Brake Pads delivered to Bay 1"*.
+4. **Bad part:** on Ravi's job, under the green banner, tap **Damaged**. He gets the red warning, and the agent picks another store and texts Noah the new time.
+5. **Reminders:** run Sarah's water pump to the point where Neha sends the text. Press **+15 min** by the shop clock: Sarah gets a reminder. Press it again: a call task appears in **Customers**. Tap **Approve** in Sarah's app and it closes.
+6. **Tamil:** switch Ravi's or Sarah's app to **தமிழ்**. Everything, including names, switches.
+
 ### Try it: the guided story (`#/story`)
 
 1. Under **Technician note**, tap **Ravi's note**, then **Post note**. Bay 3 turns red: the water pump is "0 in stock", and the brake pads and rotors are "In stock · held".
@@ -254,10 +324,15 @@ The hero case is **RO #4521**: Sarah's 2021 Toyota RAV4 2.5L in Bay 3 for a brak
 | `POST` | `/plans/{id}/approve` | The approval gate *(Trust)* |
 | `GET` | `/schedule` | The store's live plan: every bay, what changed, pickup times, alerts *(Re-plan)* |
 | `GET` | `/bays/{id}/schedule` | A bay's re-planned day *(Re-plan)* |
-| `POST` | `/events` | No-show, walk-in or late part (`delay_hours` is added to the current arrival) *(Re-plan)* |
+| `POST` | `/events` | `no_show`, `walk_in`, `part_late` (`delay_hours`), `part_arrived` or `part_wrong` (`problem`: `wrong` or `damaged`) *(Re-plan)* |
 | `POST` | `/repair-orders/{id}/not-today` | The manager's choice for a car that doesn't fit today: `overtime` or `tomorrow` *(Trust)* |
 | `POST` | `/tech/voice` | A voice clip (base64) or typed text → the parts it names, with the transcript and its English translation |
 | `POST` | `/tech/report` | Log parts (and a note) for a job; the agent's pipeline runs |
+| `POST` | `/tech/part-problem` | The technician reports the delivered part as `wrong` or `damaged` |
+| `POST` | `/messages/preview` | The text in the customer's language, before the manager sends it |
+| `POST` | `/me/approve-repair` | The customer approves the extra repair in the app |
+| `POST` | `/translate` · `GET /names` | English lines and people's names in the app language |
+| `POST` | `/demo/advance` | Move the demo shop clock ahead and run any reminders that are due |
 | `GET` | `/manager/inbox` · `POST /manager/approvals/{id}/decide` | What the agent may not do alone, and the manager's decision |
 | `GET` | `/manager/reports` | 7, 14 or 30 days at the store: stock-outs, top parts, borrowing, who approved, escalations |
 | `POST` | `/me/chat` | The customer's assistant; `lang` = `en`, `hi`, `kn` or `ta` |
@@ -271,9 +346,10 @@ The full contracts, including the Stall and Option hand-over objects, are in [do
 | Backend | Python, FastAPI, SQLAlchemy |
 | Database | PostgreSQL (SQLite for tests) |
 | AI | LLM with tool calling (Gemini or OpenAI), keyword fallback |
+| Indian languages | Sarvam: speech-to-text (`saaras`), translation (`mayura`), transliteration of names |
 | Optimisation | Google OR-Tools CP-SAT |
 | Events | Redis Streams |
-| Scheduling | APScheduler (night-before check at 7 PM) |
+| Scheduling | APScheduler (night-before check at 7 PM, approval reminders every 30 seconds) |
 | Vehicle data | NHTSA VIN decoder |
 | Frontend | React, Vite |
 
@@ -288,9 +364,14 @@ missing-piece/
 │   ├── seed.py            demo dealer group
 │   ├── schema.sql         plain PostgreSQL schema
 │   ├── spot/              note reader, VIN fitment, stock check, night check, routes
+│   ├── source/            options, cost scoring, stock locks, sources to avoid
+│   ├── replan/            OR-Tools scheduler, events, what changed and why
+│   ├── trust/             approval gate, audit, texts, translation, automatic texts, reminders, queue
+│   ├── workflow/          role apps' API, agent pipeline and auto-approve rules, voice, chat assistant
+│   ├── customer/          customer texts and their translations
 │   └── tests/
 ├── frontend/
-│   └── src/               app shell, screens (Stuck, Found, Moving), styles
+│   └── src/               screens (Stuck, Found, Moving, Trust), role apps (technician, manager, customer), translations
 ├── docs/                  full project documentation
 └── docker-compose.yml     PostgreSQL and Redis
 ```
@@ -317,6 +398,8 @@ Illustrative estimate for three stores, each with 2 stalled repairs a day wastin
 
 - Live integration with the dealer management system and supplier inventories
 - Learning which parts stall most often and suggesting what to keep on the shelf
+- Moving idle stock between stores before it is needed (a part sitting unused at Store C that Store A keeps running out of)
+- A deposit or pre-authorisation for expensive special-order parts, taken in the customer app
 - Demand forecasting across the dealer group
 - Service performance analytics for managers
 
