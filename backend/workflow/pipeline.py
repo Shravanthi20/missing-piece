@@ -1,0 +1,246 @@
+"""
+The agent's pipeline after a technician reports a missing part, and the rules for when it may
+act on its own.
+
+  1. Rank every way to get each missing part (source.router.get_options).
+  2. Pick the best option per part, skipping sources a store manager has already declined.
+  3. If a pick is another store's LAST unit, ask that store's manager first, and wait.
+  4. Work out what the fix does to the day (replan.service.knock_on). A person decides when:
+       - this customer's car would be later than promised, or not ready today (compensation),
+       - another customer's pickup would move,
+       - a delivery time is unknown,
+       - the fix costs more than settings.AUTO_APPROVE_LIMIT.
+     Then the car's own store manager gets an approval request.
+  5. Otherwise the agent approves the fix itself (same all-or-nothing approval as a manager's
+     tap), and tells the customer, since their pickup time doesn't change.
+
+Every step is written to the decision log, including the rule that sent it to a person.
+"""
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy.orm import Session
+
+import clock
+from config import settings
+from database import SessionLocal
+from models import ApprovalRequest, Message, Part, Plan, RepairOrder, Stall, Stock, Store
+from schemas import ApprovePlanIn
+from trust.audit import AGENT, audit
+from workflow.people import manager_of, store_label
+
+AUTO_ACTOR = "Missing Piece (auto)"
+
+
+def _fmt(dt: Optional[datetime]) -> str:
+    return dt.strftime("%I:%M %p").lstrip("0") if dt else "an unknown time"
+
+
+def _late_words(minutes: int) -> str:
+    h, m = divmod(max(0, minutes), 60)
+    return f"{h}h {m:02d}m" if h and m else (f"{h}h" if h else f"{m} min")
+
+
+def pick_key(o: Dict[str, Any]) -> Dict[str, Any]:
+    return {"part_no": o["part_no"], "source_type": o["source_type"], "source_id": o["source_id"]}
+
+
+def _pick_summary(o: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        **pick_key(o),
+        "source": o["source"],
+        "total": o["total"],
+        "total_known": o.get("total_known", True),
+        "arrives_at": o.get("arrives_at"),
+        "eta_hours": o.get("eta_hours"),
+        "reason": o.get("reason", ""),
+    }
+
+
+def _requests(db: Session, ro_id: int, since: datetime, **filters) -> List[ApprovalRequest]:
+    q = db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == ro_id, ApprovalRequest.created_at >= since)
+    for k, v in filters.items():
+        q = q.filter(getattr(ApprovalRequest, k) == v)
+    return q.order_by(ApprovalRequest.id).all()
+
+
+def available(store_id: int, part_no: str, db: Session) -> int:
+    s = db.query(Stock).filter(Stock.store_id == store_id, Stock.part_no == part_no).first()
+    return max(0, (s.qty - s.reserved)) if s else 0
+
+
+def run(stall_id: int, db: Session) -> Dict[str, Any]:
+    """Advance one stuck job as far as the rules allow. Safe to call again at any time."""
+    from source.router import _picked_arrival, approve_plan, get_options
+    from replan.service import knock_on
+
+    stall = db.query(Stall).filter(Stall.id == stall_id).first()
+    if stall is None or stall.status != "open" or not stall.missing:
+        return {"state": "nothing_to_do"}
+    ro = db.query(RepairOrder).filter(RepairOrder.id == stall.ro_id).first()
+    since = stall.created_at
+    # A manager's request that doesn't cover every part the job now needs (the technician reported
+    # another part after it was raised) is out of date: approving it would leave the new part unsourced.
+    missing_now = set(stall.missing or [])
+    for r in _requests(db, ro.id, since, status="pending", kind="plan"):
+        if r.picks and not missing_now <= {p["part_no"] for p in r.picks}:
+            r.status, r.decided_by, r.decided_at = "closed", AUTO_ACTOR, datetime.utcnow()
+            r.note = "Another part was reported for this job, so the agent checked again"
+            audit(db, AGENT, "approval_withdrawn", {"ro_id": ro.id, "store_id": ro.store_id, "request_id": r.id},
+                  f"Withdrew request #{r.id}: {ro.customer_name}'s job now needs another part, so the fix is re-checked as a whole.")
+    db.commit()
+    if _requests(db, ro.id, since, status="pending"):
+        return {"state": "waiting"}
+
+    options = get_options(stall.id, db)  # ranks and saves the proposed plan (commits)
+    plan = db.query(Plan).filter(Plan.id == options.plan_id).first() if options.plan_id else None
+    if plan is None or plan.status != "proposed":
+        return {"state": "nothing_to_do"}
+
+    declined = {(r.part_no, r.source_store_id) for r in _requests(db, ro.id, since, kind="last_unit", status="rejected")}
+    agreed = {(r.part_no, r.source_store_id) for r in _requests(db, ro.id, since, kind="last_unit", status="approved")}
+
+    picks: List[Dict[str, Any]] = []
+    missing = set(stall.missing or [])
+    for group in [g for g in (plan.options or []) if g.get("part_no") in missing]:
+        usable = [o for o in group["options"]
+                  if not (o["source_type"] == "sister_store" and (o["part_no"], o["source_id"]) in declined)]
+        if usable:
+            picks.append(usable[0])
+        elif group["options"]:
+            return _ask_manager(db, ro, stall, plan, [], [f"Every source for the {group['category'] or group['part_name']} was declined. Choose how to get it."], None)
+
+    if not picks:
+        return {"state": "nothing_to_do"}
+
+    # Another store's last unit: that store's manager decides first.
+    asked = []
+    for o in picks:
+        if o["source_type"] != "sister_store" or (o["part_no"], o["source_id"]) in agreed:
+            continue
+        if available(o["source_id"], o["part_no"], db) <= 1:
+            asked.append(_ask_store(db, ro, stall, plan, o))
+    if asked:
+        db.commit()
+        return {"state": "waiting_store", "requests": [r.id for r in asked]}
+
+    # What the fix does to the day, and whether the agent may act alone.
+    arrival = _picked_arrival([{"arrives_at": o.get("arrives_at")} for o in picks])
+    impact = knock_on(ro.store_id, ro.id, arrival, db)
+    db.rollback()
+    reasons = []
+    pickup = datetime.fromisoformat(impact["pickup_at"]) if impact.get("pickup_at") else None
+    if impact.get("not_today"):
+        reasons.append(f"{ro.customer_name}'s car would not be ready today (promised {_fmt(ro.promised_at)}).")
+    elif pickup and ro.promised_at and pickup > ro.promised_at:
+        late = int((pickup - ro.promised_at).total_seconds() // 60)
+        reasons.append(f"{ro.customer_name}'s car would be {_late_words(late)} late: ready {_fmt(pickup)}, promised {_fmt(ro.promised_at)}. Decide on compensation.")
+    reasons += [e["text"] for e in impact.get("effects", [])]
+    if any(o.get("arrives_at") is None for o in picks):
+        reasons.append("No confirmed delivery time for " + ", ".join(o["source"] for o in picks if o.get("arrives_at") is None) + ".")
+    total = sum(o["total"] for o in picks)
+    if total > settings.AUTO_APPROVE_LIMIT:
+        reasons.append(f"Costs ${total:,.0f}, over the ${settings.AUTO_APPROVE_LIMIT:,.0f} the agent may approve alone.")
+    if reasons:
+        return _ask_manager(db, ro, stall, plan, picks, reasons, {**impact, "promised_at": ro.promised_at.isoformat()})
+
+    # Within the rules: the agent approves it, exactly as a manager's tap would.
+    out = approve_plan(plan.id, ApprovePlanIn(manager_id=AUTO_ACTOR, options=[pick_key(o) for o in picks]), db)
+    audit(db, AGENT, "auto_approved",
+          {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id, "total": total},
+          f"Approved without a person: {ro.customer_name}'s car is still ready by {_fmt(ro.promised_at)}, no other "
+          f"customer moves, delivery is confirmed and ${total:,.0f} is within the ${settings.AUTO_APPROVE_LIMIT:,.0f} limit.")
+    db.commit()
+    if out.draft_text:
+        send_text(db, ro, out.draft_text, AGENT, pickup_at=out.pickup_at.isoformat() if out.pickup_at else None,
+                  how="sent automatically: the promised time holds")
+    return {"state": "auto_approved", "plan_id": plan.id}
+
+
+def last_unit_consent(db: Session, ro: RepairOrder, stall: Stall, part_no: str, store_id: int) -> str:
+    """For taking another store's part: "free" (more than one there, or none needed), "agreed",
+    "pending", "declined", or "ask" (it's their last one and nobody has asked yet)."""
+    if store_id == ro.store_id or available(store_id, part_no, db) > 1:
+        return "free"
+    asked = [r for r in _requests(db, ro.id, stall.created_at, kind="last_unit")
+             if r.part_no == part_no and r.source_store_id == store_id]
+    for state in ("approved", "pending", "rejected"):
+        if any(r.status == state for r in asked):
+            return {"approved": "agreed", "pending": "pending", "rejected": "declined"}[state]
+    return "ask"
+
+
+def ask_store(db: Session, ro: RepairOrder, stall: Stall, plan: Plan, part_no: str, store_id: int) -> Optional[ApprovalRequest]:
+    """Ask another store's manager for their last unit (used when a manager picks it by hand)."""
+    for g in plan.options or []:
+        for o in g.get("options", []):
+            if o["part_no"] == part_no and o["source_type"] == "sister_store" and o["source_id"] == store_id:
+                req = _ask_store(db, ro, stall, plan, o)
+                db.commit()
+                return req
+    return None
+
+
+def _ask_store(db: Session, ro: RepairOrder, stall: Stall, plan: Plan, o: Dict[str, Any]) -> ApprovalRequest:
+    asking = db.query(Store).filter(Store.id == ro.store_id).first()
+    part = db.query(Part).filter(Part.part_no == o["part_no"]).first()
+    name = part.category if part else o["part_no"]
+    req = ApprovalRequest(
+        kind="last_unit", status="pending", store_id=o["source_id"], ro_id=ro.id, plan_id=plan.id, stall_id=stall.id,
+        part_no=o["part_no"], source_store_id=o["source_id"], picks=[_pick_summary(o)],
+        reasons=[f"{store_label(asking)} wants your last {name} ({o['part_no']}) for {ro.customer_name}'s car, which is stuck in a bay without it."],
+        created_at=datetime.utcnow(),
+    )
+    db.add(req)
+    db.flush()
+    mgr = manager_of(o["source_id"], db)
+    audit(db, AGENT, "approval_requested",
+          {"ro_id": ro.id, "store_id": ro.store_id, "request_id": req.id, "kind": "last_unit", "part_no": o["part_no"], "from_store": o["source_id"]},
+          f"{o['source']} has only one {name} left, so {mgr.name if mgr else 'its manager'} is asked before it is taken.")
+    return req
+
+
+def _ask_manager(db: Session, ro: RepairOrder, stall: Stall, plan: Plan, picks: List[Dict[str, Any]], reasons: List[str],
+                 impact: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    req = ApprovalRequest(
+        kind="plan", status="pending", store_id=ro.store_id, ro_id=ro.id, plan_id=plan.id, stall_id=stall.id,
+        part_no=picks[0]["part_no"] if picks else None, picks=[_pick_summary(o) for o in picks], reasons=reasons,
+        impact=impact, created_at=datetime.utcnow(),
+    )
+    db.add(req)
+    db.flush()
+    mgr = manager_of(ro.store_id, db)
+    audit(db, AGENT, "approval_requested",
+          {"ro_id": ro.id, "store_id": ro.store_id, "request_id": req.id, "kind": "plan", "plan_id": plan.id},
+          f"Needs {mgr.name if mgr else 'the manager'}: " + " ".join(reasons))
+    db.commit()
+    return {"state": "waiting_manager", "request": req.id}
+
+
+def send_text(db: Session, ro: RepairOrder, text: str, actor: str, pickup_at: Optional[str] = None, how: str = "") -> Message:
+    """Save a text to the customer (shown in their app as a notification; no real SMS in the demo)."""
+    from replan.service import record_told
+
+    m = Message(ro_id=ro.id, text=text, sent_at=clock.now())
+    db.add(m)
+    db.flush()
+    if pickup_at:
+        record_told(ro.id, m.id, pickup_at, db)
+    audit(db, actor, "customer_texted", {"ro_id": ro.id, "store_id": ro.store_id, "text": text},
+          f"Told {ro.customer_name}: {text[:120]}" + (f" ({how})" if how else ""))
+    db.commit()
+    return m
+
+
+def run_in_background(stall_id: int) -> None:
+    """Background-task entry point: its own session, and never raises into the server."""
+    with SessionLocal() as db:
+        try:
+            run(stall_id, db)
+        except Exception as exc:  # noqa: BLE001 - the stall stays open; a manager can still act
+            db.rollback()
+            from trust.audit import audit_now
+
+            stall = db.query(Stall).filter(Stall.id == stall_id).first()
+            audit_now(AGENT, "pipeline_stopped", {"ro_id": stall.ro_id if stall else None, "stall_id": stall_id},
+                      f"The agent stopped and left this job for a person ({type(exc).__name__}: {str(exc)[:160]})")

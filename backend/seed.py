@@ -41,6 +41,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
     ensure_columns()
 
     if db.query(Store).count() > 0:
+        _ensure_users(db)
         return
 
     # 1. Stores (3 stores)
@@ -215,8 +216,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
         # Store 1
         qty1 = 0 if p.part_no in store1_zero else 4
         stock_rows.append(Stock(store_id=1, part_no=p.part_no, qty=qty1, reserved=0))
-        # Store 2 (Sister store has TOY-WP-2021 in stock!)
-        qty2 = 2 if p.part_no == "TOY-WP-2021" else 3
+        # Store 2 (the sister store has one TOY-WP-2021 left)
+        qty2 = 1 if p.part_no == "TOY-WP-2021" else 3  # its last one: Store B's manager is asked first
         stock_rows.append(Stock(store_id=2, part_no=p.part_no, qty=qty2, reserved=0))
         # Store 3 (sold out of TOY-WP-2021, so the sister store is the only transfer)
         qty3 = 0 if p.part_no == "TOY-WP-2021" else 2
@@ -313,6 +314,15 @@ def seed_database(db: Session, reset: bool = False) -> None:
             )
         )
     db.commit()
+    _ensure_users(db)
+
+
+def _ensure_users(db: Session) -> None:
+    from workflow.people import ensure_users
+    from workflow.reports import seed_history
+
+    ensure_users(db)
+    seed_history(db)
 
 
 if __name__ == "__main__":

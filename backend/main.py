@@ -13,6 +13,7 @@ from source.router import router as source_router
 from replan.router import router as replan_router
 from customer.router import router as customer_router
 from trust.router import router as trust_router
+from workflow.router import router as workflow_router
 
 scheduler = BackgroundScheduler()
 
@@ -55,6 +56,7 @@ app.include_router(source_router, tags=["Source"])
 app.include_router(replan_router, tags=["Re-plan"])
 app.include_router(customer_router, tags=["Customer"])
 app.include_router(trust_router, tags=["Trust"])
+app.include_router(workflow_router, tags=["Roles"])
 
 
 @app.get("/health")

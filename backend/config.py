@@ -46,6 +46,22 @@ class Settings:
     TRANSFER_DEFAULT_PART_PRICE: float = float(os.getenv("TRANSFER_DEFAULT_PART_PRICE", "150.0"))
     TRANSFER_COURIER_FEE: float = float(os.getenv("TRANSFER_COURIER_FEE", "30.0"))
 
+    # When the agent may act alone: a fix is approved automatically only if no customer's pickup
+    # moves, nobody needs compensation, every delivery time is known and the fix costs no more
+    # than this (same units as the cost model). Anything else waits for the store manager.
+    AUTO_APPROVE_LIMIT: float = float(os.getenv("AUTO_APPROVE_LIMIT", "400"))
+
+    # Customer bill and payment (Razorpay test mode only: keys must start with rzp_test_).
+    BILL_CURRENCY: str = "INR"
+    BILL_TAX_RATE: float = float(os.getenv("BILL_TAX_RATE", "0.18"))  # GST
+    RAZORPAY_KEY_ID: str = os.getenv("RAZORPAY_KEY_ID", "")
+    RAZORPAY_KEY_SECRET: str = os.getenv("RAZORPAY_KEY_SECRET", "")
+
+    # Technician voice notes: Sarvam speech-to-text (Hindi, Kannada, Tamil, English). Empty = voice off.
+    SARVAM_API_KEY: str = os.getenv("SARVAM_API_KEY", "")
+    SARVAM_STT_MODEL: str = os.getenv("SARVAM_STT_MODEL", "saaras:v4")
+    SARVAM_TIMEOUT_SECONDS: float = float(os.getenv("SARVAM_TIMEOUT_SECONDS", "20"))
+
     # Event queue (Redis Streams). Empty = queue off: everything runs directly.
     REDIS_URL: str = os.getenv("REDIS_URL", "")
 
