@@ -57,3 +57,11 @@ def call_llm(prompt: str, timeout: Optional[float] = None) -> Optional[str]:
     except Exception:  # noqa: BLE001 - any AI failure means "use the fallback"
         return None
     return text or None
+
+
+def warm_up() -> None:
+    """One tiny call at startup, so the first real AI answer in a demo isn't the
+    slow one (SDK import, connection and model load). Never raises; does nothing
+    when the AI is off."""
+    if llm_provider() is not None:
+        call_llm("Reply with the single word OK.", timeout=30)
