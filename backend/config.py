@@ -1,10 +1,14 @@
 import os
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 # Load backend/.env wherever the server is started from (env vars already set win).
 load_dotenv(Path(__file__).resolve().parent / ".env")
+# A .env at the repo root also works: it fills any key that is unset or empty after backend/.env.
+for _k, _v in dotenv_values(Path(__file__).resolve().parent.parent / ".env").items():
+    if _v and not os.environ.get(_k):
+        os.environ[_k] = _v
 
 
 class Settings:
@@ -14,9 +18,11 @@ class Settings:
     )
     LLM_ENABLED: bool = os.getenv("LLM_ENABLED", "true").lower() in ("true", "1", "yes")
     LLM_TIMEOUT_SECONDS: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "3.0"))
+    # The "why #1" line is a longer answer than a note label, so it gets more time
+    EXPLAIN_TIMEOUT_SECONDS: float = float(os.getenv("EXPLAIN_TIMEOUT_SECONDS", "8.0"))
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
-    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
     OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 
     # Demo helpers (POST /demo/reset). Turn off outside local demos.
@@ -40,11 +46,14 @@ class Settings:
     TRANSFER_DEFAULT_PART_PRICE: float = float(os.getenv("TRANSFER_DEFAULT_PART_PRICE", "150.0"))
     TRANSFER_COURIER_FEE: float = float(os.getenv("TRANSFER_COURIER_FEE", "30.0"))
 
+    # Event queue (Redis Streams). Empty = queue off: everything runs directly.
+    REDIS_URL: str = os.getenv("REDIS_URL", "")
+
     # Re-plan: the scheduler works in 15-minute slots and stops searching after 5 seconds.
     SLOT_MINUTES: int = 15
     SOLVER_TIME_LIMIT_SECONDS: float = float(os.getenv("SOLVER_TIME_LIMIT_SECONDS", "5"))
     # Extra labour when a technician finds another repair during a job (minutes, by part).
-    # Sarah's brake job (120 min) + water pump (105 min) = 225 min: 11:30 AM to 3:15 PM.
+    # Sarah's water pump (105 min) runs after her brake job (120 min) once the pump arrives.
     ADDED_LABOR_MINUTES: dict = {
         "water pump": 105,
         "alternator": 90,
@@ -57,6 +66,7 @@ class Settings:
     }
     DEFAULT_ADDED_LABOR_MINUTES: int = 60
     PICKUP_BUFFER_MINUTES: int = 15  # pickup time = end of the car's last job + 15 minutes
+    OVERTIME_MINUTES: int = 120  # how long past the end of a shift the manager can approve
 
 
 settings = Settings()

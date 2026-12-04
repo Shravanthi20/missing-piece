@@ -1,15 +1,18 @@
+import threading
 from contextlib import asynccontextmanager
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import Base, engine, SessionLocal
+from llm import warm_up
 from seed import seed_database
 from spot.night_check import night_check
 from spot.router import router as spot_router
 from source.router import router as source_router
 from replan.router import router as replan_router
 from customer.router import router as customer_router
+from trust.router import router as trust_router
 
 scheduler = BackgroundScheduler()
 
@@ -19,6 +22,9 @@ async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         seed_database(db, reset=False)
+
+    # Warm the AI in the background so startup isn't held up waiting on it
+    threading.Thread(target=warm_up, name="ai-warm-up", daemon=True).start()
 
     # Schedule night-before check every evening at 19:00
     if not scheduler.running:
@@ -48,6 +54,7 @@ app.include_router(spot_router, tags=["Spot"])
 app.include_router(source_router, tags=["Source"])
 app.include_router(replan_router, tags=["Re-plan"])
 app.include_router(customer_router, tags=["Customer"])
+app.include_router(trust_router, tags=["Trust"])
 
 
 @app.get("/health")

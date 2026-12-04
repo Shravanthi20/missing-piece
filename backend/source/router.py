@@ -1,3 +1,4 @@
+import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -15,13 +16,13 @@ from source.explain import explain
 from source.options import option_reason, ranked_options
 from source.reserve import OutOfStock, reserve
 from spot.note_reader import llm_provider
-from replan.service import latest_schedule, replan
+from replan.service import knock_on, latest_schedule, replan
+from trust.audit import AGENT, audit, audit_now
+from trust.customer_text import draft_for_job, pickup_job, unscheduled_entry
 
 router = APIRouter()
 
-PENDING_AFTER_APPROVAL = [
-    "Text the customer and write the audit log (Phase 4)",
-]
+PENDING_AFTER_APPROVAL: List[str] = []  # reserve, re-plan, text and log all happen in the approval
 
 
 def _now() -> datetime:
@@ -53,6 +54,9 @@ def _signature(options: List[Dict[str, Any]]) -> List[Tuple]:
     return [(o["source_type"], o["source_id"], o["part_no"], o["total"], o.get("eta_hours")) for o in options]
 
 
+_AI_RETRY: Dict[Tuple[int, str], float] = {}  # (stall, part) -> when the AI last failed to explain it
+
+
 def _build_groups(stall: Stall, ro: RepairOrder, previous: List[Dict[str, Any]], db: Session) -> List[Dict[str, Any]]:
     """Ranked options per missing part. The AI explanation is reused while the numbers are unchanged."""
     prev_by_part = {g.get("part_no"): g for g in previous or [] if isinstance(g, dict)}
@@ -62,13 +66,18 @@ def _build_groups(stall: Stall, ro: RepairOrder, previous: List[Dict[str, Any]],
         part = db.query(Part).filter(Part.part_no == part_no).first()
         ranked = ranked_options(part_no, ro, ref, db)
         prev = prev_by_part.get(part_no)
-        reusable = prev and (prev.get("explanation_by") == "AI" or llm_provider() is None)
+        # Reuse the last sentence while the numbers are unchanged. A template sentence (the AI was
+        # off, slow or rate-limited) is retried at most once a minute, not on every screen refresh.
+        retry_due = time.monotonic() - _AI_RETRY.get((stall.id, part_no), 0) > 60
+        reusable = prev and (prev.get("explanation_by") == "AI" or llm_provider() is None or not retry_due)
         if ranked and reusable and prev.get("options") and _signature(prev["options"]) == _signature(
             [_jsonable(o) for o in ranked]
         ):
             top_reason, by = prev["options"][0]["reason"], prev.get("explanation_by", "template")
         else:
             top_reason, by = explain(ranked)
+            if by != "AI" and llm_provider() is not None:  # the AI was tried and failed: wait a minute
+                _AI_RETRY[(stall.id, part_no)] = time.monotonic()
         for o in ranked:
             o["reason"] = top_reason if o["rank"] == 1 else option_reason(o, ranked[0])
         groups.append(
@@ -157,19 +166,36 @@ def get_options(stall_id: int, db: Session = Depends(get_db)):
         return _plan_out(None, stall, ro, bay, store, vehicle)
 
     plan = latest
-    groups = _build_groups(stall, ro, plan.options if plan else [], db)
+    previous = plan.options if plan else []
+    groups = _build_groups(stall, ro, previous, db)
+    ranking_changed = [_signature(g["options"]) for g in groups] != [_signature(g.get("options", [])) for g in previous or []]
     if plan is None:
         plan = Plan(ro_id=ro.id, options=groups, status="proposed")
         db.add(plan)
-        db.commit()
-        db.refresh(plan)
+        db.flush()
     elif plan.options != groups:
         plan.options = groups
-        db.commit()
-        db.refresh(plan)
-    else:
-        db.commit()  # release the lock
+    if ranking_changed and groups and groups[0]["options"]:
+        top = groups[0]["options"]
+        audit(
+            db,
+            AGENT,
+            "options_ranked",
+            {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id, "part_no": groups[0]["part_no"],
+             "options": [{"rank": o["rank"], "source": o["source"], "total": o["total"], "eta_hours": o.get("eta_hours")} for o in top]},
+            f"#1 {top[0]['source']} at ${top[0]['total']:,.0f}: {top[0].get('reason', '')}",
+        )
+    db.commit()  # saves any change and releases the lock
+    db.refresh(plan)
     return _plan_out(plan, stall, ro, bay, store, vehicle)
+
+
+def _picked_arrival(chosen: List[Dict[str, Any]]) -> Optional[datetime]:
+    """When every chosen part is in: the latest arrival, or None if any delivery time is unknown."""
+    times = [c.get("arrives_at") for c in chosen]
+    if not times or any(t is None for t in times):
+        return None
+    return max(datetime.fromisoformat(t) for t in times)
 
 
 def _match(groups: List[Dict[str, Any]], pick: Dict[str, Any]) -> Tuple[int, int]:
@@ -185,12 +211,43 @@ def _match(groups: List[Dict[str, Any]], pick: Dict[str, Any]) -> Tuple[int, int
     raise HTTPException(status_code=422, detail="That option is not part of this plan")
 
 
+@router.post("/plans/{plan_id}/preview")
+def preview_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """
+    Before the manager taps Approve: what approving these picks would do to the rest of the day.
+    The car's own new pickup time, and every other customer whose pickup gets later or who no
+    longer fits today. Nothing is reserved, moved or saved.
+    """
+    payload = payload or ApprovePlanIn()
+    plan = db.query(Plan).filter(Plan.id == plan_id).first()
+    if not plan:
+        raise HTTPException(status_code=404, detail=f"Plan #{plan_id} not found")
+    if plan.status != "proposed":
+        raise HTTPException(status_code=409, detail=f"Plan #{plan_id} is {plan.status}, not proposed")
+    stall = db.query(Stall).filter(Stall.ro_id == plan.ro_id, Stall.status == "open").order_by(Stall.id.desc()).first()
+    missing = set(stall.missing or []) if stall else set()
+    groups = [g for g in (plan.options or []) if g.get("part_no") in missing and g["options"]]
+    start = {gi: 0 for gi in range(len(groups))}
+    for pick in payload.options or ([payload.option] if payload.option else []):
+        gi, oi = _match(groups, pick)
+        start[gi] = oi
+    chosen = [g["options"][start[gi]] for gi, g in enumerate(groups)]
+    ro = db.query(RepairOrder).filter(RepairOrder.id == plan.ro_id).first()
+    result = knock_on(ro.store_id, ro.id, _picked_arrival(chosen), db)
+    db.rollback()  # a preview never changes anything
+    return {"plan_id": plan.id, "ro_id": ro.id, **result, "lines": [e["text"] for e in result["effects"]]}
+
+
 @router.post("/plans/{plan_id}/approve", response_model=ApproveOut)
 def approve_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Session = Depends(get_db)):
     """
-    Approval gate, Source part only: lock the plan, reserve each chosen part (falling back to
-    the next option if a sister store has just run out) and mark the plan approved, all in
-    one transaction. Phase 4 extends this with the re-plan, customer text and audit log.
+    The approval gate. Only while the plan is still "proposed", in one transaction:
+      1. reserve (or order) each chosen part, falling back to the next option if a sister store just ran out
+      2. re-plan the bays with the part's arrival time
+      3. draft the customer's text and send it (simulated: saved on the repair order)
+      4. mark the plan approved
+    Every step is written to the audit log. If any step fails, everything is rolled back, so
+    nothing is ordered, moved or sent, and the failure itself is logged.
     """
     payload = payload or ApprovePlanIn()
     plan = db.execute(select(Plan).where(Plan.id == plan_id).with_for_update()).scalar_one_or_none()
@@ -275,31 +332,75 @@ def approve_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Sess
             )
         chosen.append(done)
 
-    plan.chosen_option = {
-        "approved_by": payload.manager_id,
-        "approved_at": datetime.utcnow().isoformat() + "Z",
-        "options": chosen,
-    }
-    plan.status = "approved"
-    # Any other proposal for this job is now out of date.
-    for other in db.query(Plan).filter(Plan.ro_id == plan.ro_id, Plan.status == "proposed", Plan.id != plan.id).all():
-        other.status = "superseded"
-    # The bay is no longer stuck: its part is on the way. Spot's GET /stalls lists open stalls
-    # only, so the stall moves from "Stuck" to "Parts on the way" (GET /sourcing).
-    for stall in db.query(Stall).filter(Stall.ro_id == plan.ro_id, Stall.status == "open").all():
-        stall.status = "sourced"
-    # Re-plan the bays with the part's arrival time. If the scheduler fails, the part is still
-    # reserved and the old plan stays; the response says so rather than undoing the order.
     ro = db.query(RepairOrder).filter(RepairOrder.id == plan.ro_id).first()
-    pickup_at, changes, replanned = None, [], False
+    top_reason = groups[0]["options"][0].get("reason", "") if groups and groups[0]["options"] else ""
     try:
-        schedule = replan(ro.store_id, f"approved plan #{plan.id}", db, plan=plan, commit=False)
-        pickup = schedule["pickups"].get(str(plan.ro_id))
-        pickup_at = datetime.fromisoformat(pickup) if pickup else None
-        changes, replanned = schedule["changes"], True
-    except Exception:  # noqa: BLE001 - never lose an approval because the re-plan failed
-        changes = ["The bays could not be re-planned automatically; plan them by hand."]
-    db.commit()
+        # What the manager was shown before tapping: who else this moves (same as /preview).
+        impact = knock_on(ro.store_id, ro.id, _picked_arrival(chosen), db)
+        knock = [e["text"] for e in impact["effects"]]
+        # The manager's tap comes first in the log; every step after it happened because of it.
+        audit(db, payload.manager_id, "plan_approved",
+              {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id,
+               "chosen": [{"source": c["source"], "part_no": c["part_no"], "total": c["total"]} for c in chosen],
+               "knock_on": impact["effects"]},
+              " ".join([top_reason or "Approved"] + knock))
+        # Step 1 (above): reserve or order each chosen part.
+        for c in chosen:
+            audit(
+                db,
+                AGENT,
+                "part_ordered" if c["reservation"]["status"] == "ordered" else "part_reserved",
+                {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id, "part_no": c["part_no"], "source": c["source"],
+                 "order_key": c["order_key"], "total": c["total"], "arrives_at": c.get("arrives_at")},
+                f"{c['source']}: {c['part_no']}, ${c['total']:,.0f} total"
+                + (f", arrives {datetime.fromisoformat(c['arrives_at']).strftime('%I:%M %p').lstrip('0')}" if c.get("arrives_at") else ", delivery time to confirm")
+                + (f" (chosen source {c['reservation']['fell_back_from']} had run out)" if c["reservation"].get("fell_back_from") else ""),
+            )
+        plan.chosen_option = {
+            "approved_by": payload.manager_id,
+            "approved_at": datetime.utcnow().isoformat() + "Z",
+            "options": chosen,
+        }
+        plan.status = "approved"
+        for other in db.query(Plan).filter(Plan.ro_id == plan.ro_id, Plan.status == "proposed", Plan.id != plan.id).all():
+            other.status = "superseded"  # any other proposal for this job is now out of date
+        for st in db.query(Stall).filter(Stall.ro_id == plan.ro_id, Stall.status == "open").all():
+            st.status = "sourced"  # the bay is no longer stuck: its part is on the way
+
+        # Step 2: re-plan the bays with the part's arrival time.
+        schedule = replan(ro.store_id, f"approved plan #{plan.id}", db, plan=plan, commit=False, focus_ro=ro.id)
+        changes = schedule["changes"]
+        audit(db, AGENT, "bays_replanned", {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id, "changes": changes[:6]},
+              changes[0] if changes else "No change to the day's plan")
+
+        # Step 3: draft the customer text and send it (simulated: saved on the repair order).
+        # No text is sent here. A sent text can't be undone, so it never sits inside this
+        # all-or-nothing step: after the commit the text is drafted, and the manager reads it and
+        # presses Send. If the car doesn't fit today, the manager first chooses overtime or tomorrow.
+        job = pickup_job(schedule, ro.id)
+        not_today = None if job else unscheduled_entry(schedule, ro.id)
+        held = None
+        if not_today:
+            held = f"{ro.customer_name}'s {not_today['job_name']} doesn't fit today: {not_today['reason']}"
+            audit(db, AGENT, "customer_text_held", {"ro_id": ro.id, "store_id": ro.store_id, "reason": not_today["reason"]},
+                  f"{held}. No text sent: the manager chooses overtime or tomorrow first")
+
+        db.commit()
+    except Exception as exc:  # noqa: BLE001 - any failure: stop, roll back everything, log what happened
+        db.rollback()
+        audit_now(AGENT, "approval_rolled_back", {"ro_id": plan.ro_id, "plan_id": plan_id},
+                  f"Stopped and rolled back, so nothing was ordered, moved or sent ({type(exc).__name__}: {str(exc)[:200]})")
+        raise HTTPException(status_code=500, detail="The approval was rolled back: nothing was ordered, moved or sent. Please try again.") from None
+
+    pickup = schedule["pickups"].get(str(ro.id))
+    draft, drafted_by = (None, None)
+    if job:
+        from replan.service import told_pickup
+
+        try:  # drafting (the AI may be slow or down) happens after the commit and never undoes it
+            draft, drafted_by = draft_for_job(job, told_pickup(ro.id, db) or {})
+        except Exception:  # noqa: BLE001
+            draft, drafted_by = None, None
     return ApproveOut(
         plan_id=plan.id,
         status=plan.status,
@@ -307,9 +408,14 @@ def approve_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Sess
         reservations=reservations,
         chosen=chosen,
         pending_steps=PENDING_AFTER_APPROVAL,
-        replanned=replanned,
-        pickup_at=pickup_at,
+        replanned=True,
+        pickup_at=datetime.fromisoformat(pickup) if pickup else None,
         changes=changes,
+        draft_text=draft,
+        drafted_by=drafted_by,
+        decision_needed=held is not None,
+        held_reason=held,
+        knock_on=knock,
     )
 
 

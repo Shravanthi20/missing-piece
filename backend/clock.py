@@ -19,6 +19,8 @@ OFF_HOURS_START = time(10, 15)
 _KEY = "clock_offset_seconds"
 
 _offset: Optional[float] = None  # cached; None = not loaded yet
+_loaded_at: float = 0.0
+_TTL_SECONDS = 5.0  # other processes (the queue worker) pick up a demo reset within seconds
 
 
 def _real_now() -> datetime:
@@ -66,8 +68,11 @@ def set_offset(seconds: float, db=None) -> None:
 
 
 def offset_seconds() -> float:
-    global _offset
-    if _offset is None:
+    global _offset, _loaded_at
+    import time as _time
+
+    if _offset is None or _time.monotonic() - _loaded_at > _TTL_SECONDS:
+        _loaded_at = _time.monotonic()
         try:
             from database import SessionLocal
             from models import AppState

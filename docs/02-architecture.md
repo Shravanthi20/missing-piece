@@ -113,8 +113,8 @@ sequenceDiagram
     Mgr->>Gate: POST /plans/{id}/approve
     Gate->>DB: reserve() · SELECT … FOR UPDATE + unique order key
     Gate->>Replan: replan(store, part ETA)
-    Replan-->>Gate: Bay 3: oil change 10:30, brakes + pump 11:30–3:15, ready 3:30 PM
-    Gate->>Sarah: "Your car will be ready at 3:30 PM instead of 1 PM."
+    Replan-->>Gate: Bay 3: brakes carry on 10:15–12:15, pump 12:15–2:00, ready 2:15 PM
+    Gate->>Sarah: "Your car will be ready at 2:15 PM instead of 1:00 PM."
     Gate->>DB: plan approved · audit log written
     Gate-->>Mgr: Moving screen
 ```

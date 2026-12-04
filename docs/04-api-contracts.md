@@ -21,12 +21,17 @@ Base URL in development: `http://localhost:8000` (Vite proxies these paths from 
 | `GET` | `/health` | Shared | Built | Liveness |
 | `GET` | `/stalls/{id}/options` | Source | Built | Ranked **Option** list per missing part; saves it as a `proposed` plan (nothing reserved) |
 | `GET` | `/sourcing?store_id=1` | Source | Built | Approved stalls whose part is on its way: the stall, what was chosen, and when it arrives |
-| `POST` | `/plans/{id}/approve` | Trust | Partly built | Source part built: locks the plan, reserves each chosen part, marks it approved. Also re-plans the bays with the part's arrival time (`replanned`, `pickup_at`, `changes` in the response); text and log still to add. Moves the RO's open stall to `sourced`, so it leaves `GET /stalls` and the bay shows `waiting` on `/board` |
+| `POST` | `/plans/{id}/approve` | Trust | Partly built | Source part built: locks the plan, reserves each chosen part, marks it approved. The full approval gate: reserve → re-plan → approved, all in one transaction and each step logged; any failure rolls everything back (`500`, logged as `approval_rolled_back`). Nothing is texted inside it: a sent text can't be undone. After the commit the customer text is drafted and returned as `draft_text` (`drafted_by`: AI or template); the manager reads it and sends it with `POST /messages`, logged as the service manager. Until then the plan's `alerts` show the customer hasn't been told. Response adds `replanned`, `pickup_at`, `changes`, `knock_on`, `draft_text`, `drafted_by`, `decision_needed`, `held_reason`. Moves the RO's open stall to `sourced`, so it leaves `GET /stalls` and the bay shows `waiting` on `/board` |
 | `GET` | `/bays/{id}/schedule` | Re-plan | Built | A bay's timeline for the day (from the live plan) |
 | `GET` | `/schedule?store_id=1` | Re-plan | Built | The store's live plan: every job's bay, technician and times, what changed, pickup times, jobs waiting or not fitting today. Before any re-plan it shows the day as booked |
 | `POST` | `/events` | Re-plan | Built | `no_show`, `walk_in` or `part_late`: applies it, re-plans the store and returns `{event, message, schedule}`. `409` for a no-show on a job already started; `404`/`422` for an unknown plan or bad walk-in |
-| `GET` | `/audit` | Trust | To build | The audit log |
-| `POST` | `/scenarios/run` | Trust | To build | Runs the 50-scenario test and returns the results |
+| `GET` | `/audit?ro_id=&limit=` | Trust | Built | The decision log, newest first: actor, action, what it saw (`input`), reason |
+| `POST` | `/scenarios/run?n=50&seed=7` | Trust | Built | Runs the scenario test and returns the results table (`table_markdown`); the 50/7 run is saved |
+| `GET` | `/scenarios/latest` | Trust | Built | The last saved 50-scenario run |
+| `GET` | `/insights/stocking?store_id=1` | Trust | Built | Stocking tips: top 5 parts behind stalls in the last 30 days |
+| `GET` | `/queue/status` | Trust | Built | Redis event queue: connected, and each store stream's length and backlog |
+| `POST` | `/messages` | Trust | Built | Send (simulated) a text to an RO's customer; saved in `messages` and logged |
+| `GET` | `/messages?ro_id=` · `/messages/draft?ro_id=` | Trust | Built | Texts sent; a drafted text with the car's current pickup time (AI or template) |
 
 ## Hand-over objects
 
@@ -159,8 +164,22 @@ Only `part_no`, `source_type` and `source_id` are read from each option; the num
 POST /events                     (Re-plan)
 {"type": "no_show", "ro_id": 4524}
 {"type": "walk_in", "store_id": 1, "vin": "…", "job_type": "oil change", "duration_minutes": 60}
-{"type": "part_late", "plan_id": 7, "new_eta_hours": 3}
+{"type": "part_late", "plan_id": 7, "delay_hours": 2}
 ```
+`delay_hours` is added to the part's current arrival ("2 hours late": 11:18 AM → 1:18 PM). `new_eta_hours` (hours from now) is still accepted. Each repair order becomes one job per skill (`job_id` `"4521-0"` for the booked job, `"4521-1"` for the repair found during it, with `after` naming the job it follows); `pickups` holds one time per repair order. The re-plan's `changes` start with the repair order the event was about.
+
+```http
+POST /plans/{id}/preview                (Trust)
+{"options": [{"part_no": "TOY-WP-2021", "source_type": "sister_store", "source_id": 2}]}
+→ {"pickup_at": "…T14:15:00", "not_today": false, "lines": ["This also moves Grace's pickup from 2:45 PM to 3:45 PM."], "effects": [...]}
+```
+Same body as approve. Works the day out with and without the fix and lists every other customer whose pickup gets later or who no longer fits today. Nothing is reserved or saved. Approve logs the same lines in its `plan_approved` entry and returns them as `knock_on`. A customer who was already texted a different time gets a short update ("it will now be ready at 3:45 PM, not 2:45 PM"), not the first text again.
+
+```http
+POST /repair-orders/{id}/not-today      (Trust)
+{"choice": "overtime"}   or   {"choice": "tomorrow"}
+```
+For a car the plan can't finish today. When an approval leaves it unfinished, no text is sent: the approval returns `decision_needed: true` and `held_reason`, and the plan's `alerts` carry `choices`. `overtime` lets the work run up to 2 hours past the technician's shift; `tomorrow` books the rest for the next morning. Either one re-plans and is logged, and returns `draft_text` with the real time (never the internal reason) for the manager to read and send. `409` if the car fits today, or if even overtime can't fit it (book tomorrow instead).
 
 ## Errors
 

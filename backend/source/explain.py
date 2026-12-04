@@ -9,6 +9,7 @@ import json
 import re
 from typing import Any, Dict, List, Set, Tuple
 
+from config import settings
 from llm import call_llm
 from source.options import hours_text
 
@@ -68,38 +69,42 @@ def _numbers_in(text: str) -> List[float]:
     return [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text)]
 
 
+def _money(v: float) -> str:
+    return f"${v:,.0f}"
+
+
 def ai_sentence_ok(text: str, options: List[Dict[str, Any]]) -> bool:
-    if not text or len(text.split()) > MAX_WORDS:
+    """At most 25 words, only numbers from the scores, no raw decimals, and it states the real saving."""
+    if not text or len(text.split()) > MAX_WORDS or re.search(r"\d\.0\b", text):
         return False
-    allowed = _allowed_numbers(options, _comparison(options))
-    return all(round(n, 2) in allowed for n in _numbers_in(text))
+    facts = _comparison(options)
+    allowed = _allowed_numbers(options, facts)
+    if not all(round(n, 2) in allowed for n in _numbers_in(text)):
+        return False
+    if facts["saves"] is not None and facts["saves"] > 0:
+        return _money(facts["saves"]) in text
+    return True
 
 
 def _prompt(options: List[Dict[str, Any]]) -> str:
-    facts = _comparison(options)
-    rows = [
-        {
-            "rank": o["rank"],
-            "source": o["source"],
-            "eta_hours": o.get("eta_hours"),
-            "part_and_delivery": o["part_and_delivery"],
-            "idle_bay_cost": o["idle_bay_cost"],
-            "wait_cost": o["wait_cost"],
-            "total": o["total"],
-        }
-        for o in options[:3]
+    """The decision in plain words: the two sources, when each arrives, what each costs in total."""
+    f = _comparison(options)
+    top, runner = f["top"], f["runner"]
+    lines = [
+        f"Option 1: {top['source']}. Arrives in {hours_text(top['eta_hours'])}. Total cost {_money(top['total'])}, "
+        f"counting the part, delivery and the bay standing idle while we wait.",
+        f"Option 2: {runner['source']}. Arrives in {hours_text(runner['eta_hours'])}. Total cost {_money(runner['total'])}.",
     ]
+    if f["hours_sooner"] is not None and f["hours_sooner"] > 0 and f["saves"] > 0:
+        lines.append(f"Option 1 arrives {hours_text(f['hours_sooner'])} sooner and saves {_money(f['saves'])}.")
+    elif f["saves"] is not None and f["saves"] > 0:
+        lines.append(f"Option 1 saves {_money(f['saves'])} overall.")
     return (
-        "You explain a parts-sourcing decision to a car dealership service manager. "
-        "Options are already ranked by total cost; do not re-rank or recompute anything. "
-        f"In one sentence of at most {MAX_WORDS} words, say why rank 1 wins. "
-        "Use only numbers that appear below, written exactly as given. No preamble.\n\n"
-        f"Options: {json.dumps(rows)}"
-        + (
-            f"\nRank 1 arrives {facts['hours_sooner']} hours sooner than rank 2 and saves {facts['saves']} dollars."
-            if facts["hours_sooner"] is not None
-            else "\nRank 2 has no confirmed delivery time."
-        )
+        "You help a car dealership service manager decide where to get a missing part. "
+        "The options are already ranked; do not re-rank or recalculate. "
+        f"Write one plain-English sentence of at most {MAX_WORDS} words saying why option 1 is the better choice than option 2. "
+        "Name both sources, and say how much sooner it arrives and how much it saves, using the figures exactly as written below "
+        "(dollars as $335, never 335.0). No jargon, no preamble, no quotes.\n\n" + "\n".join(lines)
     )
 
 
@@ -107,7 +112,7 @@ def explain(options: List[Dict[str, Any]]) -> Tuple[str, str]:
     """Return (sentence, "AI" | "template")."""
     if len(options) < 2 or options[0].get("eta_hours") is None:
         return template_reason(options), "template"
-    text = call_llm(_prompt(options))
+    text = call_llm(_prompt(options), timeout=settings.EXPLAIN_TIMEOUT_SECONDS)
     if text:
         text = text.strip().strip('"').strip()
         if ai_sentence_ok(text, options):

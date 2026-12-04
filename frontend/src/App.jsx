@@ -6,12 +6,13 @@ import { useRipple, useSpotlight } from "./components/Fx.jsx";
 import StuckScreen from "./screens/StuckScreen.jsx";
 import FoundScreen from "./screens/FoundScreen.jsx";
 import MovingScreen from "./screens/MovingScreen.jsx";
+import TrustScreen from "./screens/TrustScreen.jsx";
 
 // The whole product is one story: a bay gets stuck, we find the fix, the bay keeps moving.
 const STEPS = [
   { id: "stuck", label: "Stuck", hint: "Catch the stall" },
   { id: "found", label: "Found", hint: "Pick the best fix" },
-  { id: "moving", label: "Moving", hint: "Keep the bay earning" },
+  { id: "moving", label: "Moving", hint: "Keep bays earning" },
 ];
 
 function DemoMenu({ status, statusError, onToggleAi, onReset }) {
@@ -58,7 +59,7 @@ function DemoMenu({ status, statusError, onToggleAi, onReset }) {
           <div className="demo-pop-title">Demo controls</div>
           <button className="demo-row" onClick={onToggleAi} disabled={!status} role="menuitemcheckbox" aria-checked={aiOn}>
             <span>
-              <strong>AI note reading</strong>
+              <strong>AI switch</strong>
               <small>{aiText}</small>
             </span>
             <span className={`switch ${aiOn ? "on" : ""}`} aria-hidden="true">
@@ -66,7 +67,8 @@ function DemoMenu({ status, statusError, onToggleAi, onReset }) {
             </span>
           </button>
           <p className="demo-hint">
-            Switch the AI off to show that keyword matching still reads the note and the maths still ranks the fixes.
+            The AI reads notes, explains the pick and drafts texts. Switch it off live: keyword rules read the notes, the
+            maths still ranks and re-plans, and texts use the template.
           </p>
           {status?.demo_mode && (
             <button
@@ -85,7 +87,7 @@ function DemoMenu({ status, statusError, onToggleAi, onReset }) {
             </button>
           )}
           <div className="demo-keys">
-            Keys <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> switch steps · <kbd>Esc</kbd> closes panels
+            Keys <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> switch steps, <kbd>4</kbd> audit &amp; proof · <kbd>Esc</kbd> closes panels
           </div>
           <div className="demo-foot">
             {status ? `Database: ${status.database}` : statusError ? "API offline" : "…"} · Team ImaginAI
@@ -146,6 +148,7 @@ export default function App() {
     const onKey = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+      if (e.key === "4") return go("trust");
       const step = STEPS[Number(e.key) - 1];
       if (step) go(step.id);
     };
@@ -207,6 +210,9 @@ export default function App() {
                 </small>
               </span>
             </div>
+            <button className={`trust-link ${active === "trust" ? "active" : ""}`} onClick={() => go("trust")}>
+              <Icon.Shield width={16} height={16} /> Audit &amp; proof
+            </button>
             <DemoMenu status={status} statusError={statusError} onToggleAi={toggleAi} onReset={resetDemo} />
           </div>
         </div>
@@ -234,6 +240,7 @@ export default function App() {
           />
         )}
         {active === "moving" && <MovingScreen notify={notify} onGoStuck={() => go("stuck")} />}
+        {active === "trust" && <TrustScreen notify={notify} />}
       </main>
 
       {toast && (

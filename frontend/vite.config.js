@@ -18,6 +18,8 @@ const apiPaths = [
   "/sourcing",
   "/schedule",
   "/messages",
+  "/insights",
+  "/queue",
   "/health",
 ];
 

@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 
 import clock
 from config import settings
+from trust.audit import AGENT, MANAGER, audit
+from trust.queue import publish
 from database import SessionLocal, get_db
 from models import Bay, NightWarning, Part, RepairOrder, Stall, Stock, Store, Technician, Vehicle
 from schemas import (
@@ -178,13 +180,18 @@ def post_note(payload: NoteIn, db: Session = Depends(get_db)):
     # Every part understood and on the shelf: the job isn't stuck. The note is still recorded
     # (status "clear") so the tech gets an answer, but the bay isn't blocked.
     all_on_shelf = read_by != "unrecognized" and not stock_res["missing"] and bool(stock_res["held"])
+    # Was the car already being worked on? (A note on a booking that hasn't started doesn't
+    # pin it in its bay when the day is re-planned.)
+    under_way = ro.status == "in_progress" or (
+        ro.status == "stalled" and stall is not None and any(n.get("under_way") for n in (stall.notes or []))
+    )
     if all_on_shelf:
         if ro.status == "stalled":
             ro.status = "in_progress"
     else:
         ro.status = "stalled"
 
-    entry = {"text": payload.note.strip(), "flagged_at": flagged_at, "category": discovered_category}
+    entry = {"text": payload.note.strip(), "flagged_at": flagged_at, "category": discovered_category, "under_way": under_way}
     if stall is None:
         # A new stuck job: the idle clock and the flag time start here, once.
         stall = Stall(ro_id=ro.id, status="open", flagged_at=flagged_at, created_at=datetime.utcnow(), notes=[])
@@ -199,7 +206,21 @@ def post_note(payload: NoteIn, db: Session = Depends(get_db)):
     stall.confidence = confidence
     stall.note_category = discovered_category
     stall.status = "clear" if all_on_shelf else "open"
+    names = lambda pnos: ", ".join(  # noqa: E731
+        (db.query(Part).filter(Part.part_no == p).first() or Part(category=p)).category for p in pnos
+    )
+    if all_on_shelf:
+        action, why = "parts_on_shelf", f"Everything on the shelf: {names(stock_res['held'])} set aside. Nothing is stuck."
+    elif read_by == "unrecognized" or not (stock_res["missing"] or stock_res["held"]):
+        action, why = "needs_person", "The note doesn't name a part: a person needs to check the car."
+    else:
+        action = "stall_flagged"
+        why = f"No {names(stock_res['missing'])} on the shelf" + (f"; {names(stock_res['held'])} set aside" if stock_res["held"] else "")
+    audit(db, AGENT, action,
+          {"ro_id": ro.id, "store_id": ro.store_id, "note": payload.note.strip(), "read_by": read_by,
+           "part": discovered_category, "missing": stock_res["missing"], "held": stock_res["held"]}, why)
     db.commit()
+    publish(ro.store_id, "note_added", ro_id=ro.id, status=stall.status)
     db.refresh(stall)
 
     out = _build_stall_out(stall, db)
@@ -243,7 +264,10 @@ def dismiss_stall(stall_id: int, db: Session = Depends(get_db)):
     ro = db.query(RepairOrder).filter(RepairOrder.id == stall.ro_id).first()
     if ro and ro.status == "stalled":
         ro.status = "in_progress"
+    audit(db, MANAGER, "stall_dismissed", {"ro_id": stall.ro_id, "store_id": ro.store_id if ro else None}, "Dismissed by the manager")
     db.commit()
+    if ro:
+        publish(ro.store_id, "ro_changed", ro_id=ro.id)
     db.refresh(stall)
     return _build_stall_out(stall, db)
 
@@ -256,6 +280,10 @@ def run_night_check(
     """Run the night-before stock check for tomorrow's (or specified date's) bookings."""
     target = (payload.date if payload and payload.date else None) or (clock.today() + timedelta(days=1))
     warnings = night_check(target_date=target, db=db)
+    audit(db, AGENT, "night_check", {"date": target.isoformat(), "warnings": [w.ro_id for w in warnings]},
+          f"{len(warnings)} of the bookings for {target.strftime('%a')} {target.day} {target.strftime('%b')} "
+          f"{'is' if len(warnings) == 1 else 'are'} missing a part")
+    db.commit()
     return NightCheckOut(check_date=target, warnings_count=len(warnings), warnings=warnings)
 
 
@@ -393,4 +421,7 @@ def demo_reset():
         raise HTTPException(status_code=403, detail="Demo reset is turned off (DEMO_MODE=false)")
     with SessionLocal() as db:
         seed_database(db, reset=True)
-    return {"status": "reset"}
+    from trust.queue import clear_streams
+
+    cleared = clear_streams()  # old events must not re-plan the fresh day
+    return {"status": "reset", "streams_cleared": cleared}

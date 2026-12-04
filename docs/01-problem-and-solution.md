@@ -47,7 +47,7 @@ flowchart LR
 |-------|--------------|
 | **Spot** | Every night, checks tomorrow's bookings against stock. By day, reads tech notes and flags a stuck job in seconds. |
 | **Source** | Searches sister stores, outside suppliers and approved alternatives, all matched to the car's VIN, and ranks them by the **total cost of delay**, not the sticker price. |
-| **Re-plan** | Moves a waiting job, such as an oil change, into the free bay and texts the customer an honest new time. Also fills no-show gaps and slots in walk-ins. |
+| **Re-plan** | Keeps the booked work going while the found repair waits for its part, and drafts an honest new time for the manager to send to the customer. Also fills no-show gaps and slots in walk-ins. |
 
 ## How a fix is ranked: the water pump example
 
