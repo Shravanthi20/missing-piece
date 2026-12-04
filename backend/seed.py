@@ -143,7 +143,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
         Vehicle(vin="1FTEW1EP5LFA10234", make="Ford", model="F-150", year=2020, engine="2.7L"),
         Vehicle(vin="4T1G11AK9MU512345", make="Toyota", model="Camry", year=2021, engine="2.5L"),
         Vehicle(vin="4S4BTANC5M3118822", make="Subaru", model="Outback", year=2021, engine="2.5L"),
-        Vehicle(vin="2T3W1RFV8NW125587", make="Toyota", model="RAV4", year=2022, engine="2.5L"),
+        Vehicle(vin="4S4BTGND3M3175312", make="Subaru", model="Outback", year=2021, engine="2.5L"),  # Grace's car
     ]
     db.add_all(vehicles)
     db.flush()
@@ -199,6 +199,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
         # Subaru Outback 2020-2023 2.5L
         Part(part_no="SUB-WP-2021", category="water pump", name="Water Pump (Outback 2.5L)", make="Subaru", model="Outback", year_from=2020, year_to=2023, engine="2.5L"),
         Part(part_no="SUB-BP-2021", category="brake pads", name="Brake Pads (Outback)", make="Subaru", model="Outback", year_from=2020, year_to=2023, engine="2.5L"),
+        Part(part_no="SUB-STR-2021", category="strut assembly", name="Front Strut Assembly (Outback)", make="Subaru", model="Outback", year_from=2020, year_to=2023, engine="2.5L"),
         Part(part_no="SUB-ALT-2021", category="alternator", name="Alternator (Outback 2.5L)", make="Subaru", model="Outback", year_from=2020, year_to=2023, engine="2.5L"),
     ]
     db.add_all(parts)
@@ -267,7 +268,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
         RepairOrder(id=4525, vin="2T3BFREV8FW312018", store_id=1, bay_id=1, tech_id=1, job_type="brake job", customer_name="Noah", status="scheduled", scheduled_date=today, promised_at=at(15, 30), duration_minutes=90),
         RepairOrder(id=4526, vin="4S4BTANC5M3118822", store_id=1, bay_id=2, tech_id=3, job_type="brake job", customer_name="Olivia", status="scheduled", scheduled_date=today, promised_at=at(16, 0), duration_minutes=90),
         # Bay 4 is busy all morning: Grace's suspension repair with Omar, under way since 10:00 (story time).
-        RepairOrder(id=4541, vin="2T3W1RFV8NW125587", store_id=1, bay_id=4, tech_id=7, job_type="suspension repair", customer_name="Grace", status="in_progress", scheduled_date=today, promised_at=at(13, 0), duration_minutes=180),
+        RepairOrder(id=4541, vin="4S4BTGND3M3175312", store_id=1, bay_id=4, tech_id=7, job_type="suspension repair", customer_name="Grace", status="in_progress", scheduled_date=today, promised_at=at(13, 0), duration_minutes=180),
         RepairOrder(id=4527, vin="5J6RW2H89LA014210", store_id=1, bay_id=4, tech_id=2, job_type="oil change", customer_name="Ava", status="completed", scheduled_date=today, promised_at=at(9, 30), duration_minutes=60),
         # Tomorrow's bookings at Store 1 (night_check will flag RO #4528 & #4529!)
         RepairOrder(id=4528, vin="5J6RW2H89LA014210", store_id=1, bay_id=1, tech_id=1, job_type="alternator replacement", customer_name="Ethan", status="scheduled", scheduled_date=tomorrow, promised_at=dt(tomorrow, 11, 0), duration_minutes=90),
@@ -287,6 +288,30 @@ def seed_database(db: Session, reset: bool = False) -> None:
         RepairOrder(id=4540, vin="1FTEW1EP5LFA10234", store_id=3, bay_id=12, tech_id=6, job_type="brake job", customer_name="Henry", status="scheduled", scheduled_date=tomorrow, promised_at=dt(tomorrow, 16, 0), duration_minutes=90),
     ]
     db.add_all(repair_orders)
+    db.flush()
+
+    # 10. Last month's stalls at Store A (resolved), so the stocking tips have history to learn from.
+    from models import Stall
+
+    history = [("TOY-WP-2021", "water pump", d) for d in (3, 9, 16, 24)]
+    history += [("HON-ALT-2020", "alternator", d) for d in (5, 12, 27)]
+    history += [("FRD-BR-2020", "brake rotors", d) for d in (8, 21)]
+    history += [("SUB-ALT-2021", "alternator", 14)]
+    for pno, cat, days_ago in history:
+        db.add(
+            Stall(
+                ro_id=4527,
+                note=f"{cat} needed, none on the shelf",
+                notes=[],
+                missing=[pno],
+                held=[],
+                read_by="keywords",
+                note_category=cat,
+                status="resolved",
+                flagged_at="10:00 AM",
+                created_at=datetime.utcnow() - timedelta(days=days_ago),
+            )
+        )
     db.commit()
 
 

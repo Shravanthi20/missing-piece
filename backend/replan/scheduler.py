@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from ortools.sat.python import cp_model
 
 W_UNSCHEDULED = 1_000_000
+W_UNSCHEDULED_TOLD = 10_000_000  # the customer was already told a pickup time: keep them first
 W_LATE = 10_000
 W_START = 10
 W_CREW = 5
@@ -49,6 +50,9 @@ class Job:
     booked_bay: Optional[int] = None
     booked_tech: Optional[int] = None
     fixed: Optional[Tuple[int, int, int]] = None  # (bay, tech, start) for jobs already under way
+    told: bool = False  # the customer has already been texted a pickup time
+    after: Optional[int] = None  # key of a job on the same car that must finish first
+    overtime: int = 0  # slots this job may run past the technician's shift end (manager-approved)
 
 
 @dataclass
@@ -78,6 +82,7 @@ def solve(
     horizon: int,
     crew_bonus: List[Tuple[int, int]] = (),
     time_limit: float = 5.0,
+    work_limit: Optional[float] = None,
 ) -> Result:
     """Place every job it can. `crew_bonus` lists (bay, tech) pairs whose work should keep going."""
     result = Result()
@@ -124,10 +129,10 @@ def solve(
             yt[t.id] = m.NewBoolVar(f"y_{j.key}_{t.id}")
             tech_iv[t.id].append(m.NewOptionalIntervalVar(start, j.duration, end, yt[t.id], f"ti_{j.key}_{t.id}"))
             m.Add(start >= t.shift_start).OnlyEnforceIf(yt[t.id])
-            m.Add(end <= t.shift_end).OnlyEnforceIf(yt[t.id])
+            m.Add(end <= t.shift_end + j.overtime).OnlyEnforceIf(yt[t.id])
         m.Add(sum(yt.values()) == done)
 
-        cost.append(W_UNSCHEDULED * (1 - done))
+        cost.append((W_UNSCHEDULED_TOLD if j.told else W_UNSCHEDULED) * (1 - done))
         cost.append(W_START * start)
         if j.promised is not None:
             late = m.NewIntVar(0, horizon, f"late_{j.key}")
@@ -150,6 +155,21 @@ def solve(
                 cost.append(-W_CREW * z)
         vars_[j.key] = (done, start, end, xb, yt, j)
 
+    # Same car: a job that must wait for another (the repair found during the job, after the
+    # booked work) starts only once that one has finished, and can't be done if it isn't.
+    for j in jobs:
+        if j.after is None or j.key not in vars_:
+            continue
+        done, start, _end, _xb, _yt, _ = vars_[j.key]
+        if j.after in vars_:
+            p_done, _ps, p_end, _pxb, _pyt, _ = vars_[j.after]
+            m.Add(start >= p_end).OnlyEnforceIf(done)
+            m.AddImplication(done, p_done)
+        elif j.after in result.placements:
+            m.Add(start >= result.placements[j.after].end)
+        else:
+            m.Add(done == 0)
+
     for ivs in bay_iv.values():
         m.AddNoOverlap(ivs)
     for ivs in tech_iv.values():
@@ -158,6 +178,9 @@ def solve(
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit
+    if work_limit is not None:
+        # A limit on work done rather than seconds: the same input gives the same plan on any machine.
+        solver.parameters.max_deterministic_time = work_limit
     solver.parameters.num_search_workers = 1  # deterministic: the same day gives the same plan
     status = solver.Solve(m)
     result.status = solver.StatusName(status)
