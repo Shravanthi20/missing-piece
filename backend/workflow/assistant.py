@@ -38,6 +38,7 @@ STATE_WORDS = {
     "finding": "the team is finding the part at sister stores and suppliers",
     "waiting_approval": "the service team is arranging the part; nothing is needed from the customer",
     "coming": "the part is on its way",
+    "delivered": "the part has arrived and the technician is fitting it",
 }
 
 
@@ -71,7 +72,9 @@ def _rules(text: str, f: Dict[str, Any]) -> str:
     extra = f["extra_repair"][0] if f["extra_repair"] else None
     why = ""
     if extra:
-        if extra["state"] == "coming":
+        if extra["state"] == "delivered":
+            why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. The new one has arrived and is being fitted now."
+        elif extra["state"] == "coming":
             why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. A new one is on its way from {extra['from']} and arrives about {extra['arrives']}."
         else:
             why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. We're arranging the part now and will update you shortly."
@@ -95,21 +98,41 @@ def _rules(text: str, f: Dict[str, Any]) -> str:
 
 LANGUAGE_NAMES = {"en": "English", "hi": "Hindi", "kn": "Kannada", "ta": "Tamil"}
 
+# The "Talk to a person" button as the app shows it in each language (frontend/src/roles/strings.js)
+PERSON_BUTTON = {"en": "Talk to a person", "hi": "किसी व्यक्ति से बात करें", "kn": "ವ್ಯಕ್ತಿಯೊಂದಿಗೆ ಮಾತನಾಡಿ", "ta": "ஒருವருடன் பேசு"}
+TAP_PERSON = {
+    "en": "For anything else, tap 'Talk to a person' and the service manager will contact you.",
+    "hi": "किसी और बात के लिए 'किसी व्यक्ति से बात करें' दबाएँ, सर्विस मैनेजर आपसे संपर्क करेंगे।",
+    "kn": "ಬೇರೆ ಯಾವುದಕ್ಕಾದರೂ 'ವ್ಯಕ್ತಿಯೊಂದಿಗೆ ಮಾತನಾಡಿ' ಒತ್ತಿ, ಸೇವಾ ವ್ಯವಸ್ಥಾಪಕರು ನಿಮ್ಮನ್ನು ಸಂಪರ್ಕಿಸುತ್ತಾರೆ.",
+    "ta": "வேறு எதற்கும் 'ஒருவருடன் பேசு' என்பதைத் தட்டுங்கள், சர்வீஸ் மேலாளர் உங்களைத் தொடர்புகொள்வார்.",
+}
+
+
+def _local_people(f: Dict[str, Any], lang: str) -> Dict[str, Any]:
+    """The facts with people's names in the language's script (Sarah -> சாரா)."""
+    if lang == "en":
+        return f
+    from trust.translate import local_name
+
+    return {**f, **{k: local_name(f[k], lang) for k in ("customer", "technician", "manager") if f.get(k)}}
+
 
 def reply(text: str, status: Dict[str, Any], lang: str = "en") -> Tuple[str, str]:
     """(answer, by): by is "AI" or "rules". The answer is in the customer's app language: the AI
     writes it directly; the rules' English answer is translated by Sarvam when a key is set."""
-    f = facts(status)
+    f = _local_people(facts(status), lang)
     language = LANGUAGE_NAMES.get(lang, "English")
+    button = PERSON_BUTTON.get(lang, PERSON_BUTTON["en"])
     prompt = (
         "You are the service assistant of a car dealership, chatting with a customer about their car.\n"
         "Answer in at most 3 short, friendly sentences, using ONLY the facts below. Prices are in rupees (₹).\n"
         f"Write the answer in {language}"
-        + (" even if the customer writes in English; keep part names, times and amounts as they are" if lang != "en" else "")
+        + (" even if the customer writes in English; keep times and amounts as they are, and write people's names "
+           "exactly as given in the facts" if lang != "en" else "")
         + ".\n"
         "The customer never has to approve or decide anything: the service team handles parts and approvals.\n"
         "Never promise discounts, refunds, compensation or any time not in the facts. If they ask for that, say the service "
-        "manager can help and that they can tap 'Talk to a person'.\n"
+        f"manager can help and that they can tap '{button}' (the button's exact label).\n"
         f"FACTS: {json.dumps(_for_ai(f))}\n"
         f"CUSTOMER: {text}\n"
         "ASSISTANT:"
@@ -123,7 +146,12 @@ def reply(text: str, status: Dict[str, Any], lang: str = "en") -> Tuple[str, str
 
         english = text if text.isascii() else (translate_text(text, "en", source="auto") or text)
         answer = _rules(english, f)
-        return ((translate_text(answer, lang) or answer) if lang != "en" else answer), "rules"
+        if lang == "en":
+            return answer, "rules"
+        tap = answer.endswith(TAP_PERSON["en"])
+        body = answer[: -len(TAP_PERSON["en"])].strip() if tap else answer
+        body = translate_text(body, lang) or body
+        return (f"{body} {TAP_PERSON[lang]}" if tap else body), "rules"
     answer = _rules(text, f)
     return answer, "rules"
 

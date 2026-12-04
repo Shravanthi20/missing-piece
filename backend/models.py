@@ -197,6 +197,9 @@ class Message(Base):
     ro_id = Column(Integer, ForeignKey("repair_orders.id"), nullable=False)
     text = Column(Text, nullable=False)
     sent_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    lang = Column(Text, nullable=True)  # the customer's app language when it was sent
+    translations = Column(JSON, nullable=True)  # {lang: {sms, app, by, asks}}, see trust/translate.py
+    facts = Column(JSON, nullable=True)  # what the text says, to fill a template in another language
 
 
 class NightWarning(Base):

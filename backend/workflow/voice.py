@@ -151,18 +151,23 @@ def rules_parts(text: str) -> List[Dict[str, Any]]:
     return out
 
 
-def ai_parts(text: str, catalogue: List[str]) -> Optional[List[Dict[str, Any]]]:
-    """The AI's reading: every part the technician says the car needs. None = AI off or failed."""
+def ai_parts(text: str, catalogue: List[str], said: str = "") -> Optional[List[Dict[str, Any]]]:
+    """The AI's reading: every part the technician says the car needs. None = AI off or failed.
+    `said` is the note as spoken (Hindi, Kannada or Tamil); `text` its machine translation, which
+    can be loose ("water pipe" for a water pump), so the AI reads both."""
     known = sorted(set(catalogue) | set(KEYWORD_MAP.values()))
+    both = said and said.strip() != (text or "").strip()
     prompt = (
         "A car technician dictated a note about the car they are working on. List every part they say the car NEEDS "
         "(ignore parts they say are fine or not needed).\n"
         f"Use ONLY these part names: {json.dumps(known)}.\n"
         "If they name a part that is not in the list, give it with \"category\": null.\n"
-        'Reply with JSON only: {"parts": [{"category": "<name or null>", "heard": "<the words they used>"}]}\n'
-        f"NOTE: {text}"
+        + ("The note was spoken in an Indian language. You get it as spoken and as a machine translation, which can be "
+           "loose: decide from the spoken words, and match a leak or fault to the part on the list it describes.\n" if both else "")
+        + 'Reply with JSON only: {"parts": [{"category": "<name or null>", "heard": "<the words they used>"}]}\n'
+        + (f"AS SPOKEN: {said}\nTRANSLATION: {text}" if both else f"NOTE: {text}")
     )
-    raw = call_llm(prompt)
+    raw = call_llm(prompt, timeout=settings.VOICE_AI_TIMEOUT_SECONDS)
     if not raw:
         return None
     m = re.search(r"\{.*\}", raw, re.S)
@@ -191,7 +196,7 @@ def read_parts(english: str, transcript: str, catalogue: List[str]) -> Tuple[Lis
     text = english or transcript
     parts, by = None, "keywords"
     if text.strip():
-        parts = ai_parts(text, catalogue)
+        parts = ai_parts(text, catalogue, said=transcript)
         by = "AI" if parts is not None else "keywords"
     if parts is None or not any(p["category"] for p in parts):
         rules = rules_parts(english) or rules_parts(transcript)
