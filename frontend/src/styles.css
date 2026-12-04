@@ -1490,6 +1490,10 @@ code,
 .sheet {
   width: 100%;
   max-width: 580px;
+  /* Short or narrow windows: the sheet scrolls, so its buttons are always reachable. */
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--mp-card);
   border: 1px solid var(--mp-border);
   border-radius: 20px;

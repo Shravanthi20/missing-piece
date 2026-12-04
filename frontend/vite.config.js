@@ -21,6 +21,12 @@ const apiPaths = [
   "/insights",
   "/queue",
   "/health",
+  // Role apps
+  "/auth",
+  "/tech",
+  "/manager",
+  "/me/",
+  "/payments",
 ];
 
 export default defineConfig({

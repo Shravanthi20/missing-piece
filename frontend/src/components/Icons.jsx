@@ -140,10 +140,34 @@ export const Icon = {
       <path d="M4 9.5 5.5 4h13L20 9.5M4 9.5h16M4 9.5v10h16v-10M9.5 19.5v-5h5v5" />
     </svg>
   ),
+  Bell: (p) => (
+    <svg {...base} {...p}>
+      <path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z" />
+      <path d="M10 20.5a2 2 0 0 0 4 0" />
+    </svg>
+  ),
   Phone: (p) => (
     <svg {...base} {...p}>
       <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" />
       <path d="M11 18.5h2" />
+    </svg>
+  ),
+  Mic: (p) => (
+    <svg {...base} {...p}>
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" />
+    </svg>
+  ),
+  Globe: (p) => (
+    <svg {...base} {...p}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3 12h18M12 3c2.5 2.6 3.7 5.6 3.7 9s-1.2 6.4-3.7 9c-2.5-2.6-3.7-5.6-3.7-9S9.5 5.6 12 3z" />
+    </svg>
+  ),
+  Chart: (p) => (
+    <svg {...base} {...p}>
+      <path d="M4 20V4M4 20h16" />
+      <path d="M8 16v-4M12 16V8M16 16v-6" />
     </svg>
   ),
 };

@@ -279,7 +279,7 @@ export default function TrustScreen({ notify = () => {} }) {
         <div>
           <span className="eyebrow">Trust and proof</span>
           <h1>
-            <RevealText parts={[{ text: "Every decision, with its reason." }, { text: "Nothing happens without the manager's tap.", className: "soft" }]} />
+            <RevealText parts={[{ text: "Every decision, with its reason." }, { text: "The agent acts alone only within the rules.", className: "soft" }]} />
           </h1>
           <p className="hero-sub">
             Each step the agent takes, and every approval, is logged with what it saw and why. The 50-scenario test shows what that
