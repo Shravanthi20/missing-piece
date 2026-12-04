@@ -148,7 +148,11 @@ def _told_key(ro_id: int) -> str:
 
 def record_told(ro_id: int, message_id: int, pickup_iso: str, db: Session) -> None:
     """When the manager sends a text, remember the pickup time it gave (whatever the wording)."""
-    words = pickup_words(pickup_iso, _now().date())
+    keep_told(ro_id, message_id, pickup_words(pickup_iso, _now().date()), db)
+
+
+def keep_told(ro_id: int, message_id: int, words: str, db: Session) -> None:
+    """Save what the customer was told as of this text (a reminder with no time keeps the last one)."""
     value = json.dumps({"message_id": message_id, "told": words})
     row = db.query(AppState).filter(AppState.key == _told_key(ro_id)).first()
     if row:
@@ -701,6 +705,24 @@ def build(
     }
 
 
+def _still_on_time(ro_id: int, pickup: datetime, db: Session) -> bool:
+    """A moved pickup that is still no later than the promised time, nor than a time the customer
+    was already texted, changes nothing they were told: nobody needs to call them."""
+    ro = db.query(RepairOrder).filter(RepairOrder.id == ro_id).first()
+    if ro is None or (ro.promised_at and pickup > ro.promised_at):
+        return False
+    told = (told_pickup(ro_id, db) or {}).get("told")
+    if not told:
+        return True
+    if told == "not today" or told.startswith("tomorrow"):
+        return True  # today is sooner than what they were told
+    try:
+        told_at = datetime.combine(pickup.date(), datetime.strptime(told, "%I:%M %p").time())
+    except ValueError:
+        return False
+    return pickup <= told_at
+
+
 def knock_on(store_id: int, ro_id: int, arrival: Optional[datetime], db: Session) -> Dict[str, Any]:
     """
     What approving a fix for `ro_id` (part arriving at `arrival`) would do to everyone else's
@@ -730,7 +752,8 @@ def knock_on(store_id: int, ro_id: int, arrival: Optional[datetime], db: Session
         elif was_iso and now_iso and now_iso > was_iso:
             was, new = pickup_words(was_iso, today), pickup_words(now_iso, today)
             effects.append({"ro_id": other, "customer": names[other], "was": was, "now": new,
-                            "text": f"This also moves {possessive(names[other])} pickup from {was} to {new}."})
+                            "text": f"This also moves {possessive(names[other])} pickup from {was} to {new}.",
+                            "still_on_time": _still_on_time(other, datetime.fromisoformat(now_iso), db)})
     own = after["pickups"].get(str(ro_id))
     return {
         "pickup_at": own,
@@ -783,6 +806,9 @@ def replan(
             ro = db.query(RepairOrder).filter(RepairOrder.id == j["ro_id"]).first()
             ro.bay_id, ro.tech_id = j["bay_id"], j["tech_id"]
     db.add(Schedule(store_id=store_id, reason=reason, schedule=schedule))
+    from trust.auto_text import good_news
+
+    good_news(schedule, db)  # an earlier pickup is safe to text without a person
     if plan is not None:
         plan.schedule = schedule
     if commit:

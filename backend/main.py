@@ -30,6 +30,9 @@ async def lifespan(app: FastAPI):
     # Schedule night-before check every evening at 19:00
     if not scheduler.running:
         scheduler.add_job(night_check, "cron", hour=19, minute=0, id="night_check_job", replace_existing=True)
+        from trust.reminders import check_all
+
+        scheduler.add_job(check_all, "interval", seconds=30, id="approval_reminders", replace_existing=True)
         scheduler.start()
     yield
     if scheduler.running:
