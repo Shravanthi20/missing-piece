@@ -3572,7 +3572,7 @@ kbd {
   margin-bottom: 18px;
 }
 
-/* ===================== Moving, round 2: colour only what changed ===================== */
+/* ===================== Moving: colour only what changed ===================== */
 
 .tline-job {
   background: var(--mp-recessed);
@@ -3768,7 +3768,7 @@ kbd {
   color: var(--warning-text);
 }
 
-/* Review round: restart style, sent chip */
+/* Moving: restart style, sent chip */
 .tline-job.is-restart {
   background-color: var(--mp-recessed);
   background-image: repeating-linear-gradient(135deg, transparent 0 8px, rgba(245, 158, 11, 0.16) 8px 16px);
@@ -3814,4 +3814,463 @@ kbd {
 /* The "now" line passes behind the job blocks so it never covers their text */
 .tline-now {
   z-index: 1;
+}
+
+/* ===================== Trust and proof ===================== */
+
+.trust-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 7px 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mp-text-2);
+  cursor: pointer;
+}
+
+.trust-link:hover,
+.trust-link.active {
+  color: var(--mp-text);
+  border-color: var(--mp-border);
+}
+
+.tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--mp-recessed);
+  align-self: flex-start;
+}
+
+.tab {
+  background: none;
+  border: none;
+  border-radius: 999px;
+  padding: 8px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mp-text-3);
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s;
+}
+
+.tab.active {
+  background: var(--mp-card);
+  color: var(--mp-text);
+  box-shadow: var(--mp-shadow);
+}
+
+.log-filter .field {
+  min-width: 240px;
+}
+
+.queue-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--mp-text-3);
+}
+
+.queue-pill.on .dot {
+  background: var(--success-icon);
+}
+
+.log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--mp-border-soft);
+}
+
+.log-row {
+  display: grid;
+  grid-template-columns: 84px 160px minmax(0, 1fr);
+  gap: 14px;
+  padding: 14px 4px;
+  border-bottom: 1px solid var(--mp-border-soft);
+  align-items: start;
+  animation: fade-up 0.35s var(--ease) backwards;
+}
+
+.log-row.is-key {
+  background: var(--mp-tint);
+}
+
+.log-row.is-bad strong {
+  color: var(--error-text);
+}
+
+.log-time {
+  font-size: 13px;
+  color: var(--mp-text-3);
+  font-variant-numeric: tabular-nums;
+  padding-top: 2px;
+}
+
+.log-actor {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  align-self: start;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--mp-border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 160px;
+}
+
+.log-actor.agent {
+  color: var(--mp-accent-text);
+  border-color: var(--mp-tint-border);
+  background: var(--mp-tint);
+}
+
+.log-actor .ai-sparkle {
+  width: 12px;
+  height: 12px;
+}
+
+.log-main strong {
+  font-weight: 600;
+}
+
+.log-ro {
+  margin-left: 10px;
+  font-size: 12px;
+  color: var(--mp-text-3);
+}
+
+.log-main p {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: var(--mp-text-2);
+}
+
+.log-toggle {
+  margin: 6px 0 0;
+}
+
+.log-input {
+  margin: 8px 0 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--mp-page);
+  border: 1px solid var(--mp-border-soft);
+  font: 12px/1.5 var(--mono);
+  color: var(--mp-text-2);
+  max-height: 260px;
+  overflow: auto;
+}
+
+.proof-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.bars {
+  background: var(--mp-card);
+  border: 1px solid var(--mp-border-soft);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--mp-shadow);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bars-label {
+  font-weight: 600;
+}
+
+.bars-row {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr) 70px;
+  gap: 10px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--mp-text-3);
+}
+
+.bars-row b {
+  text-align: right;
+  color: var(--mp-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.bars-track {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--mp-recessed);
+  overflow: hidden;
+}
+
+.bars-track i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--gray-400);
+  animation: grow 0.8s var(--ease) both;
+  transform-origin: left center;
+}
+
+.bars-row.mp.win i {
+  background: var(--ai-gradient);
+}
+
+.bars-row.mp.win b {
+  color: var(--mp-accent-text);
+}
+
+.proof-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+
+.proof-table th,
+.proof-table td {
+  text-align: left;
+  padding: 11px 8px;
+  border-bottom: 1px solid var(--mp-border-soft);
+}
+
+.proof-table th {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--mp-text-3);
+}
+
+.proof-table td:last-child {
+  font-weight: 700;
+}
+
+.proof-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.proof-actions .subtle {
+  flex: 1;
+}
+
+.tips {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.tip {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 16px 18px;
+  border-radius: var(--radius-lg);
+  background: var(--mp-card);
+  border: 1px solid var(--mp-border-soft);
+  box-shadow: var(--mp-shadow);
+  animation: fade-up 0.4s var(--ease) backwards;
+}
+
+.tip strong {
+  display: block;
+  font-size: 16px;
+}
+
+.tip small {
+  color: var(--mp-text-3);
+  font-size: 13px;
+}
+
+.tip-count {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+@media (max-width: 1080px) {
+  .proof-grid,
+  .tips {
+    grid-template-columns: 1fr;
+  }
+  .log-row {
+    grid-template-columns: 70px minmax(0, 1fr);
+  }
+  .log-actor {
+    grid-column: 2;
+  }
+}
+
+/* Someone was told a time that has since changed */
+.alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.alert-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  color: var(--mp-text);
+  animation: fade-up 0.35s var(--ease);
+}
+
+.alert-row > svg {
+  color: var(--warning-text);
+  flex-shrink: 0;
+}
+
+.alert-row span {
+  flex: 1;
+}
+
+.alert-row .btn {
+  padding: 10px 14px;
+  font-size: 14px;
+}
+
+.pickup-time.late-text {
+  color: var(--error-text);
+}
+
+/* Someone was told a time that has since changed */
+.alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.alert-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  color: var(--mp-text);
+  animation: fade-up 0.35s var(--ease);
+}
+
+.alert-row > svg {
+  color: var(--warning-text);
+  flex-shrink: 0;
+}
+
+.alert-row span {
+  flex: 1;
+}
+
+.alert-row .btn {
+  padding: 10px 14px;
+  font-size: 14px;
+}
+
+.pickup-time.late-text {
+  color: var(--error-text);
+}
+
+/* The manager's choice for a car that doesn't fit today: overtime or tomorrow */
+.choice-buttons {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.alert-row .choice-buttons {
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.alert-row .choice-buttons .spinner,
+.choice-buttons .spinner {
+  flex: 0 0 auto;
+}
+
+/* The "Now" line runs behind the job blocks, so it never cuts through a block's text.
+   Jobs under way are dimmed but solid (opacity would let the line show through). */
+.tline-now {
+  z-index: 1;
+}
+
+.tline-job.is-fixed {
+  opacity: 1;
+  filter: saturate(0.55) brightness(0.82);
+}
+
+/* Found: who else approving this moves, shown before the tap */
+.impact {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--mp-text-soft, var(--mp-text));
+}
+
+.impact > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--success-text, #34d399);
+}
+
+.impact.has-effects {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  color: var(--mp-text);
+}
+
+.impact.has-effects > svg {
+  color: var(--warning-text);
+}
+
+.dock-impact {
+  padding-top: 0;
+}
+
+.dock-impact .impact {
+  margin-top: 0;
+}
+
+/* Header steps and timeline labels stay on one line at presentation sizes (1280 px and up) */
+.journey-text > span,
+.journey-text small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.journey-steps {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.tline-job span {
+  white-space: nowrap;
 }

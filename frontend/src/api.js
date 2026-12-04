@@ -31,8 +31,21 @@ export const api = {
   schedule: (storeId = 1) => request(`/schedule?store_id=${storeId}`),
   baySchedule: (bayId) => request(`/bays/${bayId}/schedule`),
   event: (body) => request("/events", { method: "POST", body: JSON.stringify(body) }),
-  sendMessage: (roId, text) => request("/messages", { method: "POST", body: JSON.stringify({ ro_id: roId, text }) }),
+  notToday: (roId, choice) => request(`/repair-orders/${roId}/not-today`, { method: "POST", body: JSON.stringify({ choice }) }),
+  sendMessage: (roId, text, draftedBy, pickupAt) =>
+    request("/messages", {
+      method: "POST",
+      body: JSON.stringify({ ro_id: roId, text, drafted_by: draftedBy || null, pickup_at: pickupAt || null }),
+    }),
   messages: (roId) => request(`/messages?ro_id=${roId}`),
+  messageDraft: (roId) => request(`/messages/draft?ro_id=${roId}`),
+  audit: (roId) => request(`/audit${roId ? `?ro_id=${roId}` : ""}`),
+  stocking: (storeId = 1) => request(`/insights/stocking?store_id=${storeId}`),
+  scenariosLatest: () => request("/scenarios/latest"),
+  runScenarios: () => request("/scenarios/run", { method: "POST" }),
+  queueStatus: () => request("/queue/status"),
+  previewPlan: (planId, body) =>
+    request(`/plans/${planId}/preview`, { method: "POST", body: JSON.stringify(body) }),
   approvePlan: (planId, body) =>
     request(`/plans/${planId}/approve`, { method: "POST", body: JSON.stringify(body) }),
   status: () => request("/system/status"),

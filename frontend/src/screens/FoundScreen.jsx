@@ -3,6 +3,7 @@ import { api, fmtTime, titleCase } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { AnimatedNumber, DrawnCheck, RevealText, Skeleton } from "../components/Fx.jsx";
+import TextSheet from "../components/TextSheet.jsx";
 
 function money(n) {
   if (n == null) return "—";
@@ -314,7 +315,23 @@ function SuggestCard({ group, top, flaggedAt, promisedAt, explanationBy, approve
   );
 }
 
-function ConfirmSheet({ picks, plan, onCancel, onConfirm, busy }) {
+/** Who else approving this moves: one line each, or a calm "nobody else" line. */
+function Impact({ preview, compact = false }) {
+  if (!preview) return null;
+  const lines = preview.lines || [];
+  return (
+    <div className={`impact ${lines.length ? "has-effects" : ""} ${compact ? "compact" : ""}`} aria-live="polite">
+      {lines.length ? <Icon.Alert width={15} height={15} /> : <Icon.Check width={15} height={15} />}
+      <span>
+        {preview.pickup_at && !compact ? `Ready ${fmtTime(preview.pickup_at)}. ` : ""}
+        {lines.length ? lines.join(" ") : "No other customer's pickup time moves."}
+        {preview.not_today ? " The rest of this job doesn't fit today: you'll choose overtime or tomorrow before anyone is texted." : ""}
+      </span>
+    </div>
+  );
+}
+
+function ConfirmSheet({ picks, plan, preview, onCancel, onConfirm, busy }) {
   const confirmRef = useRef(null);
   useEffect(() => {
     confirmRef.current?.focus();
@@ -365,16 +382,26 @@ function ConfirmSheet({ picks, plan, onCancel, onConfirm, busy }) {
             </span>
             <span>
               <strong>Re-plan the bays around the part's arrival</strong>
-              <small>Waiting work moves into {plan.bay} so nobody stands idle, and {plan.customer_name} gets a new pickup time.</small>
+              <small>Work that can go ahead carries on now; the new job is planned for when the part arrives, and {plan.customer_name} gets a new pickup time.</small>
+              <Impact preview={preview} />
             </span>
           </li>
-          <li className="later">
+          <li>
             <span className="step-dot">
               <Icon.Send width={14} height={14} />
             </span>
             <span>
-              <strong>Text {plan.customer_name} the new pickup time</strong>
-              <small>Coming next.</small>
+              <strong>Next, you'll check the text to {plan.customer_name}</strong>
+              <small>Drafted for you with the new pickup time. Nothing goes out until you read it and press Send.</small>
+            </span>
+          </li>
+          <li className="later">
+            <span className="step-dot">
+              <Icon.Shield width={14} height={14} />
+            </span>
+            <span>
+              <strong>Every step is logged with its reason</strong>
+              <small>If any step fails, nothing is ordered, moved or sent.</small>
             </span>
           </li>
         </ol>
@@ -423,6 +450,8 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
   const [busy, setBusy] = useState(false);
   const [justApproved, setJustApproved] = useState(false);
   const [focusSeg, setFocusSeg] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [texting, setTexting] = useState(null); // the drafted text, opened straight after approval
 
   useEffect(() => {
     setPicks({});
@@ -446,6 +475,21 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
   const picked = chosen.filter(Boolean);
   const pickTotal = picked.reduce((s, p) => s + p.option.total, 0);
 
+  // Before the tap: what approving these picks does to everyone else's day (nothing is saved).
+  const pickBody = JSON.stringify(picked.map(({ option: o }) => ({ part_no: o.part_no, source_type: o.source_type, source_id: o.source_id })));
+  useEffect(() => {
+    setPreview(null);
+    if (!plan?.plan_id || approved) return undefined;
+    let live = true;
+    api
+      .previewPlan(plan.plan_id, { options: JSON.parse(pickBody) })
+      .then((p) => live && setPreview(p))
+      .catch(() => live && setPreview(null));
+    return () => {
+      live = false;
+    };
+  }, [plan?.plan_id, approved, pickBody]);
+
   // Headline: the winner for the first missing part, and what it saves against the next known option.
   const lead = parts[0];
   const top = lead?.options[0];
@@ -467,19 +511,27 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
     setBusy(true);
     try {
       const res = await api.approvePlan(plan.plan_id, {
-        manager_id: "service manager",
+        manager_id: "Service manager",
         options: picked.map(({ option: o }) => ({ part_no: o.part_no, source_type: o.source_type, source_id: o.source_id })),
       });
       const fell = res.reservations.find((r) => r.fell_back_from);
+      if (res.knock_on && res.knock_on.length) notify(res.knock_on.join(" "), "warn");
       notify(
         fell
           ? `${fell.fell_back_from.replace(" - ", " · ")} ran out just now, so we used ${fell.source.replace(" - ", " · ")} instead`
           : `Approved. ${res.reservations.map((r) => r.source.replace(" - ", " · ")).join(", ")} ${res.reservations.length > 1 ? "are" : "is"} sending the part.`,
         fell ? "warn" : "success",
       );
+      if (res.decision_needed) {
+        notify(`${res.held_reason}. No text sent yet: choose overtime or tomorrow on the Moving screen.`, "warn");
+      }
       setConfirming(false);
       setJustApproved(true);
       onApproved();
+      // The part is reserved and the day re-planned (committed). Now the manager reads the text and sends it.
+      if (res.draft_text) {
+        setTexting({ job: { ro_id: stall.ro_id, customer: stall.customer_name }, draft: { text: res.draft_text, drafted_by: res.drafted_by, pickup_at: res.pickup_at } });
+      }
       window.scrollTo({ top: 0, behavior: "smooth" });
       await refresh();
     } catch (err) {
@@ -541,8 +593,8 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
               {firstPick.eta_hours != null
                 ? `Arrives ${fmtTime(firstPick.arrives_at)}. ${
                     plan.pickup_at
-                      ? `The bays are re-planned: ${stall.customer_name}'s car is ready at ${fmtTime(plan.pickup_at)}.`
-                      : `${stall.bay} now shows “Part coming”, so nobody chases it twice.`
+                      ? `The bays are re-planned: ready at ${fmtTime(plan.pickup_at)}. ${stall.customer_name} is texted once you've checked the text and pressed Send.`
+                      : `The rest of the job doesn't fit today. Choose overtime or tomorrow on the Moving screen; ${stall.customer_name} is texted after you choose.`
                   }`
                 : `${stall.bay} now shows “Part coming”. Call the supplier to confirm the delivery time.`}
             </p>
@@ -762,11 +814,18 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
               Approve <Icon.Arrow width={18} height={18} />
             </button>
           </div>
+          <div className="dock-inner dock-impact">
+            <Impact preview={preview} compact />
+          </div>
         </div>
       )}
 
+      {texting && (
+        <TextSheet job={texting.job} draft={texting.draft} onClose={() => setTexting(null)} onSent={() => {}} notify={notify} />
+      )}
+
       {confirming && (
-        <ConfirmSheet picks={picked} plan={plan} busy={busy} onCancel={() => setConfirming(false)} onConfirm={approve} />
+        <ConfirmSheet picks={picked} plan={plan} preview={preview} busy={busy} onCancel={() => setConfirming(false)} onConfirm={approve} />
       )}
     </div>
   );

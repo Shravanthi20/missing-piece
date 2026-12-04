@@ -3,6 +3,7 @@ import { api, fmtTime, plural } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { RevealText, Skeleton } from "../components/Fx.jsx";
+import TextSheet from "../components/TextSheet.jsx";
 
 const ROW = 88; // px per bay row on the timeline
 const BAND = 20; // top band of each row, for "part arrives" markers
@@ -17,6 +18,11 @@ const cap = (s = "") => s.charAt(0).toUpperCase() + s.slice(1);
 const firstName = (s = "") => s.split(" (")[0];
 /** "Sarah's", or "the walk-in Camry's" for a walk-in labelled "Walk-in · Camry". */
 const possessive = (c = "") => (c.startsWith("Walk-in · ") ? `the walk-in ${c.split(" · ")[1]}'s` : `${c}'s`);
+/** "10:00–11:00 AM" when both share AM/PM, else "11:30 AM–1:00 PM". */
+const range = (a, b) => {
+  const [x, y] = [fmtTime(a), fmtTime(b)];
+  return x.slice(-2) === y.slice(-2) ? `${x.slice(0, -3)}–${y}` : `${x}–${y}`;
+};
 const span = (m) => {
   const h = Math.floor(m / 60);
   const r = Math.round(m % 60);
@@ -90,7 +96,7 @@ function Timeline({ plan }) {
             .filter((j) => j.part_arrives_at && j.bay_id != null)
             .map((j) => (
               <span
-                key={`arr-${j.ro_id}`}
+                key={`arr-${j.job_id || j.ro_id}`}
                 className="tline-arrival"
                 style={{ left: `${pct(j.part_arrives_at)}%`, top: rowOf[j.bay_id] * ROW + 4 }}
                 title={`${cap(j.extra.join(", ") || "part")} arrives ${fmtTime(j.part_arrives_at)}`}
@@ -111,20 +117,18 @@ function Timeline({ plan }) {
             // Fit the text to the block: the full label if it fits, else one word, else name only.
             const px = (width / 100) * 860;
             const size = px < 90 ? "is-tiny" : px < j.label.length * 7.5 + 28 ? "is-short" : "";
+            // Name and technician if they fit; else just the name (the full line is in the tooltip).
+            const who = px >= `${j.customer} · ${j.tech}`.length * 6.8 + 24 ? `${j.customer} · ${j.tech}` : j.customer;
             return (
               <div
-                key={j.ro_id}
+                key={j.job_id || j.ro_id}
                 className={`tline-job ${size} ${j.state === "part_coming" ? "is-restart" : ""} ${j.state === "fixed" ? "is-fixed" : ""} ${moved || (j.state === "part_coming" && j.moved_bay) ? "is-moved" : ""} ${late ? "is-late" : ""} ${j.stuck_since_plan ? "is-stuck" : ""}`}
                 style={{ left: `${left}%`, width: `${width}%`, top: rowOf[j.bay_id] * ROW + BAND + 4, height: ROW - BAND - 12 }}
-                title={`${j.customer} · ${j.label} · ${j.tech} · ${fmtTime(j.start)}–${fmtTime(j.end)}${late ? ` · ${span(j.late_minutes)} past the promise` : ""}${moved ? " · moved by the re-plan" : ""}`}
+                title={`${j.customer} · ${j.label} · ${j.tech} · ${fmtTime(j.start)}–${fmtTime(j.end)}${late ? ` · ${span(j.late_minutes)} past the promise` : ""}${moved ? " · moved by the re-plan" : ""}${j.overtime && t(j.end) > Math.max(...(plan.techs || []).filter((x) => x.id === j.tech_id).map((x) => t(x.shift_end))) ? " · overtime approved" : ""}`}
               >
                 <strong>{size ? j.label.split(" ")[0] : j.label}</strong>
-                <span>
-                  {j.customer} · {j.tech}
-                </span>
-                <small>
-                  {fmtTime(j.start)}–{fmtTime(j.end)}
-                </small>
+                <span>{who}</span>
+                <small>{range(j.start, j.end)}</small>
               </div>
             );
           })}
@@ -135,7 +139,7 @@ function Timeline({ plan }) {
 }
 
 function EventsRow({ plan, onTheWay, onEvent, busy, notify }) {
-  const notStarted = plan.jobs.filter((j) => j.state === "planned" && t(j.start) > t(plan.now));
+  const notStarted = plan.jobs.filter((j) => j.state === "planned" && !j.idx && t(j.start) > t(plan.now));
   const { data: ros } = usePolling(() => api.repairOrders(1), 30000);
   const cars = useMemo(() => {
     const seen = new Map();
@@ -235,7 +239,7 @@ function EventsRow({ plan, onTheWay, onEvent, busy, notify }) {
             disabled={busy}
             onClick={() =>
               late
-                ? onEvent({ type: "part_late", plan_id: late.plan_id, new_eta_hours: 2 })
+                ? onEvent({ type: "part_late", plan_id: late.plan_id, delay_hours: 2 })
                 : notify("No part is on its way right now", "warn")
             }
           >
@@ -247,56 +251,22 @@ function EventsRow({ plan, onTheWay, onEvent, busy, notify }) {
   );
 }
 
-/** Text the customer their new pickup time. Sending is simulated: the text is saved to the repair order. */
-function TextSheet({ job, onClose, onSent, notify }) {
-  const sendRef = useRef(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    sendRef.current?.focus();
-    const esc = (e) => e.key === "Escape" && onClose();
-    document.addEventListener("keydown", esc);
-    return () => document.removeEventListener("keydown", esc);
-  }, [onClose]);
-  const late = job.late_minutes > 0;
-  const part = job.extra[0] || "part";
-  const text = `Hi ${job.customer}, while working on your ${job.vehicle} we found it also needs a new ${part}. One is on its way, and your car will be ready at ${fmtTime(job.pickup_at)}${
-    late ? ` instead of ${fmtTime(job.promised_at)}. Sorry for the delay` : ""
-  }. Reply YES to go ahead with the ${part}.`;
-
-  async function send() {
-    setBusy(true);
-    try {
-      const sent = await api.sendMessage(job.ro_id, text);
-      notify(`Sent to ${job.customer} · ${fmtTime(sent.sent_at)}`, "success");
-      onSent(sent);
-      onClose();
-    } catch (err) {
-      notify(err.message, "error");
-    } finally {
-      setBusy(false);
-    }
-  }
-
+/** The manager's choice for a car that doesn't fit today. The customer is texted only after it. */
+function ChoiceButtons({ roId, choices, choosing, onChoose, large = false }) {
+  const label = { overtime: "Stay late (up to 2 h overtime)", tomorrow: "Finish tomorrow" };
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="text-title" onClick={(e) => e.stopPropagation()}>
-        <span className="eyebrow">New pickup time</span>
-        <h2 id="text-title">Text {job.customer}</h2>
-        <div className="phone">
-          <div className="phone-bubble">{text}</div>
-          <small>To {job.customer} · from Store A service</small>
-        </div>
-        <p className="subtle">The text is saved to {possessive(job.customer)} repair order (RO #{job.ro_id}), with the time it was sent.</p>
-        <div className="sheet-actions">
-          <button className="btn btn-secondary" onClick={onClose}>
-            Not now
-          </button>
-          <button className="btn btn-primary" ref={sendRef} onClick={send} disabled={busy}>
-            {busy ? <span className="spinner dark" /> : <Icon.Send width={16} height={16} />} Send text
-          </button>
-        </div>
-      </div>
-    </div>
+    <span className="choice-buttons">
+      {choices.map((c, i) => (
+        <button
+          key={c}
+          className={`btn ${large ? "btn-lg" : ""} ${i === 0 ? "btn-primary" : "btn-secondary"}`}
+          disabled={Boolean(choosing)}
+          onClick={() => onChoose(roId, c)}
+        >
+          {choosing === `${roId}-${c}` ? <span className={`spinner ${i === 0 ? "dark" : ""}`} /> : null} {label[c]}
+        </button>
+      ))}
+    </span>
   );
 }
 
@@ -305,11 +275,28 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
   const wayQ = usePolling(() => api.sourcing(1), 6000);
   const [busy, setBusy] = useState(false);
   const [texting, setTexting] = useState(null);
+  const [choosing, setChoosing] = useState(null); // "<ro_id>-<choice>" while a choice is being sent
   const plan = planQ.data;
   const onTheWay = wayQ.data || [];
   // Hooks stay above the early return below. The car waiting for a part, if any, and its texts:
   const restartRo = plan?.jobs.find((j) => j.state === "part_coming")?.ro_id;
   const sentQ = usePolling(() => (restartRo ? api.messages(restartRo) : null), restartRo ? 8000 : 0, [restartRo]);
+
+  async function onChoose(roId, choice) {
+    setChoosing(`${roId}-${choice}`);
+    try {
+      const res = await api.notToday(roId, choice);
+      notify(`Re-planned: ready ${choice === "tomorrow" ? "tomorrow at " : "at "}${fmtTime(res.pickup_at)}. Check the text, then send it.`, "success");
+      await Promise.all([planQ.refresh(), wayQ.refresh(), sentQ.refresh()]);
+      const who = (res.schedule.alerts || []).find((a) => a.ro_id === roId)?.customer || "the customer";
+      if (res.draft_text) setTexting({ job: { ro_id: roId, customer: who }, draft: { text: res.draft_text, drafted_by: res.drafted_by, pickup_at: res.pickup_at } });
+    } catch (err) {
+      notify(err.message, "error");
+      await planQ.refresh();
+    } finally {
+      setChoosing(null);
+    }
+  }
 
   async function onEvent(body) {
     setBusy(true);
@@ -340,16 +327,29 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
     );
   }
 
-  const restart = plan.jobs.find((j) => j.state === "part_coming");
-  const filler =
-    restart && plan.jobs.find((j) => j.bay_id === restart.bay_id && j.ro_id !== restart.ro_id && j.state === "planned" && t(j.end) <= t(restart.start));
+  // The car the re-plan was about comes first; among the rest, the worst outcome leads the headline:
+  // doesn't fit today > late > on time.
+  const focus = plan.focus_ro;
+  const byFocus = (a, b) => (b.ro_id === focus) - (a.ro_id === focus);
+  const notToday = [...plan.unscheduled].sort(byFocus)[0];
+  const coming = plan.jobs.filter((j) => j.state === "part_coming" && j.pickup_at);
+  const lastOf = (roId) => plan.jobs.find((j) => j.ro_id === roId && j.last);
+  const restart = [...coming].sort((a, b) => byFocus(a, b) || (lastOf(b.ro_id)?.late_minutes || 0) - (lastOf(a.ro_id)?.late_minutes || 0))[0];
+  const booked = restart && restart.idx ? plan.jobs.find((j) => j.ro_id === restart.ro_id && j.idx === 0) : null;
   const stuck = plan.waiting.filter((w) => w.reason.startsWith("Stuck"));
-  const pickups = plan.jobs.filter((j) => j.pickup_at).sort((a, b) => t(a.pickup_at) - t(b.pickup_at));
-  const lateCount = plan.jobs.filter((j) => j.late_minutes > 0).length;
+  const pickups = plan.jobs.filter((j) => j.last).sort((a, b) => t(a.pickup_at) - t(b.pickup_at));
+  const tomorrow = plan.tomorrow || [];
+  const lateCount = pickups.filter((j) => j.late_minutes > 0).length + plan.unscheduled.length + tomorrow.length;
+  const alerts = plan.alerts || [];
   const part = restart ? restart.extra[0] || "part" : "";
-  // Late = the work runs past the promise; then quote what the customer feels (new pickup vs promise).
+  // Late = the car is ready after the promise; quote what the customer feels (new pickup vs promise).
   const lastSent = (sentQ.data || [])[0];
-  const lateBy = restart && restart.late_minutes > 0 ? (t(restart.pickup_at) - t(restart.promised_at)) / 60000 : 0;
+  const restartLast = restart ? lastOf(restart.ro_id) : null;
+  const lateBy = restart && t(restart.pickup_at) > t(restart.promised_at) ? (t(restart.pickup_at) - t(restart.promised_at)) / 60000 : 0;
+  const textFor = (roId) => {
+    const tm = tomorrow.find((x) => x.ro_id === roId);
+    return lastOf(roId) || (tm && { ...tm, pickup_at: tm.ready_at, late_minutes: 1, extra: [] });
+  };
 
   return (
     <div className="screen">
@@ -357,7 +357,14 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
         <div>
           <span className="eyebrow">{plan.reason === "booked" ? "Today's plan, as booked" : `Re-planned at ${fmtTime(plan.now)}`}</span>
           <h1>
-            {restart && lateBy > 0 ? (
+            {notToday ? (
+              <RevealText
+                parts={[
+                  { text: `${possessive(notToday.customer).replace(/^the/, "The")} ${notToday.job_name} doesn't fit today.` },
+                  { text: "Choose before anyone is texted.", className: "soft" },
+                ]}
+              />
+            ) : restart && lateBy > 0 ? (
               <RevealText
                 parts={[
                   { text: `${restart.customer}'s car will be ${span(lateBy)} late.` },
@@ -367,7 +374,7 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
             ) : restart ? (
               <RevealText
                 parts={[
-                  { text: `${restart.bay} keeps earning.` },
+                  { text: booked ? `${possessive(restart.customer).replace(/^the/, "The")} ${booked.label.toLowerCase()} carries on.` : `${restart.bay} keeps earning.` },
                   { text: `${restart.customer}'s car is still ready at ${fmtTime(restart.pickup_at)}.`, className: "soft" },
                 ]}
               />
@@ -378,23 +385,31 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
             )}
           </h1>
           <p className="hero-sub">
-            {restart
-              ? `The ${part} arrives at ${fmtTime(restart.part_arrives_at)} and the job takes ${span(restart.minutes)}.${
-                  filler ? ` Meanwhile ${possessive(filler.customer)} ${filler.label.toLowerCase()} runs in ${restart.bay} with ${filler.tech}, so the bay keeps earning.` : ""
-                }`
+            {notToday
+              ? `${cap(notToday.reason)}. Stay late with up to 2 hours of overtime, or finish it tomorrow. ${notToday.customer} gets a text with the real time once you choose.`
+              : restart
+              ? booked
+                ? `${cap(possessive(restart.customer))} ${booked.label.toLowerCase()} runs ${fmtTime(booked.start)}–${fmtTime(booked.end)} in ${booked.bay} with ${booked.tech}. The ${part} arrives at ${fmtTime(restart.part_arrives_at)}, and the ${part} job (${span(restart.minutes)}) starts at ${fmtTime(restart.start)}${restart.only_one ? ` with ${restart.tech}, the only technician who does ${part}s` : restart.tech !== booked.tech ? ` with ${restart.tech}` : ""}.`
+                : `The ${part} arrives at ${fmtTime(restart.part_arrives_at)} and the job takes ${span(restart.minutes)}, from ${fmtTime(restart.start)}.`
               : stuck.length
                 ? `${possessive(stuck[0].customer).replace(/^the/, "The")} car is stuck. Once you approve a fix, waiting work moves into the free bay and ${stuck[0].customer} gets an honest pickup time.`
                 : "When a part goes missing, waiting work moves into the free bay and each customer gets an honest pickup time."}
           </p>
-          {restart ? (
+          {notToday ? (
             <div className="hero-actions">
-              <button className={`btn btn-lg ${lastSent ? "btn-secondary" : "btn-primary"}`} onClick={() => setTexting(restart)}>
-                <Icon.Send width={17} height={17} /> {lastSent ? `Text ${restart.customer} again` : `Text ${restart.customer} the new time`}
-              </button>
-              {lastSent && (
+              <ChoiceButtons roId={notToday.ro_id} choices={notToday.overtime_tried ? ["tomorrow"] : ["overtime", "tomorrow"]} choosing={choosing} onChoose={onChoose} large />
+            </div>
+          ) : restart ? (
+            <div className="hero-actions">
+              {/* Offer a text only when the customer has not been told the current time. */}
+              {lastSent && !alerts.some((a) => a.ro_id === restart.ro_id) ? (
                 <span className="sent-chip">
-                  <Icon.Check width={15} height={15} /> Sent to {restart.customer} · {fmtTime(lastSent.sent_at)}
+                  <Icon.Check width={15} height={15} /> {restart.customer} already has this time · texted {fmtTime(lastSent.sent_at)} (demo)
                 </span>
+              ) : (
+                <button className="btn btn-lg btn-primary" onClick={() => setTexting({ job: restartLast || restart })}>
+                  <Icon.Send width={17} height={17} /> Text {restart.customer} the new time
+                </button>
               )}
             </div>
           ) : (
@@ -408,6 +423,47 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
         </div>
       </section>
 
+      {alerts.length > 0 && (
+        <section className="alerts" role="alert">
+          {alerts.map((a) => {
+            const job = textFor(a.ro_id);
+            const choose = a.choices && a.choices.length > 0;
+            return (
+              <div key={a.ro_id} className="alert-row">
+                <Icon.Alert width={17} height={17} />
+                <span>
+                  <strong>
+                    {choose
+                      ? `${cap(possessive(a.customer))} ${a.job} doesn't fit today.`
+                      : !a.told
+                        ? `${a.customer} hasn't been told the new time.`
+                        : a.told === "not today"
+                          ? `${a.customer} was told the car won't be ready today.`
+                          : `${a.customer} was told ${a.told}.`}
+                  </strong>{" "}
+                  {choose
+                    ? a.told && a.told !== "not today"
+                      ? `${a.customer} was told ${a.told}. Choose first; the text goes after.`
+                      : "Choose first; the text goes after."
+                    : !a.told
+                      ? `The car will be ready ${/^\d/.test(a.now) ? "at " : ""}${a.now}.`
+                      : `The new pickup time is ${a.now}.`}
+                </span>
+                {choose ? (
+                  <ChoiceButtons roId={a.ro_id} choices={a.choices} choosing={choosing} onChoose={onChoose} />
+                ) : (
+                  job && (
+                    <button className="btn btn-primary" onClick={() => setTexting({ job })}>
+                      <Icon.Send width={15} height={15} /> Text {a.customer}
+                    </button>
+                  )
+                )}
+              </div>
+            );
+          })}
+        </section>
+      )}
+
       <EventsRow plan={plan} onTheWay={onTheWay} onEvent={onEvent} busy={busy} notify={notify} />
 
       {plan.changes.length > 0 && (
@@ -415,8 +471,7 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
           <div className="section-head">
             <h2 className="section-title">What changed</h2>
             <span className="subtle">
-              Planned in {plan.solver.ms} ms · {plan.jobs.length} {plural(plan.jobs.length, "job")} · {lateCount} past{" "}
-              {plural(lateCount, "its promise", "their promises")}
+              Planned in {plan.solver.ms} ms · {plan.jobs.length} {plural(plan.jobs.length, "job")} · {lateCount} {plural(lateCount, "promise")} broken
             </span>
           </div>
           <ul className="change-rows">
@@ -459,7 +514,7 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
           {(plan.waiting.length > 0 || plan.unscheduled.length > 0) && (
             <div className="waiting-list">
               {plan.waiting.map((w) => (
-                <div key={`w-${w.ro_id}`} className="waiting-item">
+                <div key={`w-${w.job_id || w.ro_id}`} className="waiting-item">
                   <span className="badge badge-stuck">Not planned</span>
                   <span>
                     <strong>
@@ -474,7 +529,7 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
                   <span className="badge badge-waiting">Doesn't fit today</span>
                   <span>
                     <strong>
-                      {u.customer} · {u.label}
+                      {u.customer} · {cap(u.job_name || u.label)}
                     </strong>
                     <small>{cap(u.reason)}</small>
                   </span>
@@ -494,7 +549,7 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
                 <li key={j.ro_id}>
                   <span>
                     <strong>{j.customer}</strong>
-                    <small>{j.label}</small>
+                    <small>{j.ro_label || j.label}</small>
                   </span>
                   <span className="pickup-time">
                     {fmtTime(j.pickup_at)}
@@ -506,12 +561,44 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
                   </span>
                 </li>
               ))}
+              {plan.unscheduled.map((u) => (
+                <li key={`u-${u.ro_id}`}>
+                  <span>
+                    <strong>{u.customer}</strong>
+                    <small>{u.label}</small>
+                  </span>
+                  <span className="pickup-time late-text">
+                    Not today
+                    <small className="late">was {fmtTime(u.promised_at)}</small>
+                  </span>
+                </li>
+              ))}
+              {tomorrow.map((x) => (
+                <li key={`t-${x.ro_id}`}>
+                  <span>
+                    <strong>{x.customer}</strong>
+                    <small>{x.label}</small>
+                  </span>
+                  <span className="pickup-time late-text">
+                    Tomorrow {fmtTime(x.ready_at)}
+                    <small className="late">was {fmtTime(x.promised_at)}</small>
+                  </span>
+                </li>
+              ))}
             </ul>
           </section>
         </aside>
       </div>
 
-      {texting && <TextSheet job={texting} onClose={() => setTexting(null)} onSent={() => sentQ.refresh()} notify={notify} />}
+      {texting && (
+        <TextSheet
+          job={texting.job}
+          draft={texting.draft}
+          onClose={() => setTexting(null)}
+          onSent={() => Promise.all([sentQ.refresh(), planQ.refresh()])}
+          notify={notify}
+        />
+      )}
     </div>
   );
 }
