@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 import clock
@@ -425,3 +426,20 @@ def demo_reset():
 
     cleared = clear_streams()  # old events must not re-plan the fresh day
     return {"status": "reset", "streams_cleared": cleared}
+
+
+class AdvanceIn(BaseModel):
+    minutes: int = Field(gt=0, le=240)
+
+
+@router.post("/demo/advance")
+def demo_advance(payload: AdvanceIn):
+    """Move the shop clock forward (demo only), e.g. to show a customer reminder falling due."""
+    if not settings.DEMO_MODE:
+        raise HTTPException(status_code=403, detail="Demo controls are turned off (DEMO_MODE=false)")
+    from trust.reminders import check
+
+    with SessionLocal() as db:
+        clock.set_offset(clock.offset_seconds() + payload.minutes * 60, db=db)
+        done = check(db)
+    return {**_system_status().model_dump(), "reminders": done}

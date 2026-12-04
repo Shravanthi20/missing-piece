@@ -1,11 +1,12 @@
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+import clock
 from config import settings
 from database import get_db
 from models import Bay, JobPart, Plan, RepairOrder
@@ -19,7 +20,7 @@ router = APIRouter()
 
 
 class EventIn(BaseModel):
-    type: Literal["no_show", "walk_in", "part_late"]
+    type: Literal["no_show", "walk_in", "part_late", "part_arrived", "part_wrong"]
     # no_show
     ro_id: Optional[int] = None
     # walk_in
@@ -31,7 +32,11 @@ class EventIn(BaseModel):
     # part_late
     plan_id: Optional[int] = None
     delay_hours: Optional[float] = None  # "2 hours late": added to the part's current arrival time
+    # part_wrong: reported_by is the technician who found it (the manager when left out)
+    reported_by: Optional[str] = None
     new_eta_hours: Optional[float] = None  # or: the part now arrives this many hours from now
+    # part_wrong
+    problem: Optional[Literal["wrong", "damaged"]] = None
 
 
 class NotTodayIn(BaseModel):
@@ -131,16 +136,102 @@ def _part_late(ev: EventIn, db: Session) -> tuple:
     return ro.store_id, f"The part for {ro.customer_name}'s car is{late_by} late: now arriving {fmt(arrives)}{was_txt}.", ro.id
 
 
+def _approved_plan(ev: EventIn, db: Session) -> Plan:
+    plan = db.query(Plan).filter(Plan.id == ev.plan_id).first() if ev.plan_id else None
+    if not plan or plan.status != "approved":
+        raise HTTPException(status_code=404, detail="Approved plan not found")
+    return plan
+
+
+def _part_words(plan: Plan, db: Session) -> str:
+    from models import Part
+
+    nos = [c["part_no"] for c in (plan.chosen_option or {}).get("options", [])]
+    cats = sorted({p.category for p in db.query(Part).filter(Part.part_no.in_(nos)).all()})
+    return " and ".join(cats) or "part"
+
+
+def _part_arrived(ev: EventIn, db: Session) -> tuple:
+    """The part is checked in at the store and taken to the car's bay: the job can go on now."""
+    from models import Reservation
+
+    plan = _approved_plan(ev, db)
+    ro = db.query(RepairOrder).filter(RepairOrder.id == plan.ro_id).first()
+    decision = dict(plan.chosen_option or {})
+    if all(c.get("arrived_at") for c in decision.get("options", [])):
+        raise HTTPException(status_code=409, detail="This part was already checked in")
+    now = service._now()
+    bay = db.query(Bay).filter(Bay.id == ro.bay_id).first() if ro.bay_id else None
+    where = bay.name if bay else "the bay"
+    options = []
+    for c in decision.get("options", []):
+        if not c.get("arrived_at"):
+            c = {**c, "arrived_at": now.isoformat(), "arrives_at": now.isoformat(), "delivered_to": where}
+            res = db.query(Reservation).filter(Reservation.order_key == c.get("order_key")).first()
+            if res:
+                res.status = "received"
+        options.append(c)
+    decision["options"] = options
+    plan.chosen_option = decision  # reassign so the JSON change is saved
+    part = _part_words(plan, db)
+    was = "were" if part.endswith("s") or " and " in part else "was"
+    return ro.store_id, f"The {part} for {ro.customer_name}'s car {was} checked in at {fmt(now)} and delivered to {where}.", ro.id
+
+
+def _part_wrong(ev: EventIn, db: Session) -> tuple:
+    """The part that came can't be used: release it, leave that source out, and find another."""
+    from models import Reservation, Stall, Stock
+    from source.bad_parts import add_bad_source
+
+    plan = _approved_plan(ev, db)
+    problem = ev.problem or "wrong"
+    ro = db.query(RepairOrder).filter(RepairOrder.id == plan.ro_id).first()
+    part = _part_words(plan, db)
+    sources = []
+    for c in (plan.chosen_option or {}).get("options", []):
+        add_bad_source(ro.id, c, db, problem, ev.reported_by, clock.now().isoformat())
+        sources.append(c["source"])
+        res = db.query(Reservation).filter(Reservation.order_key == c.get("order_key")).first()
+        if res:
+            res.status = "returned" if problem == "wrong" else "written_off"
+        if c.get("source_type") == "sister_store":
+            stock = db.query(Stock).filter(Stock.store_id == c["source_id"], Stock.part_no == c["part_no"]).first()
+            if stock:
+                stock.reserved = max(0, stock.reserved - 1)
+                if problem == "damaged":
+                    stock.qty = max(0, stock.qty - 1)  # the damaged unit can't go back on the shelf
+    plan.status = "returned"
+    stall = db.query(Stall).filter(Stall.ro_id == ro.id).order_by(Stall.id.desc()).first()
+    if stall is not None:
+        stall.status = "open"  # stuck again until another part is found
+    what = "the wrong part" if problem == "wrong" else "damaged"
+    came = f"{part} from {', '.join(sources)}" if sources else part
+    found = f" {ev.reported_by} found it in the bay." if ev.reported_by else ""
+    return ro.store_id, f"The {came} for {ro.customer_name}'s car arrived {what}.{found} Missing Piece is finding another one.", ro.id
+
+
 @router.post("/events")
-def post_event(ev: EventIn, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """No-show, walk-in or late part: apply it, then re-plan the store's day."""
-    handler = {"no_show": _no_show, "walk_in": _walk_in, "part_late": _part_late}[ev.type]
+def post_event(ev: EventIn, background: BackgroundTasks, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """No-show, walk-in, late part, part arrived or wrong part: apply it, then re-plan the store's day."""
+    return apply_event(ev, background, db, MANAGER)
+
+
+def apply_event(ev: EventIn, background: BackgroundTasks, db: Session, actor: str) -> Dict[str, Any]:
+    handler = {"no_show": _no_show, "walk_in": _walk_in, "part_late": _part_late,
+               "part_arrived": _part_arrived, "part_wrong": _part_wrong}[ev.type]
     store_id, message, ro_id = handler(ev, db)
     schedule = service.replan(store_id, ev.type, db, commit=False, note=message, focus_ro=ro_id)
-    audit(db, MANAGER, ev.type, {"ro_id": ro_id, "store_id": store_id, **ev.model_dump(exclude_none=True)}, message)
+    audit(db, actor, ev.type, {"ro_id": ro_id, "store_id": store_id, **ev.model_dump(exclude_none=True)}, message)
     audit(db, AGENT, "bays_replanned", {"ro_id": ro_id, "store_id": store_id, "changes": schedule["changes"][:6]},
           schedule["changes"][1] if len(schedule["changes"]) > 1 else "No other change to the day's plan")
     db.commit()
+    if ev.type == "part_wrong":
+        from models import Stall
+        from workflow.pipeline import run_in_background
+
+        stall = db.query(Stall).filter(Stall.ro_id == ro_id).order_by(Stall.id.desc()).first()
+        if stall is not None:
+            background.add_task(run_in_background, stall.id)  # the agent finds another, under the usual rules
     return {"event": ev.type, "message": message, "schedule": schedule}
 
 
