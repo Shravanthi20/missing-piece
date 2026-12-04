@@ -30,14 +30,14 @@ flowchart LR
     N["Tech note<br/>'Water pump leaking'"] --> SPOT
     SPOT["01 · SPOT<br/>Read the note, match parts to the VIN,<br/>check stock: held vs missing"] -->|Stall| SOURCE
     SOURCE["02 · SOURCE<br/>Sister stores, suppliers, approved alternatives,<br/>ranked by total cost of delay"] -->|Ranked options| M{{"Manager taps<br/>Approve"}}
-    M --> REPLAN["03 · RE-PLAN<br/>Order the part, move waiting work into the bay,<br/>text the customer a new time"]
+    M --> REPLAN["03 · RE-PLAN<br/>Order the part, keep the booked work going,<br/>draft the customer's text for the manager to send"]
 ```
 
 | | Stage | What it does |
 |---|-------|--------------|
 | 01 | **Spot** · catch the stall | Reads tech notes and flags a stuck job in seconds. Every evening it also checks tomorrow's bookings against stock and warns early. |
 | 02 | **Source** · find the best fix | Searches sister stores, outside suppliers and approved alternatives, all matched to the car's VIN, then ranks them by the **total cost of delay**, not the sticker price. |
-| 03 | **Re-plan** · keep the bay earning | Moves a waiting job, such as an oil change, into the free bay, texts the customer an honest new time, fills no-show gaps and slots in walk-ins. |
+| 03 | **Re-plan** · keep the bay earning | Splits each repair order into one job per skill: the booked work (Sarah's brakes) carries on now, and the repair found during it (the water pump) runs once its part arrives. Jobs already under way stay where they are. Texts the customer an honest new time, fills no-show gaps and slots in walk-ins. |
 | ✓ | **Trust** · safe and measurable | Nothing happens until the manager approves. Every step is logged with its reason. If the AI is down, the maths still works. |
 
 ### How a fix is ranked
@@ -77,7 +77,7 @@ flowchart LR
       AI <--> MATH
     end
     MGR["Manager app (React)<br/>one-tap approval"]
-    OUT["Orders the part · updates the bays<br/>texts the customer · logs every step"]
+    OUT["Orders the part · updates the bays<br/>drafts the customer's text · logs every step"]
     IN --> ENG <--> MGR
     MGR -->|Approve| OUT
 ```
@@ -95,6 +95,10 @@ flowchart LR
 | Two orders at once | The stock row is locked when picked; unique order keys stop repeats |
 | Missing or late data | An unknown delivery time is flagged "call to confirm", never guessed; a late part triggers a re-plan |
 | AI down, slow or unsure | Keyword rules take over; the result always says who read the note and why |
+| A job already under way | It stays pinned in its bay with its technician; only work that hasn't started moves |
+| Approving one fix delays another customer | Shown under Approve before the tap ("This also moves Grace's pickup from 1:45 to 2:30 PM") and written into the approval's log entry; Grace's next text is a short update, not a repeat |
+| A text to the customer | Never sent inside the approval: the text opens for the manager to read and press Send. "Not now" leaves a yellow "hasn't been told" banner with a Text button |
+| The car can't be finished today | Nobody is texted yet: the manager chooses overtime (up to 2 hours) or tomorrow, then the customer gets a real time, never the internal reason |
 
 ---
 
@@ -104,9 +108,9 @@ flowchart LR
 |-------|-------|
 | Foundation: repo, database schema, seed data, app shell, API contracts | ✅ Done |
 | **Spot**: note reading, VIN fitment, stock check, night-before check, Stuck screen | ✅ Done, 11 automated tests |
-| **Source**: options, scoring, stock locks, order keys, AI explanation, Found screen | ✅ Done, 19 automated tests (4 need PostgreSQL) |
-| **Re-plan**: OR-Tools scheduler, approval re-plan, no-shows, walk-ins, late parts, Moving screen | ✅ Done, 31 automated tests |
-| **Trust**: approval gate, audit log, event queue, 50-scenario test | 🛠 Specified; the live AI on/off switch is built |
+| **Source**: options, scoring, stock locks, order keys, AI explanation, Found screen | ✅ Done, 33 automated tests (5 need PostgreSQL) |
+| **Re-plan**: OR-Tools scheduler, one job per skill, pinned jobs under way, approval re-plan, no-shows, walk-ins, late parts, Moving screen | ✅ Done, 41 automated tests |
+| **Trust**: approval gate (reserve → re-plan → text → approve, all-or-nothing), knock-on preview, audit log, customer texts and updates, the manager's overtime-or-tomorrow choice, Redis Streams queue, fail-safe AI, stocking tips, 50-scenario test | ✅ Done, 18 automated tests |
 
 ### The Stuck screen
 
@@ -162,6 +166,24 @@ Open http://localhost:5173.
 4. Under **Night-before check**, tap **Run check now** to see tomorrow's bookings that are missing parts.
 5. **Reset demo data** in the sidebar starts again from a clean state.
 
+### Optional: the event queue
+
+With Redis running (`docker compose up -d redis`) and `REDIS_URL=redis://localhost:6379/0` in `backend/.env`, start one worker per store:
+
+```bash
+cd backend
+python -m trust.worker --store 1
+```
+
+Without Redis the app works the same; every step runs directly.
+
+### The 50-scenario test
+
+```bash
+cd backend
+python -m scripts.scenarios   # prints the table and writes scripts/scenario_results.md
+```
+
 ### Tests
 
 ```powershell
@@ -176,7 +198,7 @@ Tests use their own SQLite file and switch the AI off, so they need no network o
 
 ## Demo data
 
-A made-up dealer group: **3 stores, 12 bays, 7 technicians** with skills and shifts, **30 parts**, **3 suppliers** and **21 repair orders**. Store A's four bays are all busy in the morning (Bay 4: Grace's suspension repair with Omar), so while Sarah's water pump is on its way, Bay 3 is the only bay that can take waiting work.
+A made-up dealer group: **3 stores, 12 bays, 7 technicians** with skills and shifts, **31 parts**, **3 suppliers** and **21 repair orders**. Store A's four bays are all busy in the morning (Bay 4: Grace's suspension repair with Omar), so while Sarah's water pump is on its way, Bay 3 is the only bay that can take waiting work.
 The hero case is **RO #4521**: Sarah's 2021 Toyota RAV4 2.5L in Bay 3 for a brake job, promised at 1:00 PM. The home store has no water pump for it; the sister store has two.
 
 ## API
@@ -190,8 +212,12 @@ The hero case is **RO #4521**: Sarah's 2021 Toyota RAV4 2.5L in Bay 3 for a brak
 | `GET` | `/repair-orders` | Open repair orders |
 | `POST` | `/system/llm` | Switch the AI on or off |
 | `GET` | `/stalls/{id}/options` | Ranked options *(Source)* |
+| `POST` | `/plans/{id}/preview` | Before the tap: the new pickup time and who else it moves; nothing is saved *(Trust)* |
 | `POST` | `/plans/{id}/approve` | The approval gate *(Trust)* |
+| `GET` | `/schedule` | The store's live plan: every bay, what changed, pickup times, alerts *(Re-plan)* |
 | `GET` | `/bays/{id}/schedule` | A bay's re-planned day *(Re-plan)* |
+| `POST` | `/events` | No-show, walk-in or late part (`delay_hours` is added to the current arrival) *(Re-plan)* |
+| `POST` | `/repair-orders/{id}/not-today` | The manager's choice for a car that doesn't fit today: `overtime` or `tomorrow` *(Trust)* |
 
 The full contracts, including the Stall and Option hand-over objects, are in [docs/04-api-contracts.md](docs/04-api-contracts.md).
 

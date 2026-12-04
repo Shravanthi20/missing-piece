@@ -57,7 +57,7 @@ Open http://localhost:5173. Vite proxies the API paths to port 8000.
 | `LLM_TIMEOUT_SECONDS` | `3.0` | AI time budget before the fallback answers |
 | `GEMINI_API_KEY` | empty | Used first if set |
 | `OPENAI_API_KEY` | empty | Used if no Gemini key |
-| `GEMINI_MODEL` / `OPENAI_MODEL` | `gemini-2.0-flash` / `gpt-4o-mini` | Model names |
+| `GEMINI_MODEL` / `OPENAI_MODEL` | `gemini-3.1-flash-lite` / `gpt-4o-mini` | Model names. `gemini-2.0-flash` has been retired. The free Gemini tier allows 15 requests a minute: plenty for the demo; turn on billing for heavy rehearsals |
 | `IDLE_BAY_COST_PER_HOUR` | `125.0` | $ per idle bay-hour |
 | `LOANER_CAR_COST` | `50.0` | Wait cost when a promise is missed |
 | `DEMO_MODE` | `true` | Enables `POST /demo/reset`; set `false` outside demos |

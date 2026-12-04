@@ -7,7 +7,7 @@
 | Spot | `backend/tests/test_spot.py` (11 tests) | SQLite, AI off |
 | Source | `backend/tests/test_source.py` (19 tests) | SQLite; the 4 lock tests need PostgreSQL via `TEST_POSTGRES_URL` and are skipped without it |
 | Re-plan | `backend/tests/test_replan.py` (31 tests, 20 of them random days) | SQLite |
-| Trust | `backend/tests/test_trust.py` (to build) | PostgreSQL |
+| Trust | `backend/tests/test_trust.py` (10 tests: approval gate, rollback, AI down, customer text, Redis Streams via fakeredis, stocking tips, audit, scenarios) | SQLite |
 
 Run: `cd backend; $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD="1"; python -m pytest -q`
 
@@ -39,7 +39,7 @@ TEST_POSTGRES_URL=postgresql://<user>@localhost:5432/missing_piece_test python -
 | AI changes a number | Template used instead | Source | `test_ai_explanation_is_used_only_if_it_keeps_the_numbers` |
 | Tech without the skill | Never assigned | Re-plan | `test_random_days_never_break_skills_bays_or_shifts` (20 random days) |
 | No-show / walk-in / late part | Sensible new plan | Re-plan | `test_no_show_frees_the_slot_and_waiting_work_moves_up`, `test_walk_in_is_slotted_into_free_time_with_a_skilled_technician`, `test_late_part_moves_the_restart_and_the_pickup`, `test_a_part_too_late_for_today_is_reported_not_squeezed_in` |
-| Failure after Approve | Full rollback, logged | Trust | to build |
+| Failure after Approve | Full rollback, logged | Trust | `test_a_failure_mid_approval_rolls_everything_back_and_is_logged` |
 
 ## The 50-scenario test
 

@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Missing Piece · Technical design specification |
 | **Version** | 1.0 |
-| **Status** | Spot, Source and Re-plan implemented · Trust approved for build |
+| **Status** | Spot, Source, Re-plan and Trust implemented |
 | **Authors** | Team ImaginAI |
 | **Related** | [Architecture](02-architecture.md) · [Data model](03-data-model.md) · [API contracts](04-api-contracts.md) · [Testing](08-testing-and-validation.md) |
 
@@ -64,7 +64,7 @@ Design principle: **deterministic code decides, the language model explains, the
 | **Spot** | Read notes, fit parts to the VIN, check stock, warn about tomorrow | Stuck | `POST /notes`, `GET /stalls`, `POST /checks/night` | Implemented |
 | **Source** | Collect options, score total cost, lock stock, explain the winner | Found | `GET /stalls/{id}/options` | Implemented |
 | **Re-plan** | Re-schedule bays and technicians with CP-SAT; handle events | Moving | `GET /bays/{id}/schedule`, `POST /events` | Implemented |
-| **Trust** | Approval gate, audit log, event queue, fail-safe, scenario test | Audit log | `POST /plans/{id}/approve`, `GET /audit`, `POST /scenarios/run` | Planned (AI switch implemented) |
+| **Trust** | Approval gate, audit log, event queue, fail-safe, scenario test | Audit log | `POST /plans/{id}/approve`, `GET /audit`, `POST /scenarios/run` | Implemented |
 
 ---
 
@@ -261,7 +261,7 @@ Concurrency tests must run on PostgreSQL; SQLite does not honour `FOR UPDATE`.
 
 **Status:** implemented · **Code:** `backend/replan/` · **Tests:** `backend/tests/test_replan.py` · **Screen:** Moving
 
-Implementation notes: the day is anchored on the demo clock (not fixed to 8 AM–6 PM); labour for repairs found during a job comes from `ADDED_LABOR_MINUTES` in `config.py` (water pump 105 min, so Sarah's job is 120 + 105 = 225 min); a small tie-breaker keeps the stuck bay's crew working, so the waiting oil change moves into Bay 3 with Ravi. Every re-plan is saved in the `schedules` table (newest = live plan) and on the approved plan's `plans.schedule`.
+Implementation notes: the day is anchored on the demo clock (not fixed to 8 AM–6 PM); each repair order is split into one job per skill: the booked job (Sarah's brakes, 120 min) carries on as soon as its own parts are on the shelf, and each repair found during it (the water pump, 105 min from `ADDED_LABOR_MINUTES` in `config.py`) is its own job that starts after its part arrives and after the booked job ends (same car). Jobs under way are pinned in their bay with their technician. When a booked job itself waits for a part, a small tie-breaker keeps its bay's crew working on other waiting jobs. A car that can't be finished today is not texted until the manager chooses overtime (`OVERTIME_MINUTES`, 120) or tomorrow. Every re-plan is saved in the `schedules` table (newest = live plan) and on the approved plan's `plans.schedule`.
 
 **Shop clock** (`backend/clock.py`): during 8 AM–6 PM the shop clock is the real time. A demo reset outside those hours (or with `DEMO_CLOCK` set) starts the shop day at 10:15 AM and the clock ticks on from there; the offset is kept in the `app_state` table. Every "now" and "today" in the backend reads this clock, and the header shows "demo time" when it is shifted.
 
@@ -420,7 +420,7 @@ Aggregate the last 30 days of stalls by part number; recommend additional stock 
 | 5 | RO #4521 ranks the sister store first at $335 and Supplier A second at $730 | Source | Pending |
 | 6 | Two simultaneous approvals for the last unit produce one reservation | Source | Pending |
 | 7 | A supplier without a delivery time shows *call to confirm* | Source | Pending |
-| 8 | Approving the sister store moves the oil change into Bay 3 and resumes RO #4521 at 11:30 | Re-plan | Pending |
+| 8 | Approving the sister store keeps RO #4521's brakes going in Bay 3 and runs the pump 12:15–2:00, ready 2:15 PM | Re-plan | ✅ Met |
 | 9 | No-shows and walk-ins each produce a valid plan | Re-plan | Pending |
 | 10 | No plan assigns a technician outside their skills | Re-plan | Pending |
 | 11 | No database change occurs before approval; every change after it is audited | Trust | Pending |

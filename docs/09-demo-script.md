@@ -21,7 +21,7 @@
 | 1:10 | "And it plans ahead: every night it checks tomorrow's bookings." | **Run check now**: three early warnings |
 | 1:20 | "Now the fix." | **Find the fix →** Found screen: the hand-over and the total-cost formula |
 | 1:35 | *(with Source, Re-plan and Trust merged)* "The sister store wins at $335 against $730, because the idle bay counts. One tap." | **Approve** |
-| 1:45 | "The oil change moves into Bay 3, Sarah's car is ready at 3:30, and she gets an honest text. Every step is logged." | Moving screen, then the audit log |
+| 1:45 | "Sarah's brakes carry on right now. Only the pump waits for its part, then runs straight after. She's ready at 2:15. Here's the text to Sarah: I read it, then I send it. Every step is logged." | The text opens after Approve: read it, press **Send text**, then the Moving screen and the audit log |
 | 1:55 | "Maths decides. AI explains. The manager approves." | End |
 
 ## If something breaks
