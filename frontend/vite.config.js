@@ -19,6 +19,8 @@ const apiPaths = [
   "/schedule",
   "/messages",
   "/insights",
+  "/translate",
+  "/names",
   "/queue",
   "/health",
   // Role apps

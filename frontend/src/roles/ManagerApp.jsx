@@ -454,7 +454,7 @@ function Customers({ custQ, notify }) {
 /* ------------------------------------------------------------------ activity & stock */
 
 const PEOPLE_ACTIONS = new Set(["plan_approved", "plan_rejected", "last_unit_approved", "last_unit_declined", "bill_adjusted",
-  "customer_called", "customer_replied", "escalation_resolved", "customer_texted", "handover_chosen", "payment_received"]);
+  "customer_called", "customer_replied", "escalation_resolved", "customer_texted", "customer_approved_repair", "handover_chosen", "payment_received", "part_arrived", "part_wrong"]);
 
 function Activity() {
   const { t } = useT();
@@ -544,7 +544,25 @@ export default function ManagerApp({ id }) {
   const inboxQ = usePolling(() => (user ? api.inbox() : null), user ? 3000 : 0, [user?.id]);
   const custQ = usePolling(() => (user ? api.managerCustomers() : null), user ? 5000 : 0, [user?.id]);
   const now = useNow(1000);
-  const { data: status } = usePolling(api.status, 15000);
+  const statusQ = usePolling(api.status, 15000);
+  const status = statusQ.data;
+  // Demo: move the shop clock ahead to show a reminder or a call task falling due
+  async function advance() {
+    try {
+      const res = await api.advanceClock(15);
+      statusQ.refresh();
+      const nudged = res.reminders.filter((r) => r.startsWith("nudged")).length;
+      const calls = res.reminders.filter((r) => r.startsWith("call task")).length;
+      notify(
+        nudged || calls
+          ? [nudged && tr("{n} reminder(s) sent", { n: nudged }), calls && tr("{n} call task(s) for you", { n: calls })].filter(Boolean).join(" · ")
+          : tr("Shop clock moved 15 min ahead"),
+        nudged || calls ? "warn" : "success",
+      );
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  }
   const pendingCount = inboxQ.data?.pending?.length || 0;
   const escCount = (custQ.data || []).filter((c) => c.escalation).length;
 
@@ -578,6 +596,11 @@ export default function ManagerApp({ id }) {
         <span className="store-clock">
           <span className="live-dot" /> {fmtTime(shopNow)}
           {status?.shop_clock_shifted && <small> {tr("demo time")}</small>}
+          {status?.demo_mode && (
+            <button className="btn btn-ghost btn-sm clock-jump" onClick={advance} title={tr("Demo: move the shop clock 15 minutes ahead")}>
+              +15 min
+            </button>
+          )}
         </span>
       </RoleBar>
       <nav className="mgr-tabs" aria-label="Sections">

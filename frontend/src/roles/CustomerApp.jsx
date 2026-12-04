@@ -30,12 +30,53 @@ function Progress({ car }) {
   );
 }
 
+/** A note on the status page. A text from the service team shows in the customer's language, with the English one tap away. */
+function Note({ n, askHere, extra, onChanged, notify }) {
+  const { t, part } = useT();
+  const [english, setEnglish] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const local = n.text_local && !english;
+
+  async function approve() {
+    setBusy(true);
+    try {
+      await api.approveRepair();
+      await onChanged();
+      notify(t("Thanks, we'll go ahead with the {part}", { part: part(extra.category || extra.name).toLowerCase() }), "success");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <li className={`cnote cnote-${n.kind}`}>
+      <strong>{t(n.title)}</strong>
+      <span translate={english ? "no" : undefined}>{local ? n.text_local : n.text}</span>
+      {n.text_local && (
+        <button className="cnote-lang" onClick={() => setEnglish(!english)}>
+          {english ? t("Show in my language") : t("Show English")}
+        </button>
+      )}
+      {askHere && (
+        <button className="btn btn-primary cnote-approve" onClick={approve} disabled={busy}>
+          {busy ? <span className="spinner dark" /> : <Icon.Check width={16} height={16} />} {t("Approve")}
+        </button>
+      )}
+      <small>{fmtTime(n.at)}</small>
+    </li>
+  );
+}
+
 function StatusTab({ car, onChanged, notify }) {
   const { t, part, job } = useT();
   const [mode, setMode] = useState(car.handover.mode);
   const [address, setAddress] = useState(car.handover.address || "");
   const [busy, setBusy] = useState(false);
   const extra = car.extra_parts[0];
+  // The newest text that asks to go ahead carries the Approve button, until the customer approves.
+  const askId = !car.repair_ok && extra ? car.notifications.find((n) => n.kind === "text" && n.asks)?.id : null;
 
   async function save() {
     setBusy(true);
@@ -81,7 +122,9 @@ function StatusTab({ car, onChanged, notify }) {
               tech: car.tech || t("our technician"),
               part: part(extra.category || extra.name).toLowerCase(),
             })}{" "}
-            {extra.state === "coming"
+            {extra.state === "delivered"
+              ? t("The new one has arrived and is being fitted now.")
+              : extra.state === "coming"
               ? extra.arrives_at
                 ? t("A new one is on its way from {source} and arrives about {time}.", { source: extra.source, time: fmtTime(extra.arrives_at) })
                 : t("A new one is on its way from {source}.", { source: extra.source })
@@ -97,11 +140,7 @@ function StatusTab({ car, onChanged, notify }) {
         {car.notifications.length === 0 && <p className="subtle">{t("We'll let you know here as soon as anything changes.")}</p>}
         <ul className="cnotes">
           {car.notifications.slice(0, 5).map((n) => (
-            <li key={n.id} className={`cnote cnote-${n.kind}`}>
-              <strong>{t(n.title)}</strong>
-              <span>{n.text}</span>
-              <small>{fmtTime(n.at)}</small>
-            </li>
+            <Note key={n.id} n={n} askHere={n.id === askId} extra={extra} onChanged={onChanged} notify={notify} />
           ))}
         </ul>
       </section>
@@ -304,11 +343,11 @@ function BillTab({ car, onChanged, notify }) {
 }
 
 export default function CustomerApp({ id }) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const { user, error } = useSignedIn(api, id, "customer");
   const [notify, toast] = useToast();
   const [tab, setTab] = useState("status");
-  const carQ = usePolling(() => (user ? api.myCar() : null), user ? 3000 : 0, [user?.id]);
+  const carQ = usePolling(() => (user ? api.myCar(lang) : null), user ? 3000 : 0, [user?.id, lang]);
   const car = carQ.data;
 
   // In-app notifications: a toast for anything new while the app is open.

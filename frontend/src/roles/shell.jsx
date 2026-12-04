@@ -66,7 +66,7 @@ export function RoleBar({ user, compact = false, children }) {
               {!compact && (
                 <span>
                   <strong>{user.name}</strong>
-                  <small>{user.title}</small>
+                  <small>{user.title.split(" · ").map((x) => t(x)).join(" · ")}</small>
                 </span>
               )}
             </span>

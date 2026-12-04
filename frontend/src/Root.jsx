@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { setUser } from "./api.js";
 import App from "./App.jsx";
 import Landing from "./roles/Landing.jsx";
@@ -7,6 +7,8 @@ import ManagerApp from "./roles/ManagerApp.jsx";
 import CustomerApp from "./roles/CustomerApp.jsx";
 import LiveView from "./roles/LiveView.jsx";
 import { useRoute } from "./roles/shell.jsx";
+import { useLang } from "./roles/i18n.jsx";
+import { autoTranslate } from "./roles/autoTranslate.js";
 
 /**
  *   #/                 sign in as a technician, a manager or a customer
@@ -40,6 +42,10 @@ class Boundary extends React.Component {
 
 export default function Root() {
   const route = useRoute();
+  const lang = useLang();
+  // Lines the backend writes in English are translated on the technician's and customer's screens
+  const onScreen = route.role === "tech" || route.role === "customer" ? lang : "en";
+  useEffect(() => autoTranslate(onScreen), [onScreen]);
   return (
     <Boundary key={`${route.role}-${route.id}`}>
       <Routed {...route} />

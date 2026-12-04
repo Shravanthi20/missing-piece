@@ -163,7 +163,16 @@ function EventsRow({ plan, onTheWay, onEvent, busy, notify }) {
   const [noShow, setNoShow] = useState("");
   const [walk, setWalk] = useState(0);
   const [vin, setVin] = useState("");
-  const late = onTheWay.find((i) => i.plan_id && i.arrives_at);
+  // A part still on its way (not yet checked in): it can run late, arrive, or arrive wrong
+  const late = onTheWay.find((i) => i.plan_id && i.arrives_at && !i.chosen.every((c) => c.arrived_at));
+  const lateLabel = late
+    ? tr("{part} for {name}, due {time}", {
+        part: cap(firstName(late.chosen[0]?.part_name || tr("Part")).toLowerCase()),
+        name: late.stall.customer_name,
+        time: fmtTime(late.arrives_at),
+      })
+    : tr("No part is on its way right now.");
+  const needPart = () => notify(tr("No part is on its way right now."), "warn");
 
   return (
     <section className="section">
@@ -243,26 +252,45 @@ function EventsRow({ plan, onTheWay, onEvent, busy, notify }) {
             <Icon.Truck width={16} height={16} />
           </span>
           <h3>{tr("A part is running late")}</h3>
-          <p className="subtle">
-            {late
-              ? tr("{part} for {name}, due {time}", {
-                  part: cap(firstName(late.chosen[0]?.part_name || tr("Part")).toLowerCase()),
-                  name: late.stall.customer_name,
-                  time: fmtTime(late.arrives_at),
-                })
-              : tr("No part is on its way right now.")}
-          </p>
+          <p className="subtle">{lateLabel}</p>
           <button
             className="btn btn-secondary btn-block"
             disabled={busy}
-            onClick={() =>
-              late
-                ? onEvent({ type: "part_late", plan_id: late.plan_id, delay_hours: 2 })
-                : notify(tr("No part is on its way right now."), "warn")
-            }
+            onClick={() => (late ? onEvent({ type: "part_late", plan_id: late.plan_id, delay_hours: 2 }) : needPart())}
           >
             {tr("It's 2 hours late")}
           </button>
+        </div>
+
+        <div className="event-card spot">
+          <span className="event-icon">
+            <Icon.Check width={16} height={16} />
+          </span>
+          <h3>{tr("A part was checked in")}</h3>
+          <p className="subtle">{lateLabel}</p>
+          <button
+            className="btn btn-secondary btn-block"
+            disabled={busy}
+            onClick={() => (late ? onEvent({ type: "part_arrived", plan_id: late.plan_id }) : needPart())}
+          >
+            {tr("It arrived: send it to the bay")}
+          </button>
+          <div className="event-pair">
+            <button
+              className="btn btn-ghost btn-sm"
+              disabled={busy}
+              onClick={() => (late ? onEvent({ type: "part_wrong", plan_id: late.plan_id, problem: "wrong" }) : needPart())}
+            >
+              {tr("Wrong part")}
+            </button>
+            <button
+              className="btn btn-ghost btn-sm"
+              disabled={busy}
+              onClick={() => (late ? onEvent({ type: "part_wrong", plan_id: late.plan_id, problem: "damaged" }) : needPart())}
+            >
+              {tr("Damaged")}
+            </button>
+          </div>
         </div>
       </div>
     </section>
