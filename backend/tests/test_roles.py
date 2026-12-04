@@ -3,7 +3,7 @@ import hashlib
 import hmac
 import os
 import sys
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BACKEND_DIR not in sys.path:
@@ -144,29 +144,48 @@ def test_declined_last_unit_falls_back_to_the_next_source(client):
         assert db.query(Stall).filter(Stall.ro_id == SARAH).order_by(Stall.id.desc()).first().status == "open"
 
 
-def test_agent_approves_alone_when_nothing_changes_for_anyone(client):
+def _room_for_the_pump():
     with SessionLocal() as db:
         db.query(Stock).filter(Stock.store_id == 2, Stock.part_no == "TOY-WP-2021").first().qty = 3
         db.query(RepairOrder).filter(RepairOrder.id == SARAH).first().promised_at = at(17, 30)
         db.commit()
+
+
+def test_new_work_the_customer_has_not_agreed_to_needs_the_manager(client):
+    _room_for_the_pump()  # on time, nobody moves, not a last unit: only the new work is left
+    report_pump(client)
+    a = pending(client, NEHA)
+    assert len(a) == 1 and a[0]["reasons"] == ["New work on top of the brake job: Sarah hasn't agreed to the water pump yet."]
+
+
+def test_agent_approves_alone_when_the_customer_agreed_and_nothing_changes(client):
+    _room_for_the_pump()
+    client.post("/me/approve-repair", headers=as_(SARAH))  # Sarah tapped Approve in the app
     report_pump(client)
     assert pending(client, NEHA) == [] and pending(client, ARJUN) == []
     with SessionLocal() as db:
         assert db.query(Stall).filter(Stall.ro_id == SARAH).order_by(Stall.id.desc()).first().status == "sourced"
-        assert db.query(Message).filter(Message.ro_id == SARAH).count() == 1  # the customer was told
-    log = client.get("/manager/activity", headers=as_(NEHA)).json()
-    assert any(e["action"] == "auto_approved" for e in log)
+        texts = db.query(Message).filter(Message.ro_id == SARAH).all()
+        assert len(texts) == 1 and "we're bringing in the water pump" in texts[0].text and "on time" in texts[0].text
+    log = [e for e in client.get("/manager/activity", headers=as_(NEHA)).json() if e["action"] == "auto_approved"]
+    assert len(log) == 1 and log[0]["reason"].startswith("Auto-approved: Sarah agreed to the water pump in the app")
 
 
-def test_over_the_cost_limit_needs_the_manager(client, monkeypatch):
-    monkeypatch.setattr(settings, "AUTO_APPROVE_LIMIT", 100.0)
-    with SessionLocal() as db:
-        db.query(Stock).filter(Stock.store_id == 2, Stock.part_no == "TOY-WP-2021").first().qty = 3
+def test_parts_for_the_booked_job_are_approved_without_a_person(client):
+    with SessionLocal() as db:  # Sarah's brake job is short of pads here; a sister store has plenty
+        db.query(Stock).filter(Stock.store_id == 1, Stock.part_no == "TOY-BP-2021").first().qty = 0
+        sister = db.query(Stock).filter(Stock.store_id == 2, Stock.part_no == "TOY-BP-2021").first()
+        if sister is None:
+            db.add(Stock(store_id=2, part_no="TOY-BP-2021", qty=5, reserved=0))
+        else:
+            sister.qty = 5
         db.query(RepairOrder).filter(RepairOrder.id == SARAH).first().promised_at = at(17, 30)
         db.commit()
-    report_pump(client)
-    a = pending(client, NEHA)
-    assert len(a) == 1 and any("approve alone" in why for why in a[0]["reasons"])
+    r = client.post("/tech/report", json={"ro_id": SARAH, "parts": ["brake pads"], "note": "Pads worn to the metal."}, headers=as_(RAVI))
+    assert r.status_code == 200, r.text
+    assert pending(client, NEHA) == []
+    log = [e for e in client.get("/manager/activity", headers=as_(NEHA)).json() if e["action"] == "auto_approved"]
+    assert len(log) == 1 and log[0]["reason"].startswith("Auto-approved: already-approved work, Sarah's car is ready on time")
 
 
 def test_chat_answers_then_hands_over_to_the_manager(client):
@@ -352,3 +371,224 @@ def test_reports_cover_thirty_days_with_today_live(client):
 def test_chat_takes_the_app_language(client):
     assert client.post("/me/chat", json={"text": "When will my car be ready?", "lang": "ta"}, headers=as_(SARAH)).status_code == 200
     assert client.post("/me/chat", json={"text": "hi", "lang": "fr"}, headers=as_(SARAH)).status_code == 422
+
+
+# ---------- The customer's text in the customer's language ----------
+
+SARAH_TEXT = ("Hi Sarah, while working on your car we found it also needs a new water pump. One is on its way, and your car "
+              "will be ready at 2:15 PM instead of 1:00 PM. Sorry for the delay. Reply YES to go ahead with the water pump.")
+
+
+def _fake_translator(monkeypatch, keep_times=True):
+    import workflow.voice as voice
+    from trust import translate
+    calls = []
+    monkeypatch.setattr(translate, "_CACHE", {})
+
+    def fake(text, lang, source="en-IN"):
+        calls.append(lang)
+        return f"[{lang}] " + (text if keep_times else "சரி")
+
+    monkeypatch.setattr(voice, "translate_text", fake)
+    return calls
+
+
+def test_the_customer_gets_the_text_in_her_app_language_with_approve_not_reply_yes(client, monkeypatch):
+    calls = _fake_translator(monkeypatch)
+    client.get("/me/car?lang=ta", headers=as_(SARAH))  # Sarah uses the app in Tamil
+    preview = client.post("/messages/preview", json={"ro_id": SARAH, "text": SARAH_TEXT, "pickup_at": at(14, 15).isoformat()}).json()
+    assert preview["lang"] == "ta" and preview["by"] == "AI" and "YES" in preview["sms"]
+    client.post("/messages", json={"ro_id": SARAH, "text": SARAH_TEXT, "pickup_at": at(14, 15).isoformat()})
+    assert calls == ["ta"]  # the preview's translation is the one sent
+    note = next(n for n in client.get("/me/car?lang=ta", headers=as_(SARAH)).json()["notifications"] if n["kind"] == "text")
+    assert note["text_local"].startswith("[ta] ") and "2:15 PM" in note["text_local"]
+    assert "ஒப்புதல் அளி" in note["text_local"] and "YES" not in note["text_local"]  # in the app: tap Approve
+    assert note["text"].endswith("Tap Approve below to go ahead with the water pump.") and note["asks"]
+    with SessionLocal() as db:  # both kept on the message: the English the manager sent, the Tamil she got
+        m = db.query(Message).filter(Message.ro_id == SARAH).one()
+        assert m.text == SARAH_TEXT and m.lang == "ta" and "YES" in m.translations["ta"]["sms"]
+    # She switches to Hindi: the message is translated again and kept
+    note = next(n for n in client.get("/me/car?lang=hi", headers=as_(SARAH)).json()["notifications"] if n["kind"] == "text")
+    assert note["text_local"].startswith("[hi] ") and calls == ["ta", "hi"]
+
+
+def test_a_translation_that_loses_the_time_falls_back_to_the_template(client, monkeypatch):
+    _fake_translator(monkeypatch, keep_times=False)
+    client.get("/me/car?lang=ta", headers=as_(SARAH))
+    client.post("/messages", json={"ro_id": SARAH, "text": SARAH_TEXT, "pickup_at": at(14, 15).isoformat()})
+    note = next(n for n in client.get("/me/car?lang=ta", headers=as_(SARAH)).json()["notifications"] if n["kind"] == "text")
+    assert note["text_local"].startswith("வணக்கம் Sarah") and "2:15 PM" in note["text_local"] and "1:00 PM" in note["text_local"]
+
+
+def test_every_template_fills_in_every_language():
+    from trust.translate import TEMPLATES, facts, from_template, versions
+
+    f = facts("Sarah", "2021 Toyota RAV4", "water pump", at(14, 15), at(13), None, TODAY)
+    assert f["kind"] == "first_late"
+    assert facts("Sarah", "car", "water pump", at(13, 30), at(13), "2:15 PM", TODAY)["kind"] == "update_sooner"
+    assert facts("Sarah", "car", "water pump", at(15), at(13), "2:15 PM", TODAY)["kind"] == "update_later"
+    for lang, kinds in TEMPLATES.items():
+        for kind in kinds:
+            text = from_template({**f, "kind": kind, "told": "1:45 PM"}, lang)
+            assert "{" not in text and "Sarah" in text
+    assert versions("Hi Sarah, good news: ready at 1:30 PM.", "en", f) == {
+        "sms": "Hi Sarah, good news: ready at 1:30 PM.", "app": "Hi Sarah, good news: ready at 1:30 PM.", "by": "original", "asks": False}
+
+
+def test_the_customer_approves_the_found_repair_in_the_app(client):
+    car = client.post("/me/approve-repair", headers=as_(SARAH)).json()
+    assert car["repair_ok"]
+    client.post("/me/approve-repair", headers=as_(SARAH))  # a second tap changes nothing
+    log = [e for e in client.get(f"/audit?ro_id={SARAH}").json() if e["action"] == "customer_approved_repair"]
+    assert len(log) == 1
+
+
+def test_screen_lines_are_translated_and_a_changed_time_keeps_the_english(client, monkeypatch):
+    import workflow.voice as voice
+    from trust import translate
+
+    monkeypatch.setattr(translate, "_SCREEN", {})
+    monkeypatch.setattr(voice, "translate_text",
+                        lambda text, lang, source="en-IN": "தவறு 9:99" if "12:15" in text else f"[{lang}] {text}")
+    out = client.post("/translate", json={"lang": "ta", "texts": ["The water pump job starts at 12:15 PM.", "Stock is low."]}).json()
+    assert out["texts"] == [None, "[ta] Stock is low."]  # a translation that changes the time is not shown
+    assert client.post("/translate", json={"lang": "en", "texts": ["x"]}).status_code == 422
+
+
+def test_the_assistant_names_the_button_and_people_in_the_app_language(monkeypatch):
+    import workflow.voice as voice
+    from trust import translate
+    from workflow import assistant
+
+    monkeypatch.setattr(translate, "local_name", lambda name, lang: {"Sarah": "சாரா"}.get(name, name))
+    monkeypatch.setattr(voice, "translate_text", lambda text, lang, source="en-IN": f"[{lang}] {text}")
+    with SessionLocal() as db:
+        from workflow import views
+        status = views.car_status(db.query(RepairOrder).get(SARAH), db)
+    answer, by = assistant.reply("can you sing", status, "ta")  # nothing the rules know: offer a person
+    assert by == "rules" and answer.endswith("'ஒருவருடன் பேசு' என்பதைத் தட்டுங்கள், சர்வீஸ் மேலாளர் உங்களைத் தொடர்புகொள்வார்.")
+    assert "Talk to a person" not in answer
+    hello, _ = assistant.reply("hello", status, "ta")
+    assert "சாரா" in hello and "Sarah" not in hello
+
+
+NOAH = 4525
+
+
+def test_noahs_pads_are_approved_alone_when_the_shuffle_keeps_everyone_on_time(client):
+    r = client.post("/tech/report", json={"ro_id": NOAH, "parts": ["brake pads"], "note": "No pads for the 2015 RAV4."}, headers=as_(RAVI))
+    assert r.status_code == 200, r.text
+    assert pending(client, NEHA) == []
+    log = [e for e in client.get("/manager/activity", headers=as_(NEHA)).json() if e["action"] == "auto_approved"]
+    assert len(log) == 1 and log[0]["reason"].startswith("Auto-approved: already-approved work, Noah's car is ready on time")
+    with SessionLocal() as db:  # the agent texts Noah itself: the part is coming, the car is on time
+        texts = db.query(Message).filter(Message.ro_id == NOAH).all()
+        assert len(texts) == 1 and texts[0].text.startswith("Hi Noah, an update on your") and "brake pads" in texts[0].text
+    told = [e for e in client.get(f"/audit?ro_id={NOAH}").json() if e["action"] == "customer_texted"]
+    assert len(told) == 1 and "sent automatically" in told[0]["reason"]
+    assert not [a for a in client.get("/schedule").json()["alerts"] if a["ro_id"] == NOAH]  # nothing left to tell him
+
+
+def test_a_customer_pushed_past_the_time_they_were_texted_still_needs_the_manager(client):
+    from replan.service import _still_on_time, record_told
+
+    with SessionLocal() as db:
+        noah = db.query(RepairOrder).get(4525)
+        assert _still_on_time(noah.id, at(14), db)  # promised 3:30 PM, nothing texted yet
+        db.add(Message(ro_id=noah.id, text="Your car will be ready at 1:30 PM.", sent_at=at(10)))
+        db.flush()
+        m = db.query(Message).filter(Message.ro_id == noah.id).one()
+        record_told(noah.id, m.id, at(13, 30).isoformat(), db)
+        assert not _still_on_time(noah.id, at(14), db)  # he was told 1:30 PM
+        assert not _still_on_time(noah.id, at(16), db)  # past the promise
+
+
+def test_an_earlier_pickup_is_texted_automatically_and_a_later_one_is_not(client):
+    from replan.service import record_told, replan
+
+    with SessionLocal() as db:
+        pickup = datetime.fromisoformat(replan(1, "test", db)["pickups"][str(4525)])
+        m = Message(ro_id=4525, text="Your car will be ready at a later time.", sent_at=at(10))
+        db.add(m)
+        db.flush()
+        record_told(4525, m.id, (pickup + timedelta(minutes=45)).isoformat(), db)  # Noah was told 45 min later
+        db.commit()
+        replan(1, "a slot opened up", db)
+        texts = db.query(Message).filter(Message.ro_id == 4525).order_by(Message.id).all()
+        assert len(texts) == 2 and texts[-1].text.startswith("Hi Noah, good news about your")
+        replan(1, "again", db)  # told the new time now: no second text
+        assert db.query(Message).filter(Message.ro_id == 4525).count() == 2
+
+
+# ---------- Part arrived, wrong or damaged part, approval reminders ----------
+
+def _noah_on_the_way(client):
+    client.post("/tech/report", json={"ro_id": NOAH, "parts": ["brake pads"], "note": "No pads for the 2015 RAV4."}, headers=as_(RAVI))
+    item = next(i for i in client.get("/sourcing?store_id=1").json() if i["stall"]["ro_id"] == NOAH)
+    return item
+
+
+def test_a_checked_in_part_is_delivered_to_the_bay_and_the_technician_sees_it(client):
+    item = _noah_on_the_way(client)
+    r = client.post("/events", json={"type": "part_arrived", "plan_id": item["plan_id"]})
+    assert r.status_code == 200 and "delivered to Bay" in r.json()["message"]
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == NOAH)
+    pads = next(p for p in job["parts"] if p["state"] == "delivered")
+    assert job["stage"] == "delivered" and pads["delivered_to"].startswith("Bay")
+    assert client.post("/events", json={"type": "part_arrived", "plan_id": item["plan_id"]}).status_code == 409
+
+
+def test_a_damaged_part_is_written_off_and_the_agent_finds_another_source(client):
+    item = _noah_on_the_way(client)
+    first = item["chosen"][0]
+    with SessionLocal() as db:
+        before = db.query(Stock).filter(Stock.store_id == first["source_id"], Stock.part_no == first["part_no"]).first().qty
+    r = client.post("/events", json={"type": "part_wrong", "plan_id": item["plan_id"], "problem": "damaged"})
+    assert r.status_code == 200 and "arrived damaged" in r.json()["message"]
+    with SessionLocal() as db:
+        from models import Plan
+        assert db.query(Stock).filter(Stock.store_id == first["source_id"], Stock.part_no == first["part_no"]).first().qty == before - 1
+        assert db.query(Plan).filter(Plan.id == item["plan_id"]).first().status == "returned"
+        newer = db.query(Plan).filter(Plan.ro_id == NOAH, Plan.id > item["plan_id"]).order_by(Plan.id.desc()).first()
+        sources = [(o["source_type"], o["source_id"]) for g in newer.options for o in g["options"]]
+        assert (first["source_type"], first["source_id"]) not in sources  # that source is left out now
+
+
+def test_the_technician_can_report_a_damaged_part_and_his_job_shows_it(client):
+    item = _noah_on_the_way(client)
+    client.post("/events", json={"type": "part_arrived", "plan_id": item["plan_id"]})
+    assert client.post("/tech/part-problem", json={"ro_id": NOAH, "problem": "damaged"}, headers=as_(NEHA)).status_code == 403
+    r = client.post("/tech/part-problem", json={"ro_id": NOAH, "problem": "damaged"}, headers=as_(RAVI))
+    assert r.status_code == 200, r.text
+    assert "arrived damaged. Ravi found it in the bay." in r.json()["message"]
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == NOAH)
+    assert job["problem"]["problem"] == "damaged" and job["problem"]["by"] == "Ravi"
+    assert job["problem"]["category"].lower() == "brake pads"
+    log = [e for e in client.get(f"/audit?ro_id={NOAH}").json() if e["action"] == "part_wrong"]
+    assert log and log[0]["actor"] == "Ravi"
+
+
+def test_a_customer_who_does_not_approve_gets_a_reminder_then_the_manager_a_call_task(client):
+    try:
+        _chase_sarah(client)
+    finally:
+        clock.set_offset(0)  # the shop clock was moved ahead: later tests start at the usual time
+
+
+def _chase_sarah(client):
+    client.post("/messages", json={"ro_id": SARAH, "text": SARAH_TEXT, "pickup_at": at(14, 15).isoformat()})
+    assert client.post("/demo/advance", json={"minutes": 10}).json()["reminders"] == []
+    assert client.post("/demo/advance", json={"minutes": 6}).json()["reminders"] == [f"nudged {SARAH}"]
+    with SessionLocal() as db:
+        nudge = db.query(Message).filter(Message.ro_id == SARAH).order_by(Message.id.desc()).first()
+        assert nudge.text.startswith("Hi Sarah, a quick reminder") and "water pump" in nudge.text
+        from replan.service import told_pickup
+        assert told_pickup(SARAH, db)["told"] == "2:15 PM"  # the reminder doesn't undo what she was told
+    assert client.post("/demo/advance", json={"minutes": 15}).json()["reminders"] == [f"call task {SARAH}"]
+    custs = client.get("/manager/customers", headers=as_(NEHA)).json()
+    assert next(c for c in custs if c["ro_id"] == SARAH)["escalation"]
+    client.post("/me/approve-repair", headers=as_(SARAH))  # she says yes: the call task closes
+    with SessionLocal() as db:
+        from models import Escalation
+        assert db.query(Escalation).filter(Escalation.ro_id == SARAH, Escalation.status == "open").count() == 0
+    assert client.post("/demo/advance", json={"minutes": 30}).json()["reminders"] == []
