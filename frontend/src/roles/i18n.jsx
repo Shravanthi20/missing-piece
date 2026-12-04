@@ -69,9 +69,9 @@ export function useT() {
 export function LangSwitch({ compact = false }) {
   const lang = useLang();
   return (
-    <label className={`lang-switch ${compact ? "compact" : ""}`} title="Language">
+    <label className={`lang-switch ${compact ? "compact" : ""}`} title={translate(lang, "Language")}>
       <Icon.Globe width={15} height={15} />
-      <select value={lang} onChange={(e) => setLang(e.target.value)} aria-label="Language">
+      <select value={lang} onChange={(e) => setLang(e.target.value)} aria-label={translate(lang, "Language")}>
         {LANGS.map((l) => (
           <option key={l.code} value={l.code}>
             {compact ? l.short : l.label}

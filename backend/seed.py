@@ -211,7 +211,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
 
     # 7. Stock across the 3 stores
     stock_rows = []
-    store1_zero = {"TOY-WP-2021", "HON-ALT-2020", "FRD-BR-2020", "SUB-ALT-2021"}
+    # TOY-BP-2015: Noah's brake pads come from a sister store and the agent approves it alone
+    store1_zero = {"TOY-WP-2021", "HON-ALT-2020", "FRD-BR-2020", "SUB-ALT-2021", "TOY-BP-2015"}
     for p in parts:
         # Store 1
         qty1 = 0 if p.part_no in store1_zero else 4

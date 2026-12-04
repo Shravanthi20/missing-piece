@@ -67,17 +67,22 @@ def part_states(ro: RepairOrder, db: Session) -> Dict[str, Any]:
     """Every part the job is waiting on, with where it stands: finding, waiting for a manager, coming."""
     stall = _latest_stall(ro.id, db)
     if stall is None:
-        return {"stage": None, "parts": [], "stall_id": None, "notes": []}
+        return {"stage": None, "parts": [], "stall_id": None, "problem": None, "notes": []}
     held = [{"part_no": p, "name": part_name(p, db), "state": "on_shelf"} for p in stall.held or []]
     parts: List[Dict[str, Any]] = []
     stage = "clear" if stall.status == "clear" else None
+    from source.bad_parts import last_problem
+
+    problem = last_problem(ro.id, list(stall.missing or []), db)  # a wrong or damaged delivery for this job
     if stall.status == "sourced":
         plan = db.query(Plan).filter(Plan.ro_id == ro.id, Plan.status == "approved").order_by(Plan.id.desc()).first()
         for c in ((plan.chosen_option or {}).get("options", []) if plan else []):
-            parts.append({"part_no": c["part_no"], "name": part_name(c["part_no"], db), "state": "coming",
+            parts.append({"part_no": c["part_no"], "name": part_name(c["part_no"], db),
+                          "state": "delivered" if c.get("arrived_at") else "coming",
                           "source": c["source"], "arrives_at": c.get("arrives_at"),
+                          "delivered_to": c.get("delivered_to"), "arrived_at": c.get("arrived_at"),
                           "approved_by": (plan.chosen_option or {}).get("approved_by", "")})
-        stage = "coming"
+        stage = "delivered" if parts and all(p["state"] == "delivered" for p in parts) else "coming"
     elif stall.status == "open":
         pending = (db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == ro.id, ApprovalRequest.status == "pending",
                                                     ApprovalRequest.created_at >= stall.created_at).all())
@@ -94,7 +99,9 @@ def part_states(ro: RepairOrder, db: Session) -> Dict[str, Any]:
     cats = {p.part_no: p.category for p in db.query(Part).filter(Part.part_no.in_([x["part_no"] for x in parts + held])).all()} if parts or held else {}
     for x in parts + held:
         x["category"] = cats.get(x["part_no"], "")
-    return {"stage": stage, "parts": parts + held, "stall_id": stall.id,
+    if problem:
+        problem = {**problem, "category": _category(problem["part_no"], db)}
+    return {"stage": stage, "parts": parts + held, "stall_id": stall.id, "problem": problem,
             "notes": [{"text": n.get("text"), "at": n.get("flagged_at")} for n in (stall.notes or [])]}
 
 
@@ -204,9 +211,20 @@ def chat(ro_id: int, db: Session) -> List[Dict[str, Any]]:
             for m in db.query(ChatMessage).filter(ChatMessage.ro_id == ro_id).order_by(ChatMessage.id).all()]
 
 
-def notifications(ro: RepairOrder, db: Session) -> List[Dict[str, Any]]:
-    items = [{"id": f"t{m.id}", "kind": "text", "title": "Message from the service team", "text": m.text, "at": m.sent_at.isoformat()}
-             for m in db.query(Message).filter(Message.ro_id == ro.id).all()]
+def _text_note(m: Message, lang: str, db: Session) -> Dict[str, Any]:
+    """A text from the service team as the app shows it: in the customer's language, with the
+    English kept for "Show English". The SMS's "Reply YES" becomes "tap Approve below"."""
+    from trust import translate
+
+    en = translate.versions(m.text, "en", m.facts)
+    local = translate.local_for(m, lang, db) if lang != "en" else None
+    return {"id": f"t{m.id}", "kind": "text", "title": "Message from the service team", "text": en["app"],
+            "text_local": local["app"] if local else None, "lang": lang if local else "en",
+            "asks": en["asks"], "at": m.sent_at.isoformat()}
+
+
+def notifications(ro: RepairOrder, db: Session, lang: str = "en") -> List[Dict[str, Any]]:
+    items = [_text_note(m, lang, db) for m in db.query(Message).filter(Message.ro_id == ro.id).all()]
     items += [{"id": f"a{a.id}", "kind": "bill", "title": "Your bill changed", "at": a.created_at.isoformat(),
                "text": f"{a.reason}: {'-' if a.amount < 0 else '+'}₹{abs(a.amount):,.0f} (by {a.by})"}
               for a in db.query(BillAdjustment).filter(BillAdjustment.ro_id == ro.id).all()]
@@ -216,14 +234,17 @@ def notifications(ro: RepairOrder, db: Session) -> List[Dict[str, Any]]:
     return sorted(items, key=lambda n: n["at"], reverse=True)
 
 
-def car_status(ro: RepairOrder, db: Session) -> Dict[str, Any]:
+def car_status(ro: RepairOrder, db: Session, lang: Optional[str] = None) -> Dict[str, Any]:
+    from trust import translate
+
+    lang = lang or translate.customer_lang(ro.id, db)
     card = ro_card(ro, db)
     parts = part_states(ro, db)
     stage = parts["stage"]
     extra = [p for p in parts["parts"] if p["state"] != "on_shelf"]
     if ro.status == "completed":
         step = 4
-    elif stage == "coming":
+    elif stage in ("coming", "delivered"):
         step = 3
     elif stage in ("finding", "waiting_approval"):
         step = 2
@@ -243,7 +264,8 @@ def car_status(ro: RepairOrder, db: Session) -> Dict[str, Any]:
         "steps": steps,
         "step": step,
         "extra_parts": extra,
-        "notifications": notifications(ro, db),
+        "notifications": notifications(ro, db, lang),
+        "repair_ok": translate.repair_ok(ro.id, db),
         "bill": bill(ro, db),
         "handover": _handover(ro.id, db),
         "chat": chat(ro.id, db),

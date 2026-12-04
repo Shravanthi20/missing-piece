@@ -10,6 +10,7 @@ const STATE = {
   finding: { label: "Finding it…", tone: "ai" },
   waiting_approval: { label: "Waiting for approval", tone: "wait" },
   coming: { label: "On the way", tone: "ok" },
+  delivered: { label: "Delivered", tone: "ok" },
 };
 
 function PartRow({ p }) {
@@ -23,6 +24,7 @@ function PartRow({ p }) {
       p.waiting.kind === "last_unit"
         ? t("{store} has its last one: asking {who}", { store: p.waiting.store, who: p.waiting.who })
         : t("{who} is deciding", { who: p.waiting.who });
+  if (p.state === "delivered") sub = t("Delivered to {bay} · {time}", { bay: p.delivered_to, time: fmtTime(p.arrived_at) });
   if (p.state === "finding") sub = t("Searching sister stores and suppliers");
   if (p.state === "on_shelf") sub = t("Set aside for this job");
   return (
@@ -250,7 +252,7 @@ function VoicePanel({ job, enabled, onLogged, notify }) {
           <small>{t("You said")}</small>
           <p lang={heard.language_code?.slice(0, 2)}>“{heard.transcript}”</p>
           {heard.english && heard.english !== heard.transcript && (
-            <p className="voice-en">
+            <p className="voice-en" translate="no">
               <Icon.Globe width={13} height={13} /> {heard.english}
             </p>
           )}
@@ -412,8 +414,45 @@ function ReportSheet({ job, startMode, voiceOn, onClose, onSent, notify }) {
   );
 }
 
-function JobCard({ job, onReport }) {
+const PROBLEM = {
+  wrong: "{part} for {bay} was the wrong part. Don't fit it: Missing Piece is getting another one.",
+  damaged: "{part} for {bay} arrived damaged. Don't fit it: Missing Piece is getting another one.",
+};
+
+/** "Water pump delivered to Bay 3" when a part reaches the bay; a warning when one turns out wrong or damaged. */
+function useDeliveryPing(jobs, notify) {
+  const { t, part } = useT();
+  const seen = useRef(null);
+  const problems = useRef(null);
+  useEffect(() => {
+    const now = jobs.filter((j) => j.problem?.at).map((j) => ({ ...j.problem, bay: j.bay, key: `${j.ro_id}-${j.problem.at}` }));
+    if (problems.current) {
+      now
+        .filter((p) => !problems.current.has(p.key))
+        .forEach((p) => notify(t(PROBLEM[p.problem] || PROBLEM.wrong, { part: part(p.category || p.part_no), bay: p.bay }), "error"));
+    }
+    problems.current = new Set(now.map((p) => p.key));
+  }, [jobs.map((j) => j.problem?.at || "").join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const delivered = jobs.flatMap((j) => j.parts.filter((p) => p.state === "delivered").map((p) => ({ ...p, ro: j.ro_id })));
+    const keys = delivered.map((p) => `${p.ro}-${p.part_no}`);
+    if (seen.current) {
+      delivered
+        .filter((p) => !seen.current.has(`${p.ro}-${p.part_no}`))
+        .forEach((p) => notify(t("{part} delivered to {bay}", { part: part(p.category || p.name), bay: p.delivered_to }), "success"));
+    }
+    seen.current = new Set(keys);
+  }, [jobs.map((j) => j.parts.map((p) => p.state).join()).join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+function JobCard({ job, onReport, onProblem }) {
   const { t, part, job: jobName } = useT();
+  const [busy, setBusy] = useState(false);
+  const report = async (problem) => {
+    setBusy(true);
+    await onProblem(job, problem);
+    setBusy(false);
+  };
   const extra = job.parts.filter((p) => p.state !== "on_shelf");
   const stuck = job.stage === "finding" || job.stage === "waiting_approval";
   return (
@@ -429,10 +468,32 @@ function JobCard({ job, onReport }) {
       <p className="tjob-car">
         <Icon.Car width={15} height={15} /> {job.customer} · {job.vehicle}
       </p>
-      {stuck && (
+      {stuck && job.problem && (
+        <div className="tjob-banner">
+          <Icon.Alert width={16} height={16} />{" "}
+          {t(PROBLEM[job.problem.problem] || PROBLEM.wrong, { part: part(job.problem.category || job.problem.part_no), bay: job.bay })}
+        </div>
+      )}
+      {stuck && !job.problem && (
         <div className="tjob-banner">
           <Icon.Alert width={16} height={16} /> {t("Waiting on a part. Carry on with anything else you can.")}
         </div>
+      )}
+      {job.stage === "delivered" && extra[0] && (
+        <>
+          <div className="tjob-banner ok">
+            <Icon.Check width={16} height={16} /> {t("{part} delivered to {bay}. Ready to fit.", { part: part(extra[0].category || extra[0].name), bay: extra[0].delivered_to })}
+          </div>
+          <div className="tjob-problem">
+            <span className="subtle">{t("Something wrong with it?")}</span>
+            <button className="btn btn-ghost" disabled={busy} onClick={() => report("wrong")}>
+              {t("Wrong part")}
+            </button>
+            <button className="btn btn-ghost" disabled={busy} onClick={() => report("damaged")}>
+              {t("Damaged")}
+            </button>
+          </div>
+        </>
       )}
       {job.stage === "coming" && extra[0] && (
         <div className="tjob-banner ok">
@@ -464,9 +525,18 @@ export default function TechApp({ id }) {
   const jobsQ = usePolling(() => (user ? api.techJobs() : null), user ? 3000 : 0, [user?.id]);
   const { data: voiceCfg } = usePolling(api.voiceConfig, 0);
   const [reporting, setReporting] = useState(null);
+  useDeliveryPing(jobsQ.data || [], notify);
   if (error) return <SignInError error={error} />;
   const jobs = jobsQ.data || [];
   const waiting = jobs.filter((j) => j.stage === "finding" || j.stage === "waiting_approval").length;
+  const partProblem = async (job, problem) => {
+    try {
+      await api.techPartProblem(job.ro_id, problem);
+      jobsQ.refresh(); // the warning comes from the job itself, so it shows once
+    } catch (e) {
+      notify(e.message, "error");
+    }
+  };
   // Keep the open sheet's job fresh (its parts change while the sheet is open)
   const openJob = reporting && (jobs.find((j) => j.ro_id === reporting.job.ro_id) || reporting.job);
 
@@ -476,7 +546,7 @@ export default function TechApp({ id }) {
       <main className="phone-main">
         <div className="tech-hello">
           <span className="eyebrow">
-            {t("Today")} · {user?.title}
+            {t("Today")} · {user?.title && t(user.title)}
           </span>
           <h2>
             {user ? t("Hi {name}", { name: user.name }) : "…"}
@@ -487,7 +557,7 @@ export default function TechApp({ id }) {
         {jobsQ.loading && !jobs.length && <div className="skeleton" style={{ height: 160, borderRadius: 16 }} />}
         {!jobsQ.loading && !jobs.length && <div className="empty">{t("No jobs for you today.")}</div>}
         {jobs.map((j) => (
-          <JobCard key={j.ro_id} job={j} onReport={(job, mode) => setReporting({ job, mode })} />
+          <JobCard key={j.ro_id} job={j} onReport={(job, mode) => setReporting({ job, mode })} onProblem={partProblem} />
         ))}
       </main>
       {reporting && (

@@ -6,13 +6,16 @@ act on its own.
   2. Pick the best option per part, skipping sources a store manager has already declined.
   3. If a pick is another store's LAST unit, ask that store's manager first, and wait.
   4. Work out what the fix does to the day (replan.service.knock_on). A person decides when:
-       - this customer's car would be later than promised, or not ready today (compensation),
-       - another customer's pickup would move,
-       - a delivery time is unknown,
-       - the fix costs more than settings.AUTO_APPROVE_LIMIT.
+       - this customer's car would be later than promised, or not ready today (they need a text,
+         and the manager checks it before it goes),
+       - another customer would be later than they were promised or told (a pickup that moves
+         but stays within that is noted in the log, not asked about),
+       - it is new work the customer hasn't agreed to (a part outside the booked job),
+       - a delivery time is unknown.
      Then the car's own store manager gets an approval request.
   5. Otherwise the agent approves the fix itself (same all-or-nothing approval as a manager's
-     tap), and tells the customer, since their pickup time doesn't change.
+     tap) and texts the customer that the part is on its way and the car is still on time
+     (trust/auto_text.py).
 
 Every step is written to the decision log, including the rule that sent it to a person.
 """
@@ -22,7 +25,6 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 import clock
-from config import settings
 from database import SessionLocal
 from models import ApprovalRequest, Message, Part, Plan, RepairOrder, Stall, Stock, Store
 from schemas import ApprovePlanIn
@@ -30,6 +32,24 @@ from trust.audit import AGENT, audit
 from workflow.people import manager_of, store_label
 
 AUTO_ACTOR = "Missing Piece (auto)"
+
+# The parts that belong to each booked job: the customer has already agreed to these.
+JOB_PARTS = {
+    "brake job": {"brake pads", "brake rotors"},
+    "oil change": {"oil filter", "engine oil"},
+    "battery replacement": {"battery"},
+    "alternator replacement": {"alternator"},
+    "suspension repair": {"strut assembly"},
+    "water pump replacement": {"water pump"},
+}
+
+
+def outside_booked_job(ro: RepairOrder, picks: List[Dict[str, Any]], db: Session) -> List[str]:
+    """Parts in the fix that aren't part of the booked job: new work the customer must agree to."""
+    booked = JOB_PARTS.get((ro.job_type or "").lower(), set())
+    cats = {p.part_no: (p.category or p.part_no) for p in
+            db.query(Part).filter(Part.part_no.in_([o["part_no"] for o in picks])).all()}
+    return sorted({cats.get(o["part_no"], o["part_no"]) for o in picks} - booked)
 
 
 def _fmt(dt: Optional[datetime]) -> str:
@@ -135,25 +155,37 @@ def run(stall_id: int, db: Session) -> Dict[str, Any]:
     elif pickup and ro.promised_at and pickup > ro.promised_at:
         late = int((pickup - ro.promised_at).total_seconds() // 60)
         reasons.append(f"{ro.customer_name}'s car would be {_late_words(late)} late: ready {_fmt(pickup)}, promised {_fmt(ro.promised_at)}. Decide on compensation.")
-    reasons += [e["text"] for e in impact.get("effects", [])]
+    reasons += [e["text"] for e in impact.get("effects", []) if not e.get("still_on_time")]
+    shuffled = [e for e in impact.get("effects", []) if e.get("still_on_time")]
+    from trust.translate import repair_ok
+
+    extra = outside_booked_job(ro, picks, db)
+    customer_agreed = bool(repair_ok(ro.id, db))
+    if extra and not customer_agreed:
+        reasons.append(f"New work on top of the {ro.job_type}: {ro.customer_name} hasn't agreed to the {' and '.join(extra)} yet.")
     if any(o.get("arrives_at") is None for o in picks):
         reasons.append("No confirmed delivery time for " + ", ".join(o["source"] for o in picks if o.get("arrives_at") is None) + ".")
     total = sum(o["total"] for o in picks)
-    if total > settings.AUTO_APPROVE_LIMIT:
-        reasons.append(f"Costs ${total:,.0f}, over the ${settings.AUTO_APPROVE_LIMIT:,.0f} the agent may approve alone.")
     if reasons:
         return _ask_manager(db, ro, stall, plan, picks, reasons, {**impact, "promised_at": ro.promised_at.isoformat()})
 
     # Within the rules: the agent approves it, exactly as a manager's tap would.
     out = approve_plan(plan.id, ApprovePlanIn(manager_id=AUTO_ACTOR, options=[pick_key(o) for o in picks]), db)
+    agreed_how = (f"{ro.customer_name} agreed to the {' and '.join(extra)} in the app" if extra
+                  else "already-approved work")
+    moved = "".join(f" {e['customer']}'s pickup moves {e['was']} → {e['now']}, still on time."
+                    for e in shuffled)
     audit(db, AGENT, "auto_approved",
           {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id, "total": total},
-          f"Approved without a person: {ro.customer_name}'s car is still ready by {_fmt(ro.promised_at)}, no other "
-          f"customer moves, delivery is confirmed and ${total:,.0f} is within the ${settings.AUTO_APPROVE_LIMIT:,.0f} limit.")
+          f"Auto-approved: {agreed_how}, {ro.customer_name}'s car is ready on time ({_fmt(ro.promised_at)}), "
+          "no other customer is later than promised and the delivery time is confirmed. The customer is texted "
+          "automatically: the car is still on time." + moved)
+    if out.pickup_at:
+        from trust.auto_text import after_auto_approval
+
+        names = [p.category for p in db.query(Part).filter(Part.part_no.in_([o["part_no"] for o in picks])).all()]
+        after_auto_approval(db, ro, " and ".join(sorted(set(names))) or "part", arrival, out.pickup_at)
     db.commit()
-    if out.draft_text:
-        send_text(db, ro, out.draft_text, AGENT, pickup_at=out.pickup_at.isoformat() if out.pickup_at else None,
-                  how="sent automatically: the promised time holds")
     return {"state": "auto_approved", "plan_id": plan.id}
 
 

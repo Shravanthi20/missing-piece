@@ -5,10 +5,10 @@ customers follow their car, chat, choose how to get it back and pay.
 import hashlib
 import hmac
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -109,6 +109,29 @@ def report(payload: ReportIn, background: BackgroundTasks, user: User = Depends(
         background.add_task(pipeline.run_in_background, stall.id)
     db.expire_all()
     return {"stall": stall.model_dump(mode="json") if stall else None, **views.part_states(ro, db)}
+
+
+class PartProblemIn(BaseModel):
+    ro_id: int
+    problem: Literal["wrong", "damaged"]
+
+
+@router.post("/tech/part-problem")
+def part_problem(payload: PartProblemIn, background: BackgroundTasks, user: User = Depends(current_user),
+                 db: Session = Depends(get_db)):
+    """The technician opens the box and it's the wrong part or damaged: same as the manager reporting it."""
+    from replan.router import EventIn, apply_event
+
+    require(user, "technician")
+    ro = _ro(payload.ro_id, db)
+    can_see_ro(user, ro)
+    plan = db.query(Plan).filter(Plan.ro_id == ro.id, Plan.status == "approved").order_by(Plan.id.desc()).first()
+    if plan is None:
+        raise HTTPException(status_code=409, detail="No part is on its way for this job")
+    out = apply_event(EventIn(type="part_wrong", plan_id=plan.id, problem=payload.problem, reported_by=user.name),
+                      background, db, user.name)
+    db.expire_all()
+    return {"message": out["message"], **views.part_states(ro, db)}
 
 
 class VoiceIn(BaseModel):
@@ -419,8 +442,32 @@ def _my_ro(user: User, db: Session) -> RepairOrder:
 
 
 @router.get("/me/car")
-def my_car(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    return views.car_status(_my_ro(user, db), db)
+def my_car(lang: str = Query("en", pattern="^(en|hi|kn|ta)$"), user: User = Depends(current_user),
+           db: Session = Depends(get_db)):
+    from trust import translate
+
+    ro = _my_ro(user, db)
+    translate.set_customer_lang(ro.id, lang, db)  # texts from now on are made in this language too
+    out = views.car_status(ro, db, lang)
+    db.commit()  # keeps the language and any translation made for this view
+    return out
+
+
+@router.post("/me/approve-repair")
+def my_approve_repair(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The customer agrees to the found repair in the app (the SMS asks them to reply YES)."""
+    from trust import translate
+
+    ro = _my_ro(user, db)
+    if not translate.repair_ok(ro.id, db):
+        translate.set_repair_ok(ro.id, clock.now().isoformat(), db)
+        audit(db, user.name, "customer_approved_repair", {"ro_id": ro.id, "store_id": ro.store_id},
+              f"{ro.customer_name} approved the extra repair in the app")
+        from trust.reminders import approved
+
+        approved(ro.id, db, user.name)
+    db.commit()
+    return views.car_status(ro, db)
 
 
 @router.post("/me/chat")

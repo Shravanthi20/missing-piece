@@ -60,11 +60,16 @@ _AI_RETRY: Dict[Tuple[int, str], float] = {}  # (stall, part) -> when the AI las
 def _build_groups(stall: Stall, ro: RepairOrder, previous: List[Dict[str, Any]], db: Session) -> List[Dict[str, Any]]:
     """Ranked options per missing part. The AI explanation is reused while the numbers are unchanged."""
     prev_by_part = {g.get("part_no"): g for g in previous or [] if isinstance(g, dict)}
+    from source.bad_parts import bad_sources, is_bad
+
     ref = reference_time(stall, ro)
+    bad = bad_sources(ro.id, db)  # sources that already sent a wrong or damaged one for this car
     groups: List[Dict[str, Any]] = []
     for part_no in stall.missing or []:
         part = db.query(Part).filter(Part.part_no == part_no).first()
-        ranked = ranked_options(part_no, ro, ref, db)
+        ranked = [o for o in ranked_options(part_no, ro, ref, db) if not is_bad(o, bad)]
+        for i, o in enumerate(ranked, start=1):
+            o["rank"] = i
         prev = prev_by_part.get(part_no)
         # Reuse the last sentence while the numbers are unchanged. A template sentence (the AI was
         # off, slow or rate-limited) is retried at most once a minute, not on every screen refresh.

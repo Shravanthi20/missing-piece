@@ -45,11 +45,16 @@ def send_message(payload: MessageIn, db: Session = Depends(get_db)):
     text = payload.text.strip()
     if not text:
         raise HTTPException(status_code=422, detail="The message is empty")
-    m = Message(ro_id=ro.id, text=text, sent_at=clock.now())
-    db.add(m)
     from replan.service import record_told, told_pickup
+    from trust import translate
 
+    before = (told_pickup(ro.id, db) or {}).get("told")
+    lang = translate.customer_lang(ro.id, db)
+    m = Message(ro_id=ro.id, text=text, sent_at=clock.now(), lang=lang,
+                facts=translate.message_facts(ro, payload.pickup_at, before, db))
+    db.add(m)
     db.flush()
+    translate.local_for(m, lang, db)  # the customer's own language, saved with the text
     if payload.pickup_at:
         record_told(ro.id, m.id, payload.pickup_at, db)
     told = (told_pickup(ro.id, db) or {}).get("told")  # what this text tells them
@@ -61,6 +66,30 @@ def send_message(payload: MessageIn, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(m)
     return _out(m, ro)
+
+
+class PreviewIn(BaseModel):
+    ro_id: int
+    text: str = Field(min_length=1, max_length=640)
+    pickup_at: Optional[str] = None
+
+
+@router.post("/messages/preview")
+def preview_message(payload: PreviewIn, db: Session = Depends(get_db)):
+    """The text as the customer will get it, in the language they use the app in."""
+    from replan.service import told_pickup
+    from trust import translate
+
+    ro = db.query(RepairOrder).filter(RepairOrder.id == payload.ro_id).first()
+    if not ro:
+        raise HTTPException(status_code=404, detail=f"Repair order #{payload.ro_id} not found")
+    lang = translate.customer_lang(ro.id, db)
+    if lang == "en":
+        return {"lang": "en"}
+    f = translate.message_facts(ro, payload.pickup_at, (told_pickup(ro.id, db) or {}).get("told"), db)
+    v = translate.versions(payload.text.strip(), lang, f)
+    db.rollback()
+    return {"lang": lang, "sms": v["sms"] if v else None, "by": v["by"] if v else None}
 
 
 @router.get("/messages/draft")

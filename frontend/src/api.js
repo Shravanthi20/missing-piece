@@ -19,6 +19,8 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  names: (lang) => request(`/names?lang=${lang}`),
+  translate: (lang, texts) => request("/translate", { method: "POST", body: JSON.stringify({ lang, texts }) }),
   stalls: () => request("/stalls"),
   stall: (id) => request(`/stalls/${id}`),
   postNote: (roId, note, flaggedAt) =>
@@ -44,6 +46,8 @@ export const api = {
     }),
   messages: (roId) => request(`/messages?ro_id=${roId}`),
   messageDraft: (roId) => request(`/messages/draft?ro_id=${roId}`),
+  messagePreview: (roId, text, pickupAt) =>
+    request("/messages/preview", { method: "POST", body: JSON.stringify({ ro_id: roId, text, pickup_at: pickupAt || null }) }),
   audit: (roId) => request(`/audit${roId ? `?ro_id=${roId}` : ""}`),
   stocking: (storeId = 1) => request(`/insights/stocking?store_id=${storeId}`),
   scenariosLatest: () => request("/scenarios/latest"),
@@ -57,6 +61,7 @@ export const api = {
   setLlm: (enabled) =>
     request("/system/llm", { method: "POST", body: JSON.stringify({ enabled }) }),
   resetDemo: () => request("/demo/reset", { method: "POST" }),
+  advanceClock: (minutes) => request("/demo/advance", { method: "POST", body: JSON.stringify({ minutes }) }),
 
   // Role apps
   users: () => request("/auth/users"),
@@ -64,6 +69,8 @@ export const api = {
   techJobs: () => request("/tech/jobs"),
   techReport: (roId, parts, note) =>
     request("/tech/report", { method: "POST", body: JSON.stringify({ ro_id: roId, parts, note }) }),
+  techPartProblem: (roId, problem) =>
+    request("/tech/part-problem", { method: "POST", body: JSON.stringify({ ro_id: roId, problem }) }),
   voiceConfig: () => request("/tech/voice/config"),
   techVoice: (body) => request("/tech/voice", { method: "POST", body: JSON.stringify(body) }),
   inbox: () => request("/manager/inbox"),
@@ -78,7 +85,8 @@ export const api = {
   activity: () => request("/manager/activity"),
   stock: () => request("/manager/stock"),
   reports: (days = 30) => request(`/manager/reports?days=${days}`),
-  myCar: () => request("/me/car"),
+  myCar: (lang = "en") => request(`/me/car?lang=${lang}`),
+  approveRepair: () => request("/me/approve-repair", { method: "POST" }),
   chat: (text, person = false, lang = "en") => request("/me/chat", { method: "POST", body: JSON.stringify({ text, person, lang }) }),
   handover: (mode, address) => request("/me/handover", { method: "POST", body: JSON.stringify({ mode, address }) }),
   payConfig: () => request("/payments/config"),

@@ -29,6 +29,13 @@ def template_text(customer: str, vehicle: str, part: str, pickup: datetime, prom
     )
 
 
+def on_time_text(customer: str, vehicle: str, part: str, arrival: Optional[datetime], pickup: datetime) -> str:
+    """Sent by the agent after it approves a fix alone: what is happening, and that nothing changes."""
+    arrives = f", arriving about {_fmt(arrival)}" if arrival else ""
+    return (f"Hi {customer}, an update on your {vehicle}: we're bringing in the {part}{arrives}. "
+            f"Your car will be ready at {_fmt(pickup)}, on time.")
+
+
 def tomorrow_text(customer: str, vehicle: str, part: str, ready: datetime) -> str:
     """The text after the manager books the work for tomorrow. Only the facts the customer needs."""
     return (

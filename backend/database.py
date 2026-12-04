@@ -17,6 +17,7 @@ _ADDITIVE_COLUMNS = {
         "note_category": "TEXT",
         "notes": "JSON",
     },
+    "messages": {"lang": "TEXT", "translations": "JSON", "facts": "JSON"},
 }
 
 

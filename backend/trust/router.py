@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -45,3 +46,25 @@ def latest_scenarios() -> Dict[str, Any]:
 def queue_status() -> Dict[str, Any]:
     """Whether the Redis event queue is connected, and each store stream's length and backlog."""
     return queue.status()
+
+
+class TranslateIn(BaseModel):
+    lang: str = Field(pattern="^(hi|kn|ta)$")
+    texts: List[str] = Field(max_length=60)
+
+
+@router.post("/translate")
+def translate_screen_text(payload: TranslateIn):
+    """Lines the backend wrote in English, in the app language. None = keep the English."""
+    from trust.translate import translate_many
+
+    texts = [t[:1000] for t in payload.texts]
+    return {"lang": payload.lang, "texts": translate_many(texts, payload.lang)}
+
+
+@router.get("/names")
+def names_in_language(lang: str = Query(pattern="^(hi|kn|ta)$"), db: Session = Depends(get_db)):
+    """People's names in the app language's script, for the technician's and customer's screens."""
+    from trust.translate import people_names
+
+    return {"lang": lang, "names": people_names(lang, db)}

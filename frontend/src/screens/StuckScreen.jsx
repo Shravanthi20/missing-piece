@@ -514,7 +514,7 @@ function NoteComposer({ onPosted, notify, aiStatus }) {
           rows={3}
           value={note}
           onChange={(e) => setNote(e.target.value)}
-          placeholder="e.g. Water pump leaking, needs replacing."
+          placeholder={t("e.g. Water pump leaking, needs replacing.")}
         />
         {busy ? (
           <div className="reading" role="status">
@@ -670,7 +670,7 @@ function OnTheWayCard({ item, onView }) {
         {t("{parts} coming from {sources}", { parts, sources })}
       </h3>
       <p className="muted onway-sub">
-        {t("Approved by {name}.", { name: item.approved_by || t("the manager") })}{" "}
+        {t("Approved by {name}.", { name: item.approved_by ? t(item.approved_by) : t("the manager") })}{" "}
         {chosen.some((c) => c.reservation?.status === "ordered") ? t("Ordered.") : t("Reserved, so no other bay can take it.")}{" "}
         {t("Total cost {money}.", { money: dollars(chosen.reduce((s, c) => s + c.total, 0)) })}
       </p>

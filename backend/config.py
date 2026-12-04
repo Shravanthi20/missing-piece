@@ -20,6 +20,11 @@ class Settings:
     LLM_TIMEOUT_SECONDS: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "3.0"))
     # The "why #1" line is a longer answer than a note label, so it gets more time
     EXPLAIN_TIMEOUT_SECONDS: float = float(os.getenv("EXPLAIN_TIMEOUT_SECONDS", "8.0"))
+    # A voice note is read after transcription and may come in two forms (as spoken, translated)
+    # A customer who hasn't approved the extra repair: a reminder, then a call task for the manager
+    APPROVAL_NUDGE_MINUTES: int = int(os.getenv("APPROVAL_NUDGE_MINUTES", "15"))
+    APPROVAL_CALL_MINUTES: int = int(os.getenv("APPROVAL_CALL_MINUTES", "30"))
+    VOICE_AI_TIMEOUT_SECONDS: float = float(os.getenv("VOICE_AI_TIMEOUT_SECONDS", "10.0"))
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
@@ -45,11 +50,6 @@ class Settings:
     TRANSFER_HANDLING_FEE: float = float(os.getenv("TRANSFER_HANDLING_FEE", "20.0"))
     TRANSFER_DEFAULT_PART_PRICE: float = float(os.getenv("TRANSFER_DEFAULT_PART_PRICE", "150.0"))
     TRANSFER_COURIER_FEE: float = float(os.getenv("TRANSFER_COURIER_FEE", "30.0"))
-
-    # When the agent may act alone: a fix is approved automatically only if no customer's pickup
-    # moves, nobody needs compensation, every delivery time is known and the fix costs no more
-    # than this (same units as the cost model). Anything else waits for the store manager.
-    AUTO_APPROVE_LIMIT: float = float(os.getenv("AUTO_APPROVE_LIMIT", "400"))
 
     # Customer bill and payment (Razorpay test mode only: keys must start with rzp_test_).
     BILL_CURRENCY: str = "INR"
