@@ -139,10 +139,14 @@ def _call_gemini(note: str, db: Session) -> Dict[str, Any]:
         generation_config={"temperature": 0.0},
     )
     chat = model.start_chat(enable_automatic_function_calling=True)
+    # The catalog's categories go in the prompt, so most notes need one request (no tool round
+    # trip): faster, and well inside the free tier's requests-per-minute limit.
+    categories = sorted({c for (c,) in db.query(Part.category).distinct().all() if c})
     prompt = (
         "You are an automotive service assistant. Read this technician's note and "
-        "identify the single primary part category needed. Use the lookup_part_tool "
-        "to verify the category in the catalog. Respond ONLY with valid JSON: "
+        "identify the single primary part category needed. The catalog's categories are: "
+        f"{', '.join(categories)}. Use the lookup_part_tool only if none of these clearly fits. "
+        "If the note names no part to replace, use null. Respond ONLY with valid JSON: "
         '{"part_category": "<category or null>", "confidence": <0.0 to 1.0>}.\n\n'
         f'Technician note: "{note}"'
     )
