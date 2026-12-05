@@ -384,7 +384,20 @@ function BillTab({ car, onChanged, notify }) {
             notify(err.message, "error");
           }
         },
-        modal: { ondismiss: () => setBusy(false) },
+        modal: {
+          // Closed without the success callback: the payment may still have gone through (a bank
+          // page in another window), so ask the backend to check with Razorpay
+          ondismiss: async () => {
+            setBusy(false);
+            try {
+              const car = await api.payCheck();
+              await onChanged();
+              if (car?.bill?.paid) notify(t("Payment received. Thank you!"), "success");
+            } catch {
+              /* nothing to add: the bill shows what's owed */
+            }
+          },
+        },
       });
       rzp.on("payment.failed", (r) => notify(r.error?.description || t("Payment failed"), "error"));
       rzp.open();
@@ -414,6 +427,18 @@ function BillTab({ car, onChanged, notify }) {
           <span>{t("Total")}</span>
           <span>{fmtRupees(b.total)}</span>
         </li>
+        {!b.paid && b.paid_amount > 0 && (
+          <>
+            <li className="paid">
+              <span>{t("Already paid")}</span>
+              <span>-{fmtRupees(b.paid_amount)}</span>
+            </li>
+            <li className="total">
+              <span>{t("Still to pay")}</span>
+              <span>{fmtRupees(b.due)}</span>
+            </li>
+          </>
+        )}
       </ul>
       {b.paid ? (
         <div className="paid-box">

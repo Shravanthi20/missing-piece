@@ -686,6 +686,12 @@ function CustomerPanel({ roId, notify, onChanged, onClose }) {
                   <span>{t("Total")}</span>
                   <span>{fmtRupees(b.total)}</span>
                 </li>
+                {!b.paid && b.paid_amount > 0 && (
+                  <li className="paid">
+                    <span>{t("Already paid")}</span>
+                    <span>-{fmtRupees(b.paid_amount)}</span>
+                  </li>
+                )}
                 <li className={b.paid ? "paid" : "muted"}>
                   <span>{b.paid ? t("Paid") : t("Still to pay")}</span>
                   <span>{b.paid ? fmtRupees(b.paid_amount) : fmtRupees(b.due)}</span>

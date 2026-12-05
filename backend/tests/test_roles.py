@@ -267,6 +267,41 @@ def test_payment_needs_test_keys_and_a_valid_signature(client, monkeypatch):
                                                   "razorpay_signature": sig}, headers=as_(DAVID)).status_code == 404
 
 
+def test_a_payment_razorpay_took_is_recorded_even_if_the_checkout_never_called_back(client, monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_test_demo")
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "secret123")
+    total = client.get("/me/car", headers=as_(SARAH)).json()["bill"]["total"]
+    with SessionLocal() as db:
+        db.add(Payment(ro_id=SARAH, amount_paise=round(total * 100), provider_order_id="order_PAID", status="created"))
+        db.add(Payment(ro_id=SARAH, amount_paise=100, provider_order_id="order_OPEN", status="created"))
+        db.commit()
+
+    class Resp:
+        def __init__(self, body):
+            self.body = body
+
+        def json(self):
+            return self.body
+
+    def fake_get(url, **_):
+        if url.endswith("/order_PAID"):
+            return Resp({"status": "paid"})
+        if url.endswith("/order_PAID/payments"):
+            return Resp({"items": [{"id": "pay_LATE", "status": "captured"}]})
+        return Resp({"status": "attempted"})
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    car = client.post("/payments/check", headers=as_(SARAH)).json()
+    assert car["bill"]["paid"] is True and car["bill"]["due"] == 0
+    with SessionLocal() as db:
+        assert db.query(Payment).filter(Payment.provider_order_id == "order_PAID").first().provider_payment_id == "pay_LATE"
+        assert db.query(Payment).filter(Payment.provider_order_id == "order_OPEN").first().status == "created"
+    # Paying again finds nothing left to pay instead of reopening a paid order
+    assert client.post("/payments/order", headers=as_(SARAH)).status_code == 409
+
+
 # ------------------------------------------------------------------ voice notes
 
 def test_voice_note_lists_every_part_said(client):
