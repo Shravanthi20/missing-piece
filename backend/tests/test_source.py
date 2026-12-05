@@ -42,6 +42,10 @@ def reset_db(monkeypatch):
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         seed_database(db, reset=False)
+        # Two pumps at Store B, so these tests approve without its manager's consent for a last
+        # unit (that rule is tested in test_roles.py)
+        db.query(Stock).filter(Stock.store_id == 2, Stock.part_no == "TOY-WP-2021").update({"qty": 2})
+        db.commit()
     yield
 
 
@@ -67,20 +71,20 @@ def _stock(db, store_id, part_no="TOY-WP-2021"):
 # ---------- Options and scoring ----------
 
 
-def test_hero_ranks_sister_store_335_then_supplier_a_730():
+def test_hero_ranks_sister_store_8375_then_supplier_a_18250():
     with SessionLocal() as db:
         ranked = _hero_ranked(db)
     assert [(o["source"], o["total"]) for o in ranked] == [
-        ("Store B - Sister Store", 335.0),
-        ("Supplier A", 730.0),
-        ("Supplier B", 200.0),
+        ("Store B - Sister Store", 8375.0),
+        ("Supplier A", 18250.0),
+        ("Supplier B", 5000.0),
     ]
     sister, sup_a, sup_b = ranked
     assert (sister["part_and_delivery"], sister["eta_hours"], sister["idle_bay_cost"], sister["wait_cost"]) == (
-        210.0, 1.0, 125.0, 0.0,
+        5250.0, 1.0, 3125.0, 0.0,
     )
     # Supplier A arrives at 2:18 PM, after the 1 PM promise, so a loaner car is added
-    assert (sup_a["part_and_delivery"], sup_a["idle_bay_cost"], sup_a["wait_cost"]) == (180.0, 500.0, 50.0)
+    assert (sup_a["part_and_delivery"], sup_a["idle_bay_cost"], sup_a["wait_cost"]) == (4500.0, 12500.0, 1250.0)
     assert [o["rank"] for o in ranked] == [1, 2, 3]
     assert sister["order_key"] == "4521:TOY-WP-2021:sister_store-2"
 
@@ -93,7 +97,7 @@ def test_missing_eta_is_flagged_never_guessed_and_ranked_last():
     assert sup_b["eta_hours"] is None and sup_b["arrives_at"] is None
     assert FLAG_NO_ETA in sup_b["flags"]
     assert sup_b["total_known"] is False
-    # Cheaper on paper ($200) but still below every option with a known time
+    # Cheaper on paper (₹5,000) but still below every option with a known time
     assert sup_b["total"] < ranked[0]["total"]
 
 
@@ -113,7 +117,7 @@ def test_sister_store_sold_out_supplier_a_wins():
         db.commit()
         ranked = _hero_ranked(db)
     assert [o["source"] for o in ranked] == ["Supplier A", "Supplier B"]
-    assert ranked[0]["total"] == 730.0
+    assert ranked[0]["total"] == 18250.0
 
 
 def test_late_flag_adds_wait_cost_to_every_option():
@@ -121,7 +125,7 @@ def test_late_flag_adds_wait_cost_to_every_option():
         ro = db.query(RepairOrder).filter(RepairOrder.id == 4521).one()
         ref = datetime.combine(ro.scheduled_date, datetime.strptime("12:30 PM", "%I:%M %p").time())
         ranked = ranked_options("TOY-WP-2021", ro, ref, db)
-    assert ranked[0]["wait_cost"] == 50.0 and ranked[0]["total"] == 385.0
+    assert ranked[0]["wait_cost"] == 1250.0 and ranked[0]["total"] == 9625.0
 
 
 def test_only_approved_alternatives_that_fit_the_car_are_offered():
@@ -151,32 +155,32 @@ def test_template_explanation_when_ai_is_off():
         ranked = _hero_ranked(db)
     text, by = explain(ranked)
     assert by == "template"
-    assert text == "Arrives 3 hours sooner and saves $395."
+    assert text == "Arrives 3 hours sooner and saves ₹9,875."
 
 
 def test_ai_explanation_is_used_only_if_it_keeps_the_numbers(monkeypatch):
     with SessionLocal() as db:
         ranked = _hero_ranked(db)
 
-    good = "The sister store arrives 3 hours sooner and saves $395 because the bay sits idle for only 1 hour."
+    good = "The sister store arrives 3 hours sooner and saves ₹9,875 because the bay sits idle for only 1 hour."
     monkeypatch.setattr(explain_mod, "call_llm", lambda prompt, timeout=None: good)
     assert explain(ranked) == (good, "AI")
 
     # A changed number is rejected, as is a sentence over 25 words, as is no answer
     for bad in (
-        "The sister store saves $420 and arrives sooner.",
+        "The sister store saves ₹10,500 and arrives sooner.",
         " ".join(["word"] * 26),
         None,
     ):
         monkeypatch.setattr(explain_mod, "call_llm", lambda prompt, timeout=None, b=bad: b)
-        assert explain(ranked) == ("Arrives 3 hours sooner and saves $395.", "template")
+        assert explain(ranked) == ("Arrives 3 hours sooner and saves ₹9,875.", "template")
 
 
 def test_number_guard_and_edge_templates():
     with SessionLocal() as db:
         ranked = _hero_ranked(db)
-    assert ai_sentence_ok("Saves $395 and arrives 3 hours sooner than Supplier A at $730.", ranked)
-    assert not ai_sentence_ok("Saves $396.", ranked)
+    assert ai_sentence_ok("Saves ₹9,875 and arrives 3 hours sooner than Supplier A at ₹18,250.", ranked)
+    assert not ai_sentence_ok("Saves ₹9,900.", ranked)
     assert template_reason([]).startswith("No sister store or supplier has this part")
     assert template_reason(ranked[:1]).startswith("The only source with the part")
 
@@ -192,11 +196,11 @@ def test_options_endpoint_proposes_without_changing_stock():
         body = resp.json()
         assert body["plan_status"] == "proposed" and body["plan_id"]
         assert [(o["rank"], o["source"], o["total"]) for o in body["options"]] == [
-            (1, "Store B - Sister Store", 335.0),
-            (2, "Supplier A", 730.0),
-            (3, "Supplier B", 200.0),
+            (1, "Store B - Sister Store", 8375.0),
+            (2, "Supplier A", 18250.0),
+            (3, "Supplier B", 5000.0),
         ]
-        assert body["options"][0]["reason"] == "Arrives 3 hours sooner and saves $395."
+        assert body["options"][0]["reason"] == "Arrives 3 hours sooner and saves ₹9,875."
         assert body["options"][2]["flags"] == [FLAG_NO_ETA]
         assert body["parts"][0]["part_no"] == "TOY-WP-2021"
 
@@ -229,7 +233,8 @@ def test_approve_reserves_once_and_freezes_the_plan():
         res = first.json()
         assert res["status"] == "approved" and res["approved_by"] == "mgr-7"
         assert res["reservations"][0]["order_key"] == "4521:TOY-WP-2021:sister_store-2"
-        assert res["reservations"][0]["status"] == "reserved"
+        # Sarah's pump is new work: held at Store B (not shipped) until she approves
+        assert res["reservations"][0]["status"] == "held"
 
         # Double tap: same answer, no second order
         second = client.post(f"/plans/{plan_id}/approve", json={"manager_id": "mgr-7"}).json()
@@ -255,11 +260,11 @@ def test_approve_a_supplier_and_reject_unknown_options():
             f"/plans/{plan_id}/approve",
             json={"option": {"part_no": "TOY-WP-2021", "source_type": "supplier", "source_id": 99}},
         )
-        assert bad.status_code == 422
+        assert bad.status_code == 409 and "Pick again" in bad.json()["detail"]
 
         ok = client.post(f"/plans/{plan_id}/approve", json={"option": sup_a}).json()
         assert ok["reservations"][0]["source"] == "Supplier A"
-        assert ok["reservations"][0]["status"] == "ordered"
+        assert ok["reservations"][0]["status"] == "held"  # new work: no order is placed until Sarah approves
 
     with SessionLocal() as db:
         assert _stock(db, 2).reserved == 0  # supplier orders do not touch store stock
@@ -358,6 +363,15 @@ def test_pg_double_tap_same_order_key(pg_sessions):
         assert _stock(db, 2).reserved == 1
 
 
+def _store_b_agreed(db, ro_id, stall_id):
+    """Store B's manager already agreed to send their last pump (the race is about who gets it)."""
+    from models import ApprovalRequest
+
+    db.add(ApprovalRequest(kind="last_unit", status="approved", store_id=2, ro_id=ro_id, stall_id=stall_id,
+                           part_no="TOY-WP-2021", source_store_id=2, picks=[], reasons=[]))
+    db.commit()
+
+
 @pg
 def test_pg_two_approvals_at_once_for_the_last_part(pg_sessions):
     # Two Store A cars (RO #4521 and #4530, both 2021 RAV4s) each need the last sister-store pump
@@ -368,6 +382,7 @@ def test_pg_two_approvals_at_once_for_the_last_part(pg_sessions):
             db.add(stall)
             db.commit()
             plan_ids.append(get_options(stall.id, db=db).plan_id)
+            _store_b_agreed(db, ro_id, stall.id)
 
     def approve(i):
         with pg_sessions() as db:
@@ -388,6 +403,7 @@ def test_pg_two_approvals_of_the_same_plan(pg_sessions):
         db.add(stall)
         db.commit()
         plan_id = get_options(stall.id, db=db).plan_id
+        _store_b_agreed(db, 4521, stall.id)
 
     def approve(_):
         with pg_sessions() as db:
@@ -456,7 +472,7 @@ def test_live_clock_keeps_the_story_numbers(monkeypatch):
     with TestClient(app) as client:
         stall = client.post("/notes", json={"ro_id": 4521, "note": "Water pump leaking"}).json()
         totals = [o["total"] for o in client.get(f"/stalls/{stall['id']}/options").json()["options"]]
-    assert totals[:2] == [335.0, 730.0]
+    assert totals[:2] == [8375.0, 18250.0]
 
 
 def test_note_for_a_part_on_the_shelf_does_not_block_the_bay():
@@ -542,7 +558,7 @@ def test_arrivals_count_from_now_not_an_old_flag_time(monkeypatch):
         opts = client.get(f"/stalls/{stall['id']}/options").json()["options"]
     sister = opts[0]
     assert sister["arrives_at"].startswith(f"{date.today().isoformat()}T13:30")
-    assert sister["wait_cost"] == 50.0  # 1:30 PM is after Sarah's 1:00 PM promise
+    assert sister["wait_cost"] == 1250.0  # 1:30 PM is after Sarah's 1:00 PM promise
 
 
 def test_ai_prompt_never_says_none_when_the_runner_up_has_no_time(monkeypatch):
@@ -560,7 +576,7 @@ def test_ai_reason_replaces_a_template_once_the_ai_is_on(monkeypatch):
         stall = _post_hero(client)
         assert client.get(f"/stalls/{stall['id']}/options").json()["parts"][0]["explanation_by"] == "template"
         monkeypatch.setattr(source_router, "llm_provider", lambda: "openai")
-        monkeypatch.setattr(explain_mod, "call_llm", lambda prompt, timeout=None: "Arrives 3 hours sooner and saves $395.")
+        monkeypatch.setattr(explain_mod, "call_llm", lambda prompt, timeout=None: "Arrives 3 hours sooner and saves ₹9,875.")
         again = client.get(f"/stalls/{stall['id']}/options").json()["parts"][0]
         assert again["explanation_by"] == "AI"
 
