@@ -1767,7 +1767,8 @@ code,
   bottom: 28px;
   transform: translateX(-50%);
   z-index: 50;
-  max-width: 560px;
+  width: max-content;
+  max-width: min(560px, calc(100vw - 32px)); /* full width on a phone, not half of it */
   padding: 14px 20px;
   border-radius: var(--radius);
   background: var(--mp-toast-bg);
@@ -3330,6 +3331,11 @@ kbd {
   background-size: 14px 14px;
 }
 
+.tline-job.is-tentative {
+  border: 2px dashed rgba(255, 255, 255, 0.85);
+  opacity: 0.7;
+}
+
 .tline-job.is-moved {
   box-shadow: 0 0 0 2px var(--mp-accent-text), 0 8px 22px rgba(37, 99, 235, 0.35);
 }
@@ -4287,3 +4293,11 @@ kbd {
 
 /* The customer's own-language copy under the English text */
 .phone-bubble-local { margin-top: 12px; }
+
+/* ===================== The re-plan, animated ===================== */
+.tline-job { transition: left 1s cubic-bezier(.22, 1, .36, 1), top 1s cubic-bezier(.22, 1, .36, 1), width 1s cubic-bezier(.22, 1, .36, 1), box-shadow .3s, background-color .3s; animation: none; }
+.tline-job.is-just-moved { box-shadow: 0 0 0 2px var(--mp-ai, #087aff), 0 6px 18px rgba(8, 122, 255, .25); z-index: 5; }
+.tline-ghost { position: absolute; border: 1.5px dashed var(--mp-ai, #087aff); border-radius: 10px; background: transparent; z-index: 1;
+               pointer-events: none; animation: ghost-out 3.2s ease forwards; }
+@keyframes ghost-out { 0% { opacity: .9; } 70% { opacity: .5; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .tline-job { transition: none; } .tline-ghost { animation: none; opacity: 0; } }
