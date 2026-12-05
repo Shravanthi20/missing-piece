@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from config import settings
 from models import Alternative, Part, RepairOrder, Stock, Store, Supplier, Vehicle
+from money import inr
 
 FLAG_NO_ETA = "call to confirm delivery time"
 FLAG_ALTERNATIVE = "approved alternative part"
@@ -207,7 +208,7 @@ def option_reason(option: Dict[str, Any], top: Dict[str, Any]) -> str:
     parts: List[str] = []
     extra = _money(option["total"] - top["total"])
     if extra > 0:
-        parts.append(f"${extra:,.0f} more than #1")
+        parts.append(f"{inr(extra)} more than #1")
     later = round(option["eta_hours"] - top["eta_hours"], 2)
     if later > 0:
         parts.append(f"arrives {_hours(later)} later")
