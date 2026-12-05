@@ -3,7 +3,8 @@ reserve(): claim a part for a repair order exactly once.
 
 In one transaction:
   1. SELECT ... FROM stock WHERE store_id = ? AND part_no = ? FOR UPDATE   (row lock)
-  2. If this order_key already has a reservation, return it (retry / double tap).
+  2. If this order_key already has an active reservation, return it (retry / double tap); a
+     released one is claimed again like a new one.
   3. If qty - reserved < 1, raise OutOfStock so the caller tries the next option.
   4. INSERT INTO reservations ... ON CONFLICT (order_key) DO NOTHING, then reserved + 1.
 
@@ -19,6 +20,10 @@ from sqlalchemy.orm import Session
 
 from database import SessionLocal
 from models import Reservation, Stock
+
+
+# A reservation in one of these still holds its unit (or its supplier order)
+ACTIVE = ("reserved", "ordered", "held", "received")
 
 
 class OutOfStock(Exception):
@@ -60,7 +65,7 @@ def reserve(
             ).scalar_one_or_none()
 
         existing = session.query(Reservation).filter(Reservation.order_key == order_key).first()
-        if existing:
+        if existing and existing.status in ACTIVE:
             if commit:
                 session.commit()
                 session.refresh(existing)
@@ -70,6 +75,22 @@ def reserve(
             if commit:
                 session.rollback()
             raise OutOfStock(f"{part_no} is out of stock at store {store_id}")
+
+        if existing:
+            # Released, cancelled or returned earlier (e.g. the customer said not now, then yes):
+            # claim it again for real, so the store's reserved count stays right
+            existing.status = "reserved" if store_id is not None else "ordered"
+            if store_id is not None:
+                session.execute(
+                    update(Stock)
+                    .where(Stock.store_id == store_id, Stock.part_no == part_no)
+                    .values(reserved=Stock.reserved + 1)
+                )
+            if commit:
+                session.commit()
+                session.refresh(existing)
+            return existing
+
 
         inserted = _insert_ignore_conflict(
             session,

@@ -32,12 +32,13 @@ def wants_person(text: str) -> bool:
     return any(w in low for w in HANDOVER_WORDS)
 
 
-# What each part state means for the customer. Nothing ever waits on the customer: approvals are
-# the service team's (a store manager), so the assistant must never ask the customer to approve.
+# What each part state means for the customer. Approvals are the service team's (a store manager),
+# with one exception: a repair she didn't book waits for her Approve (or Not now) in the app.
 STATE_WORDS = {
     "finding": "the team is finding the part at sister stores and suppliers",
     "waiting_approval": "the service team is arranging the part; nothing is needed from the customer",
     "coming": "the part is on its way",
+    "held": "a part is set aside for the customer; it is only brought in once the customer taps Approve on the message in the app",
     "delivered": "the part has arrived and the technician is fitting it",
 }
 
@@ -74,6 +75,8 @@ def _rules(text: str, f: Dict[str, Any]) -> str:
     if extra:
         if extra["state"] == "delivered":
             why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. The new one has arrived and is being fitted now."
+        elif extra["state"] == "held":
+            why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. We've set one aside for you. Tap Approve on our message and we'll bring it in, or Not now to skip it."
         elif extra["state"] == "coming":
             why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. A new one is on its way from {extra['from']} and arrives about {extra['arrives']}."
         else:
@@ -130,7 +133,9 @@ def reply(text: str, status: Dict[str, Any], lang: str = "en") -> Tuple[str, str
         + (" even if the customer writes in English; keep times and amounts as they are, and write people's names "
            "exactly as given in the facts" if lang != "en" else "")
         + ".\n"
-        "The customer never has to approve or decide anything: the service team handles parts and approvals.\n"
+        "The service team handles parts and approvals. The only thing the customer decides is a repair she didn't "
+        "book: if a part is set aside for her, she can tap Approve or Not now on the message in the app. Never ask her "
+        "to approve anything else.\n"
         "Never promise discounts, refunds, compensation or any time not in the facts. If they ask for that, say the service "
         f"manager can help and that they can tap '{button}' (the button's exact label).\n"
         f"FACTS: {json.dumps(_for_ai(f))}\n"

@@ -48,13 +48,22 @@ APP_LINE = {
     "ta": "{part} வேலையைத் தொடர கீழே உள்ள \"{approve}\" பொத்தானைத் தட்டுங்கள்.",
 }
 
+# A reminder ends with a link to the customer app instead of a YES line
+LINK_RE = re.compile(r"\s*See details and approve: (\S+)\s*$")
+LINK_LINE = {
+    "en": "See details and approve: {link}",
+    "hi": "पूरी जानकारी देखें और मंज़ूरी दें: {link}",
+    "kn": "ವಿವರಗಳನ್ನು ನೋಡಿ ಮತ್ತು ಅನುಮೋದಿಸಿ: {link}",
+    "ta": "விவரங்களைப் பார்த்து ஒப்புதல் அளிக்கவும்: {link}",
+}
+
 # Message bodies without the YES line, one per kind of text (trust/customer_text.py has the English)
 TEMPLATES: Dict[str, Dict[str, str]] = {
     "hi": {
         "first_late": "नमस्ते {customer}, आपकी {vehicle} पर काम करते समय हमने पाया कि इसमें एक नया {part} भी लगना है। "
-                      "वह रास्ते में है, और आपकी कार {promised} की जगह {pickup} तक तैयार होगी। देरी के लिए क्षमा करें।",
+                      "हम उसे आज ही यहाँ मँगवा सकते हैं, और आपकी कार {promised} की जगह {pickup} तक तैयार होगी। देरी के लिए क्षमा करें।",
         "first": "नमस्ते {customer}, आपकी {vehicle} पर काम करते समय हमने पाया कि इसमें एक नया {part} भी लगना है। "
-                 "वह रास्ते में है, और आपकी कार {pickup} तक तैयार होगी।",
+                 "हम उसे आज ही यहाँ मँगवा सकते हैं, और आपकी कार {pickup} तक तैयार होगी।",
         "tomorrow": "नमस्ते {customer}, आपकी {vehicle} पर काम करते समय हमने पाया कि इसमें एक नया {part} भी लगना है। "
                     "हमने उसे ऑर्डर कर दिया है, और आपकी कार कल {pickup} तक तैयार होगी। देरी के लिए हमें खेद है।",
         "not_today": "नमस्ते {customer}, आपकी {vehicle} पर काम करते समय हमने पाया कि इसमें एक नया {part} भी लगना है। "
@@ -64,6 +73,8 @@ TEMPLATES: Dict[str, Dict[str, str]] = {
                         "ज़्यादा इंतज़ार के लिए क्षमा करें।",
         "update_sooner": "नमस्ते {customer}, आपकी {vehicle} के बारे में अच्छी खबर: यह अब {pickup} तक तैयार हो जाएगी, "
                          "हमारे बताए {told} से पहले।",
+        "declined_sooner": "नमस्ते {customer}, बताने के लिए धन्यवाद। {part} के बिना आपकी {vehicle} {pickup} तक तैयार होगी, "
+                           "हमारे बताए {told} से पहले।",
         "nudge": "नमस्ते {customer}, आपकी {vehicle} के बारे में एक याद दिलाना: नया {part} लगाने और आपकी कार का काम जारी "
                  "रखने के लिए हमें आपकी मंज़ूरी चाहिए।",
         "on_time": "नमस्ते {customer}, आपकी {vehicle} के बारे में जानकारी: इसका {part} रास्ते में है और लगभग {arrival} तक "
@@ -71,9 +82,9 @@ TEMPLATES: Dict[str, Dict[str, str]] = {
     },
     "kn": {
         "first_late": "ನಮಸ್ಕಾರ {customer}, ನಿಮ್ಮ {vehicle} ಮೇಲೆ ಕೆಲಸ ಮಾಡುವಾಗ ಅದಕ್ಕೆ ಹೊಸ {part} ಕೂಡ ಬೇಕೆಂದು ಕಂಡುಬಂದಿದೆ. "
-                      "ಅದು ಬರುತ್ತಿದೆ, ಮತ್ತು ನಿಮ್ಮ ಕಾರು {promised} ಬದಲು {pickup}ಕ್ಕೆ ಸಿದ್ಧವಾಗುತ್ತದೆ. ವಿಳಂಬಕ್ಕೆ ಕ್ಷಮಿಸಿ.",
+                      "ಅದನ್ನು ಇಂದೇ ಇಲ್ಲಿ ತರಿಸಬಹುದು, ಮತ್ತು ನಿಮ್ಮ ಕಾರು {promised} ಬದಲು {pickup}ಕ್ಕೆ ಸಿದ್ಧವಾಗುತ್ತದೆ. ವಿಳಂಬಕ್ಕೆ ಕ್ಷಮಿಸಿ.",
         "first": "ನಮಸ್ಕಾರ {customer}, ನಿಮ್ಮ {vehicle} ಮೇಲೆ ಕೆಲಸ ಮಾಡುವಾಗ ಅದಕ್ಕೆ ಹೊಸ {part} ಕೂಡ ಬೇಕೆಂದು ಕಂಡುಬಂದಿದೆ. "
-                 "ಅದು ಬರುತ್ತಿದೆ, ಮತ್ತು ನಿಮ್ಮ ಕಾರು {pickup}ಕ್ಕೆ ಸಿದ್ಧವಾಗುತ್ತದೆ.",
+                 "ಅದನ್ನು ಇಂದೇ ಇಲ್ಲಿ ತರಿಸಬಹುದು, ಮತ್ತು ನಿಮ್ಮ ಕಾರು {pickup}ಕ್ಕೆ ಸಿದ್ಧವಾಗುತ್ತದೆ.",
         "tomorrow": "ನಮಸ್ಕಾರ {customer}, ನಿಮ್ಮ {vehicle} ಮೇಲೆ ಕೆಲಸ ಮಾಡುವಾಗ ಅದಕ್ಕೆ ಹೊಸ {part} ಕೂಡ ಬೇಕೆಂದು ಕಂಡುಬಂದಿದೆ. "
                     "ನಾವು ಅದನ್ನು ಆರ್ಡರ್ ಮಾಡಿದ್ದೇವೆ, ಮತ್ತು ನಿಮ್ಮ ಕಾರು ನಾಳೆ {pickup}ಕ್ಕೆ ಸಿದ್ಧವಾಗುತ್ತದೆ. ವಿಳಂಬಕ್ಕೆ ಕ್ಷಮಿಸಿ.",
         "not_today": "ನಮಸ್ಕಾರ {customer}, ನಿಮ್ಮ {vehicle} ಮೇಲೆ ಕೆಲಸ ಮಾಡುವಾಗ ಅದಕ್ಕೆ ಹೊಸ {part} ಕೂಡ ಬೇಕೆಂದು ಕಂಡುಬಂದಿದೆ. "
@@ -83,6 +94,8 @@ TEMPLATES: Dict[str, Dict[str, str]] = {
                         "ಹೆಚ್ಚುವರಿ ಕಾಯುವಿಕೆಗೆ ಕ್ಷಮಿಸಿ.",
         "update_sooner": "ನಮಸ್ಕಾರ {customer}, ನಿಮ್ಮ {vehicle} ಕುರಿತು ಒಳ್ಳೆಯ ಸುದ್ದಿ: ಅದು ನಾವು ಹೇಳಿದ {told}ಕ್ಕಿಂತ ಮೊದಲೇ, "
                          "{pickup}ಕ್ಕೆ ಸಿದ್ಧವಾಗುತ್ತದೆ.",
+        "declined_sooner": "ನಮಸ್ಕಾರ {customer}, ತಿಳಿಸಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು. {part} ಇಲ್ಲದೆ ನಿಮ್ಮ {vehicle} ನಾವು ಹೇಳಿದ {told}ಕ್ಕಿಂತ "
+                           "ಮೊದಲೇ, {pickup}ಕ್ಕೆ ಸಿದ್ಧವಾಗುತ್ತದೆ.",
         "nudge": "ನಮಸ್ಕಾರ {customer}, ನಿಮ್ಮ {vehicle} ಕುರಿತು ಒಂದು ಜ್ಞಾಪನೆ: ಹೊಸ {part} ಅಳವಡಿಸಿ ನಿಮ್ಮ ಕಾರಿನ ಕೆಲಸ ಮುಂದುವರಿಸಲು "
                  "ನಿಮ್ಮ ಒಪ್ಪಿಗೆ ಬೇಕು.",
         "on_time": "ನಮಸ್ಕಾರ {customer}, ನಿಮ್ಮ {vehicle} ಕುರಿತು ಮಾಹಿತಿ: ಅದರ {part} ಬರುತ್ತಿದೆ, ಸುಮಾರು {arrival}ಕ್ಕೆ ತಲುಪುತ್ತದೆ. "
@@ -90,9 +103,9 @@ TEMPLATES: Dict[str, Dict[str, str]] = {
     },
     "ta": {
         "first_late": "வணக்கம் {customer}, உங்கள் {vehicle} காரில் வேலை செய்யும்போது புதிய {part} தேவை என்று கண்டறிந்தோம். "
-                      "அது வந்துகொண்டிருக்கிறது, உங்கள் கார் {promised}க்கு பதிலாக {pickup}க்கு தயாராகும். தாமதத்திற்கு மன்னிக்கவும்.",
+                      "அதை இன்றே இங்கு வரவழைக்க முடியும், உங்கள் கார் {promised}க்கு பதிலாக {pickup}க்கு தயாராகும். தாமதத்திற்கு மன்னிக்கவும்.",
         "first": "வணக்கம் {customer}, உங்கள் {vehicle} காரில் வேலை செய்யும்போது புதிய {part} தேவை என்று கண்டறிந்தோம். "
-                 "அது வந்துகொண்டிருக்கிறது, உங்கள் கார் {pickup}க்கு தயாராகும்.",
+                 "அதை இன்றே இங்கு வரவழைக்க முடியும், உங்கள் கார் {pickup}க்கு தயாராகும்.",
         "tomorrow": "வணக்கம் {customer}, உங்கள் {vehicle} காரில் வேலை செய்யும்போது புதிய {part} தேவை என்று கண்டறிந்தோம். "
                     "அதை ஆர்டர் செய்துவிட்டோம், உங்கள் கார் நாளை {pickup}க்கு தயாராகும். தாமதத்திற்கு மன்னிக்கவும்.",
         "not_today": "வணக்கம் {customer}, உங்கள் {vehicle} காரில் வேலை செய்யும்போது புதிய {part} தேவை என்று கண்டறிந்தோம். "
@@ -102,6 +115,8 @@ TEMPLATES: Dict[str, Dict[str, str]] = {
                         "கூடுதல் காத்திருப்புக்கு மன்னிக்கவும்.",
         "update_sooner": "வணக்கம் {customer}, உங்கள் {vehicle} பற்றி நல்ல செய்தி: நாங்கள் சொன்ன {told}ஐ விட முன்னதாக, "
                          "{pickup}க்கே தயாராகிவிடும்.",
+        "declined_sooner": "வணக்கம் {customer}, தெரிவித்ததற்கு நன்றி. {part} இல்லாமல் உங்கள் {vehicle} நாங்கள் சொன்ன {told}ஐ "
+                           "விட முன்னதாக, {pickup}க்கு தயாராகும்.",
         "nudge": "வணக்கம் {customer}, உங்கள் {vehicle} பற்றி ஒரு நினைவூட்டல்: புதிய {part} பொருத்தி உங்கள் கார் வேலையைத் "
                  "தொடர உங்கள் ஒப்புதல் தேவை.",
         "on_time": "வணக்கம் {customer}, உங்கள் {vehicle} பற்றிய தகவல்: அதற்கான {part} வந்துகொண்டிருக்கிறது, சுமார் {arrival}க்கு "
@@ -191,7 +206,9 @@ def translate_body(body: str, lang: str, f: Optional[Dict[str, Any]]) -> tuple:
 
 def versions(text_en: str, lang: str, f: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """{sms, app, by} in `lang` (English when lang is "en"); None if no translation can be made."""
-    body, asks, named = split_yes(text_en)
+    m = LINK_RE.search(text_en or "")
+    link = m.group(1) if m else None
+    body, asks, named = split_yes(text_en[:m.start()] if m else text_en)
     part = named or (f or {}).get("part") or "part"
     if lang == "en":
         local, by = body, "original"
@@ -201,6 +218,8 @@ def versions(text_en: str, lang: str, f: Optional[Dict[str, Any]]) -> Optional[D
             return None
     else:
         return None
+    if link:
+        local = f"{local} {LINK_LINE[lang].format(link=link)}"
     if not asks:
         return {"sms": local, "app": local, "by": by, "asks": False}
     p = part_name(part, lang)

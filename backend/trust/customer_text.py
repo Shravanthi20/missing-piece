@@ -23,7 +23,7 @@ def template_text(customer: str, vehicle: str, part: str, pickup: datetime, prom
     late = pickup > promised
     return (
         f"Hi {customer}, while working on your {vehicle} we found it also needs a new {part}. "
-        f"One is on its way, and your car will be ready at {_fmt(pickup)}"
+        f"We can have one here today, and your car will be ready at {_fmt(pickup)}"
         + (f" instead of {_fmt(promised)}. Sorry for the delay" if late else "")
         + f". Reply YES to go ahead with the {part}."
     )
@@ -77,7 +77,7 @@ def draft_text(
     prompt = (
         "Write one short, warm text message (at most 45 words) from a car dealership's service desk. "
         f"Customer: {customer}. Car: {vehicle}. During a booked repair the technician found the car also needs "
-        f"a new {part}; the part is on its way. New pickup time: {_fmt(pickup)}. "
+        f"a new {part}; we can have the part here today (it is set aside, not yet sent, until the customer agrees; do not say it is on its way or ordered). New pickup time if she agrees: {_fmt(pickup)}. "
         + (f"Originally promised: {_fmt(promised)}; apologise briefly for the delay. " if late else "It is still on time. ")
         + f"Write the times exactly as given. End with: Reply YES to go ahead with the {part}. No emojis, no sign-off."
     )
@@ -104,6 +104,12 @@ def update_text(customer: str, vehicle: str, pickup: datetime, told: str) -> str
     if sooner:
         return f"Hi {customer}, good news about your {vehicle}: it will now be ready at {new}, earlier than the {told} we gave you."
     return f"Hi {customer}, an update on your {vehicle}: it will now be ready at {new}, not {told}. Sorry for the extra wait."
+
+
+def declined_text(customer: str, what: str, job: str, pickup: datetime, told: str) -> str:
+    """Earlier only because a found repair was turned down: plain, not "good news"."""
+    return (f"Hi {customer}, thanks for letting us know. Without the {what}, your {job} is done at {_fmt(pickup)}, "
+            f"earlier than the {told} we gave you.")
 
 
 def is_update(told: Optional[dict], pickup: datetime) -> bool:
