@@ -3,9 +3,10 @@ import { fmtTime } from "../api.js";
 import { Icon } from "../components/Icons.jsx";
 import { LangSwitch, useT } from "./i18n.jsx";
 
-/** Hash routes: #/tech/101, #/manager/201, #/customer/4521, #/live, #/story, #/ (sign-in). */
+/** Hash routes: #/tech/101, #/manager/201, #/c/<private token>, #/live, #/story, #/ (sign-in). */
 export function parseRoute(hash = window.location.hash) {
   const [, role = "", id = ""] = hash.replace(/^#/, "").split("/");
+  if (role === "c") return { role, id: id || null }; // a customer's link: a random code, not a number
   return { role, id: id ? Number(id) : null };
 }
 
@@ -45,13 +46,23 @@ const ROLE_LABEL = { technician: "Technician", manager: "Service manager", custo
 export function RoleBar({ user, compact = false, children }) {
   const { t } = useT();
   const inFrame = window.self !== window.top;
+  if (inFrame) {
+    // Inside the Live view's device frames: the frame already says who this is
+    return (
+      <header className={`rolebar rolebar-inframe ${compact ? "rolebar-compact" : ""}`}>
+        <div className="rolebar-inner">
+          <div className="rolebar-right">
+            {children}
+            <LangSwitch compact />
+          </div>
+        </div>
+      </header>
+    );
+  }
   return (
     <header className={`rolebar ${compact ? "rolebar-compact" : ""}`}>
       <div className="rolebar-inner">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <Icon.Puzzle width={16} height={16} />
-          </span>
           {!compact && <span className="brand-name">Missing Piece</span>}
           <span className={`role-chip role-${user?.role || "none"}`}>{t(ROLE_LABEL[user?.role] || "Sign in")}</span>
         </div>

@@ -6,7 +6,8 @@ import { DICT, JOBS, PARTS } from "./strings.js";
 /**
  * The role apps in English, Hindi, Kannada and Tamil. Strings are keyed by their English text:
  * t("Report a missing part") gives the translation, or the English when there isn't one.
- * The choice is kept in localStorage, so every app (and every frame of the live view) follows it.
+ * Each role keeps its own choice (technician, manager, customer), so switching Sarah's app to
+ * Tamil leaves Ravi's and Neha's as they were, also side by side in the live view.
  */
 export const LANGS = [
   { code: "en", label: "English", short: "EN", speech: "en-IN" },
@@ -14,11 +15,19 @@ export const LANGS = [
   { code: "kn", label: "ಕನ್ನಡ", short: "ಕ", speech: "kn-IN" },
   { code: "ta", label: "தமிழ்", short: "த", speech: "ta-IN" },
 ];
-const KEY = "mp-lang";
+const BASE = "mp-lang";
+const ROLES = ["tech", "manager", "customer"];
 const listeners = new Set();
 
+/** This window's storage key: one per role app; the sign-in page and live view share the plain one. */
+function key() {
+  const raw = (typeof window !== "undefined" ? window.location.hash : "").replace(/^#\/?/, "").split("/")[0];
+  const role = raw === "c" ? "customer" : raw;
+  return ROLES.includes(role) ? `${BASE}-${role}` : BASE;
+}
+
 function read() {
-  const v = (typeof localStorage !== "undefined" && localStorage.getItem(KEY)) || "en";
+  const v = (typeof localStorage !== "undefined" && localStorage.getItem(key())) || "en";
   return LANGS.some((l) => l.code === v) ? v : "en";
 }
 
@@ -29,12 +38,13 @@ function emit() {
   listeners.forEach((f) => f());
 }
 if (typeof window !== "undefined") {
-  window.addEventListener("storage", (e) => e.key === KEY && emit()); // other tabs and frames
+  window.addEventListener("storage", (e) => e.key === key() && emit()); // the same role in another tab
+  window.addEventListener("hashchange", emit); // signed in as another role
   document.documentElement.lang = current;
 }
 
 export function setLang(code) {
-  localStorage.setItem(KEY, code);
+  localStorage.setItem(key(), code);
   emit();
 }
 

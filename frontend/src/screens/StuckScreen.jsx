@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { api, fmtDuration, fmtMoney, fmtTime, plural, titleCase } from "../api.js";
+import { api, fmtDuration, fmtInr, fmtMoney, fmtTime, plural, titleCase } from "../api.js";
 import { useNow, usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { AnimatedNumber, RevealText, Skeleton } from "../components/Fx.jsx";
@@ -7,7 +7,7 @@ import { useT } from "../roles/i18n.jsx";
 
 // The four test notes from the build plan, plus one for a different bay. Notes are flagged
 // at the real time they're sent; the demo day itself is placed relative to the last reset.
-const TEST_NOTES = [
+export const TEST_NOTES = [
   { label: "Ravi's note", roId: 4521, note: "Water pump leaking, needs replacing." },
   { label: "Misspelt", roId: 4521, note: "watr pump leakng" },
   { label: "Squealing pads", roId: 4526, note: "Front pads squealing, worn to the backing plate" },
@@ -31,7 +31,7 @@ const BAY_STATE = {
 
 const firstName = (s = "") => s.split(" (")[0];
 const sentence = (s = "") => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
-const dollars = (n) => "$" + Math.round(n).toLocaleString();
+const dollars = (n) => fmtInr(n);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -575,7 +575,7 @@ function NoteResult({ stall }) {
   );
 }
 
-function NightCheck({ warnings, onRun, notify }) {
+export function NightCheck({ warnings, onRun, notify }) {
   const { t, part, job, lang } = useT();
   const [busy, setBusy] = useState(false);
   const tomorrow = new Date(Date.now() + 86_400_000);
@@ -722,7 +722,7 @@ function Hero({ stalls, onTheWay, idle, onSource }) {
         </div>
         <div className="hero-stat">
           <span className="big-number lost">{fmtMoney(idle)}</span>
-          <span className="subtle">{t("lost so far while the bay sits idle · about $125 an hour")}</span>
+          <span className="subtle">{t("lost so far while the bay sits idle · about ₹3,125 an hour")}</span>
         </div>
       </section>
     );

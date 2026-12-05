@@ -59,19 +59,16 @@ export default function Landing() {
     <div className="landing">
       <header className="landing-top">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <Icon.Puzzle width={18} height={18} />
-          </span>
           <span className="brand-name">Missing Piece</span>
           <span className="concept-tag">{t("Concept for Tekion ARC")}</span>
         </div>
         <div className="landing-actions">
           <LangSwitch />
           <a className="btn btn-secondary" href="#/story">
-            <Icon.Sparkle width={16} height={16} /> {t("Guided story")}
+            {t("Guided story")}
           </a>
           <a className="btn btn-primary" href="#/live">
-            <Icon.Store width={16} height={16} /> {t("Live demo: all roles side by side")}
+            {t("Live demo: all roles side by side")}
           </a>
         </div>
       </header>
@@ -82,7 +79,7 @@ export default function Landing() {
           {t("One missing part.")} <span className="h1-soft">{t("Three people, one plan.")}</span>
         </h1>
         <p className="hero-sub">
-          {t("The technician reports the part, the agent finds and orders it, and a manager is asked only when someone's time, money or another store's last unit is at stake. The customer follows it all from their phone.")}
+          {t("The technician reports it, the agent sources it, a manager decides what's at stake, and the customer sees it all.")}
         </p>
       </section>
 
@@ -128,7 +125,7 @@ export default function Landing() {
           <PersonList
             people={customers}
             role="customer"
-            href={(p) => `#/customer/${p.id}`}
+            href={(p) => `#/c/${p.link}`}
             sub={(p) => `${p.vehicle} · ${job(p.job_type)}`}
           />
         </section>

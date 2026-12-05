@@ -2,13 +2,21 @@
 
 // The signed-in demo user (role apps). Sent as X-User-Id; the guided story signs in as nobody.
 let currentUserId = null;
+let currentToken = null;
 export function setUser(id) {
   currentUserId = id ? String(id) : null;
 }
+/** A customer, from their private link (#/c/<token>): never by repair order number. */
+export function setCustomerToken(token) {
+  currentToken = token || null;
+}
 
-async function request(path, options = {}) {
+async function request(path, { user, token, ...options } = {}) {
   const headers = { "Content-Type": "application/json" };
-  if (currentUserId) headers["X-User-Id"] = currentUserId;
+  const link = token ?? (user ? null : currentToken);
+  const who = user ?? currentUserId;
+  if (link) headers["X-Customer-Token"] = link;
+  else if (who) headers["X-User-Id"] = String(who);
   const res = await fetch(path, { headers, ...options });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -19,6 +27,11 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  // As a given person (the live view's guided demo acts for each of them)
+  asUser: (id, path, body) =>
+    request(path, body === undefined ? { user: id } : { user: id, method: "POST", body: JSON.stringify(body) }),
+  asCustomer: (token, path, body) =>
+    request(path, body === undefined ? { token } : { token, method: "POST", body: JSON.stringify(body) }),
   names: (lang) => request(`/names?lang=${lang}`),
   translate: (lang, texts) => request("/translate", { method: "POST", body: JSON.stringify({ lang, texts }) }),
   stalls: () => request("/stalls"),
@@ -49,7 +62,8 @@ export const api = {
   messagePreview: (roId, text, pickupAt) =>
     request("/messages/preview", { method: "POST", body: JSON.stringify({ ro_id: roId, text, pickup_at: pickupAt || null }) }),
   audit: (roId) => request(`/audit${roId ? `?ro_id=${roId}` : ""}`),
-  stocking: (storeId = 1) => request(`/insights/stocking?store_id=${storeId}`),
+  stocking: (storeId = 1, top = 5) => request(`/insights/stocking?store_id=${storeId}&top=${top}`),
+  restock: (body) => request("/insights/restock", { method: "POST", body: JSON.stringify(body) }),
   scenariosLatest: () => request("/scenarios/latest"),
   runScenarios: () => request("/scenarios/run", { method: "POST" }),
   queueStatus: () => request("/queue/status"),
@@ -69,11 +83,13 @@ export const api = {
   techJobs: () => request("/tech/jobs"),
   techReport: (roId, parts, note) =>
     request("/tech/report", { method: "POST", body: JSON.stringify({ ro_id: roId, parts, note }) }),
+  techPartHere: (roId) => request("/tech/part-here", { method: "POST", body: JSON.stringify({ ro_id: roId }) }),
   techPartProblem: (roId, problem) =>
     request("/tech/part-problem", { method: "POST", body: JSON.stringify({ ro_id: roId, problem }) }),
   voiceConfig: () => request("/tech/voice/config"),
   techVoice: (body) => request("/tech/voice", { method: "POST", body: JSON.stringify(body) }),
   inbox: () => request("/manager/inbox"),
+  noSource: (stallId, body) => request(`/stalls/${stallId}/no-source`, { method: "POST", body: JSON.stringify(body) }),
   decide: (id, body) => request(`/manager/approvals/${id}/decide`, { method: "POST", body: JSON.stringify(body) }),
   managerCustomers: () => request("/manager/customers"),
   managerRo: (roId) => request(`/manager/ro/${roId}`),
@@ -84,9 +100,11 @@ export const api = {
   managerResolve: (roId, text) => request(`/manager/ro/${roId}/resolve`, { method: "POST", body: JSON.stringify({ text }) }),
   activity: () => request("/manager/activity"),
   stock: () => request("/manager/stock"),
-  reports: (days = 30) => request(`/manager/reports?days=${days}`),
+  reports: (days = 30, storeId = null) => request(`/manager/reports?days=${days}${storeId ? `&store_id=${storeId}` : ""}`),
   myCar: (lang = "en") => request(`/me/car?lang=${lang}`),
   approveRepair: () => request("/me/approve-repair", { method: "POST" }),
+  declineRepair: () => request("/me/decline-repair", { method: "POST" }),
+  callMe: () => request("/me/call-me", { method: "POST" }),
   chat: (text, person = false, lang = "en") => request("/me/chat", { method: "POST", body: JSON.stringify({ text, person, lang }) }),
   handover: (mode, address) => request("/me/handover", { method: "POST", body: JSON.stringify({ mode, address }) }),
   payConfig: () => request("/payments/config"),
@@ -125,8 +143,13 @@ export function fmtDuration(ms) {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
+/** Money everywhere outside the bill: whole rupees with Indian digit grouping (₹8,375; ₹1,25,000). */
+export function fmtInr(n) {
+  return `₹${Math.round(Number(n || 0)).toLocaleString("en-IN")}`;
+}
+
 export function fmtMoney(n) {
-  return `$${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return fmtInr(n);
 }
 
 export function titleCase(s = "") {

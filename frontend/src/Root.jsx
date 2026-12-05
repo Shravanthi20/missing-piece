@@ -1,5 +1,5 @@
 import React, { useEffect } from "react";
-import { setUser } from "./api.js";
+import { setCustomerToken, setUser } from "./api.js";
 import App from "./App.jsx";
 import Landing from "./roles/Landing.jsx";
 import TechApp from "./roles/TechApp.jsx";
@@ -14,7 +14,7 @@ import { autoTranslate } from "./roles/autoTranslate.js";
  *   #/                 sign in as a technician, a manager or a customer
  *   #/tech/101         Ravi's jobs
  *   #/manager/201      Neha, Store A's service manager
- *   #/customer/4521    Sarah's car
+ *   #/c/<token>        a customer's car, from the private link in their text
  *   #/live             all three side by side, for presenting
  *   #/story            the guided story (the original single-screen walkthrough)
  */
@@ -44,7 +44,7 @@ export default function Root() {
   const route = useRoute();
   const lang = useLang();
   // Lines the backend writes in English are translated on the technician's and customer's screens
-  const onScreen = route.role === "tech" || route.role === "customer" ? lang : "en";
+  const onScreen = route.role === "tech" || route.role === "c" ? lang : "en";
   useEffect(() => autoTranslate(onScreen), [onScreen]);
   return (
     <Boundary key={`${route.role}-${route.id}`}>
@@ -54,7 +54,16 @@ export default function Root() {
 }
 
 function Routed({ role, id }) {
-  const app = { tech: TechApp, manager: ManagerApp, customer: CustomerApp }[role];
+  if ((role === "tech" || role === "c") && id && window.self === window.top && window.innerWidth > 640) {
+    return <PhoneStage role={role} />;
+  }
+  setCustomerToken(role === "c" ? id : null);
+  if (role === "c") {
+    setUser(null);
+    return <CustomerApp key={`c-${id}`} id={id} />;
+  }
+  if (role === "customer") return <OldCustomerLink />;
+  const app = { tech: TechApp, manager: ManagerApp }[role];
   setUser(app ? id : null);
   if (app) {
     const View = app;
@@ -63,4 +72,37 @@ function Routed({ role, id }) {
   if (role === "live") return <LiveView />;
   if (role === "story") return <App />;
   return <Landing />;
+}
+
+/** #/customer/4521 no longer opens a car: the number could be changed to see someone else's. */
+function OldCustomerLink() {
+  return (
+    <div className="role-error">
+      <h2>This link has changed</h2>
+      <p className="subtle">Customers now open their car from the private link in their text. On the demo sign-in page, pick the customer.</p>
+      <a className="btn btn-primary" href="#/">Sign-in page</a>
+    </div>
+  );
+}
+
+/**
+ * On a computer, the technician and customer apps are shown inside a phone, as in the Live view;
+ * the app itself runs in the frame (same page, same address). On a real phone they fill the screen.
+ */
+function PhoneStage({ role }) {
+  const src = window.location.hash;
+  return (
+    <div className="phone-stage">
+      <header className="phone-stage-bar">
+        <strong>Missing Piece</strong>
+        <span className="subtle">{role === "tech" ? "Technician's phone" : "Customer's phone"}</span>
+        <a className="btn btn-ghost btn-sm" href="#/">
+          Sign-in page
+        </a>
+      </header>
+      <div className="device device-phone phone-stage-device">
+        <iframe key={src} title={role === "tech" ? "Technician" : "Customer"} src={src} />
+      </div>
+    </div>
+  );
 }

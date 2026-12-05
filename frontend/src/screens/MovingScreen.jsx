@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtTime, plural } from "../api.js";
-import { usePolling } from "../hooks.js";
+import { useNow, usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { RevealText, Skeleton } from "../components/Fx.jsx";
 import TextSheet from "../components/TextSheet.jsx";
@@ -8,6 +8,8 @@ import { translate, useT } from "../roles/i18n.jsx";
 import { JOBS, PARTS } from "../roles/strings.js";
 
 const ROW = 88; // px per bay row on the timeline
+const WINDOW_HOURS = 6; // the timeline shows from now to six hours ahead, fitted to its width
+const HALF_HOUR = 1_800_000;
 const BAND = 20; // top band of each row, for "part arrives" markers
 const WALK_IN_JOBS = [
   { job: "oil change", minutes: 60 },
@@ -56,20 +58,82 @@ function freeNote(plan, tr) {
   return tr("Free · no technician on shift");
 }
 
-function Timeline({ plan }) {
+/** The shop clock (demo time included), ticking every 15 seconds. */
+function useShopNow() {
+  const now = useNow(15000);
+  const { data: status } = usePolling(api.status, 15000);
+  return now + (status?.shop_offset_seconds || 0) * 1000;
+}
+
+/** Width of an element, kept up to date as its panel resizes. */
+function useWidth(ref, fallback) {
+  const [w, setW] = useState(fallback);
+  useEffect(() => {
+    if (!ref.current) return undefined;
+    const ro = new ResizeObserver(([e]) => setW(e.contentRect.width));
+    ro.observe(ref.current);
+    return () => ro.disconnect();
+  }, [ref]);
+  return w || fallback;
+}
+
+export function TimelineLegend() {
+  const { t: tr } = useT();
+  return (
+    <div className="legend tline-legend">
+      <span><i className="key key-fixed" /> {tr("Under way")}</span>
+      <span><i className="key key-plain" /> {tr("Planned")}</span>
+      <span><i className="key key-moved" /> {tr("Moved to this bay")}</span>
+      <span><i className="key key-late" /> {tr("Past its promise")}</span>
+      <span><i className="key key-stuck" /> {tr("Waiting on a part")}</span>
+      <span><i className="tl-diamond" /> {tr("Part arrives")}</span>
+    </div>
+  );
+}
+
+function Timeline({ plan, liveNow }) {
   const { t: tr, part, lang } = useT();
   const lbl = labelIn(lang);
-  const ws = t(plan.view_start || plan.window_start);
-  const we = t(plan.view_end || plan.window_end);
+  const tracksRef = useRef(null);
+  const trackPx = useWidth(tracksRef, 860);
+  // From the current half hour to six hours ahead, whatever the panel width
+  const nowMs = liveNow || t(plan.now);
+  const ws = Math.floor(nowMs / HALF_HOUR) * HALF_HOUR;
+  const we = ws + WINDOW_HOURS * 3_600_000;
   const pct = (iso) => Math.min(100, Math.max(0, ((t(iso) - ws) / (we - ws)) * 100));
+  const inView = (a, b) => t(b) > ws && t(a) < we;
   const hours = [];
   const first = new Date(ws);
   first.setMinutes(0, 0, 0);
   for (let h = first.getTime() + (first.getTime() < ws ? 3_600_000 : 0); h <= we; h += 3_600_000) hours.push(h);
   const rowOf = Object.fromEntries(plan.bays.map((b, i) => [b.id, i]));
-  const now = t(plan.now);
+  const now = nowMs;
   const empty = plan.bays.filter((b) => !plan.jobs.some((j) => j.bay_id === b.id && t(j.end) > ws));
   const note = empty.length ? freeNote(plan, tr) : "";
+
+  // The re-plan, made visible: when a new plan arrives, jobs that changed bay or time slide to
+  // their new place, a ghost fades out where they were, and they stay outlined for a moment.
+  const prevJobs = useRef(null);
+  const [flash, setFlash] = useState({ ids: new Set(), ghosts: [] });
+  useEffect(() => {
+    const now = Object.fromEntries(plan.jobs.map((j) => [j.job_id || j.ro_id, j]));
+    const before = prevJobs.current;
+    prevJobs.current = now;
+    if (!before) return undefined;
+    const ghosts = [];
+    const ids = new Set();
+    for (const [id, j] of Object.entries(now)) {
+      const b = before[id];
+      if (b && (b.bay_id !== j.bay_id || b.start !== j.start) && rowOf[b.bay_id] != null) {
+        ids.add(id);
+        ghosts.push({ id, bay_id: b.bay_id, start: b.start, end: b.end });
+      }
+    }
+    if (!ids.size) return undefined;
+    setFlash({ ids, ghosts });
+    const timer = setTimeout(() => setFlash({ ids: new Set(), ghosts: [] }), 3500);
+    return () => clearTimeout(timer);
+  }, [plan.created_at]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="tline">
@@ -91,7 +155,7 @@ function Timeline({ plan }) {
             </span>
           ))}
         </div>
-        <div className="tline-tracks" style={{ height: plan.bays.length * ROW }}>
+        <div className="tline-tracks" ref={tracksRef} style={{ height: plan.bays.length * ROW }}>
           {plan.bays.map((b, i) => (
             <div key={b.id} className="tline-row" style={{ top: i * ROW, height: ROW }}>
               {empty.includes(b) && <span className="tline-empty">{note}</span>}
@@ -101,12 +165,12 @@ function Timeline({ plan }) {
             <span key={h} className="tline-hour" style={{ left: `${((h - ws) / (we - ws)) * 100}%` }} />
           ))}
           {now >= ws && now <= we && (
-            <span className="tline-now" style={{ left: `${pct(plan.now)}%` }}>
-              <em>{tr("Now {time}", { time: fmtTime(plan.now) })}</em>
+            <span className="tline-now" style={{ left: `${((now - ws) / (we - ws)) * 100}%` }}>
+              <em>{tr("Now")}</em>
             </span>
           )}
           {plan.jobs
-            .filter((j) => j.part_arrives_at && j.bay_id != null)
+            .filter((j) => j.part_arrives_at && j.bay_id != null && inView(j.part_arrives_at, j.part_arrives_at))
             .map((j) => (
               <span
                 key={`arr-${j.job_id || j.ro_id}`}
@@ -118,7 +182,15 @@ function Timeline({ plan }) {
                 <em>{tr("{part} arrives {time}", { part: j.extra[0] ? part(j.extra[0]) : tr("Part"), time: fmtTime(j.part_arrives_at) })}</em>
               </span>
             ))}
-          {plan.jobs.map((j) => {
+          {flash.ghosts.filter((g) => inView(g.start, g.end)).map((g) => (
+            <div
+              key={`ghost-${g.id}`}
+              className="tline-ghost"
+              aria-hidden="true"
+              style={{ left: `${pct(g.start)}%`, width: `${Math.max(1.5, pct(g.end) - pct(g.start))}%`, top: rowOf[g.bay_id] * ROW + BAND + 4, height: ROW - BAND - 12 }}
+            />
+          ))}
+          {plan.jobs.filter((j) => inView(j.start, j.end)).map((j) => {
             const left = pct(j.start);
             const width = Math.max(1.5, pct(j.end) - left);
             const late = j.late_minutes > 0;
@@ -126,21 +198,21 @@ function Timeline({ plan }) {
             // are listed under "What changed", so they stay neutral here.
             const moved = plan.reason !== "booked" && j.state === "planned" && j.moved_bay;
             // Fit the text to the block: the full label if it fits, else one word, else name only.
-            const px = (width / 100) * 860;
+            const px = (width / 100) * trackPx;
             const label = lbl(j.label);
-            const size = px < 90 ? "is-tiny" : px < label.length * 7.5 + 28 ? "is-short" : "";
-            // Name and technician if they fit; else just the name (the full line is in the tooltip).
+            // Short blocks show the job name only; the rest is in the tooltip
+            const size = px < 120 ? "is-short" : "";
             const who = px >= `${j.customer} · ${j.tech}`.length * 6.8 + 24 ? `${j.customer} · ${j.tech}` : j.customer;
             return (
               <div
                 key={j.job_id || j.ro_id}
-                className={`tline-job ${size} ${j.state === "part_coming" ? "is-restart" : ""} ${j.state === "fixed" ? "is-fixed" : ""} ${moved || (j.state === "part_coming" && j.moved_bay) ? "is-moved" : ""} ${late ? "is-late" : ""} ${j.stuck_since_plan ? "is-stuck" : ""}`}
+                className={`tline-job ${size} ${flash.ids.has(String(j.job_id || j.ro_id)) ? "is-just-moved" : ""} ${j.state === "part_coming" ? "is-restart" : ""} ${j.state === "fixed" ? "is-fixed" : ""} ${moved || (j.state === "part_coming" && j.moved_bay) ? "is-moved" : ""} ${late ? "is-late" : ""} ${j.stuck_since_plan ? "is-stuck" : ""} ${j.tentative ? "is-tentative" : ""}`}
                 style={{ left: `${left}%`, width: `${width}%`, top: rowOf[j.bay_id] * ROW + BAND + 4, height: ROW - BAND - 12 }}
-                title={`${j.customer} · ${label} · ${j.tech} · ${fmtTime(j.start)}–${fmtTime(j.end)}${late ? ` · ${tr("{time} past the promise", { time: span(j.late_minutes) })}` : ""}${moved ? ` · ${tr("moved by the re-plan")}` : ""}${j.overtime && t(j.end) > Math.max(...(plan.techs || []).filter((x) => x.id === j.tech_id).map((x) => t(x.shift_end))) ? ` · ${tr("overtime approved")}` : ""}`}
+                title={`${j.customer} · ${label} · ${j.tech} · ${fmtTime(j.start)}–${fmtTime(j.end)}${late ? ` · ${tr("{time} past the promise", { time: span(j.late_minutes) })}` : ""}${moved ? ` · ${tr("moved by the re-plan")}` : ""}${j.tentative ? ` · ${tr("Tentative: only if {customer} approves", { customer: j.customer })}` : ""}${j.overtime && t(j.end) > Math.max(...(plan.techs || []).filter((x) => x.id === j.tech_id).map((x) => t(x.shift_end))) ? ` · ${tr("overtime approved")}` : ""}`}
               >
-                <strong>{size ? label.split(" ")[0] : label}</strong>
-                <span>{who}</span>
-                <small>{range(j.start, j.end)}</small>
+                <strong>{label}</strong>
+                {!size && <span>{who}</span>}
+                {!size && <small>{range(j.start, j.end)}</small>}
               </div>
             );
           })}
@@ -164,7 +236,8 @@ function EventsRow({ plan, onTheWay, onEvent, busy, notify }) {
   const [walk, setWalk] = useState(0);
   const [vin, setVin] = useState("");
   // A part still on its way (not yet checked in): it can run late, arrive, or arrive wrong
-  const late = onTheWay.find((i) => i.plan_id && i.arrives_at && !i.chosen.every((c) => c.arrived_at));
+  // A part held for the customer's answer hasn't shipped: it can't run late or be checked in
+  const late = onTheWay.find((i) => i.plan_id && !i.held && i.arrives_at && !i.chosen.every((c) => c.arrived_at));
   const lateLabel = late
     ? tr("{part} for {name}, due {time}", {
         part: cap(firstName(late.chosen[0]?.part_name || tr("Part")).toLowerCase()),
@@ -178,7 +251,7 @@ function EventsRow({ plan, onTheWay, onEvent, busy, notify }) {
     <section className="section">
       <div className="section-head">
         <h2 className="section-title">{tr("Something changed?")}</h2>
-        <span className="subtle">{tr("Tell Missing Piece and the plan rebuilds instantly.")}</span>
+
       </div>
       <div className="events-row">
         <div className="event-card spot">
@@ -317,8 +390,9 @@ function ChoiceButtons({ roId, choices, choosing, onChoose, large = false }) {
   );
 }
 
-export default function MovingScreen({ notify = () => {}, onGoStuck }) {
+export default function MovingScreen({ notify = () => {}, onGoStuck, embedded = false }) {
   const { t: tr, part: partName, lang } = useT();
+  const liveNow = useShopNow();
   const whose = whoseIn(lang);
   const lbl = labelIn(lang);
   const planQ = usePolling(() => api.schedule(1), 4000);
@@ -406,6 +480,170 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
     return lastOf(roId) || (tm && { ...tm, pickup_at: tm.ready_at, late_minutes: 1, extra: [] });
   };
 
+
+  const alertsView = (
+  alerts.length > 0 && (
+    <section className="alerts" role="alert">
+      {alerts.map((a) => {
+        const job = textFor(a.ro_id);
+        const choose = a.choices && a.choices.length > 0;
+        return (
+          <div key={a.ro_id} className="alert-row">
+            <Icon.Alert width={17} height={17} />
+            <span>
+              <strong>
+                {choose
+                  ? cap(tr("{whose} {job} doesn't fit today.", { whose: whose(a.customer), job: lbl(a.job) }))
+                  : !a.told
+                    ? tr("{name} hasn't been told the new time.", { name: a.customer })
+                    : a.told === "not today"
+                      ? tr("{name} was told the car won't be ready today.", { name: a.customer })
+                      : tr("{name} was told {time}.", { name: a.customer, time: a.told })}
+              </strong>{" "}
+              {choose
+                ? a.told && a.told !== "not today"
+                  ? `${tr("{name} was told {time}.", { name: a.customer, time: a.told })} ${tr("Choose first; the text goes after.")}`
+                  : tr("Choose first; the text goes after.")
+                : !a.told
+                  ? tr("The car will be ready: {time}.", { time: a.now })
+                  : tr("The new pickup time is {time}.", { time: a.now })}
+            </span>
+            {choose ? (
+              <ChoiceButtons roId={a.ro_id} choices={a.choices} choosing={choosing} onChoose={onChoose} />
+            ) : (
+              job && (
+                <button className="btn btn-primary" onClick={() => setTexting({ job })}>
+                  <Icon.Send width={15} height={15} /> {tr("Text {name}", { name: a.customer })}
+                </button>
+              )
+            )}
+          </div>
+        );
+      })}
+    </section>
+  )
+  );
+  const pickupsView = (
+    <ul className="pickups">
+      {pickups.map((j) => (
+        <li key={j.ro_id}>
+          <span>
+            <strong>{j.customer}</strong>
+            <small>{lbl(j.ro_label || j.label)}</small>
+          </span>
+          <span className="pickup-time">
+            {fmtTime(j.pickup_at)}
+            {j.late_minutes > 0 ? (
+              <small className="late">{tr("was {time}", { time: fmtTime(j.promised_at) })}</small>
+            ) : (
+              <small className="ok">{tr("on time")}</small>
+            )}
+          </span>
+        </li>
+      ))}
+      {plan.unscheduled.map((u) => (
+        <li key={`u-${u.ro_id}`}>
+          <span>
+            <strong>{u.customer}</strong>
+            <small>{lbl(u.label)}</small>
+          </span>
+          <span className="pickup-time late-text">
+            {tr("Not today")}
+            <small className="late">{tr("was {time}", { time: fmtTime(u.promised_at) })}</small>
+          </span>
+        </li>
+      ))}
+      {tomorrow.map((x) => (
+        <li key={`t-${x.ro_id}`}>
+          <span>
+            <strong>{x.customer}</strong>
+            <small>{lbl(x.label)}</small>
+          </span>
+          <span className="pickup-time late-text">
+            {tr("Tomorrow {time}", { time: fmtTime(x.ready_at) })}
+            <small className="late">{tr("was {time}", { time: fmtTime(x.promised_at) })}</small>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+  const waitingView = (
+    (plan.waiting.length > 0 || plan.unscheduled.length > 0) && (
+      <div className="waiting-list">
+        {plan.waiting.map((w) => (
+          <div key={`w-${w.job_id || w.ro_id}`} className="waiting-item">
+            <span className="badge badge-stuck">{tr("Not planned")}</span>
+            <span>
+              <strong>
+                {w.customer} · {lbl(w.label)}
+              </strong>
+              <small>{w.reason}</small>
+            </span>
+          </div>
+        ))}
+        {plan.unscheduled.map((u) => (
+          <div key={`u-${u.ro_id}`} className="waiting-item">
+            <span className="badge badge-waiting">{tr("Doesn't fit today")}</span>
+            <span>
+              <strong>
+                {u.customer} · {lbl(cap(u.job_name || u.label))}
+              </strong>
+              <small>{cap(u.reason)}</small>
+            </span>
+          </div>
+        ))}
+      </div>
+    )
+  );
+
+  if (embedded) {
+    // The manager's Today screen: what needs a decision first, then the day, then pickups
+    return (
+      <div className="today-plan">
+        {alertsView}
+        <section className="section">
+          <div className="section-head">
+            <h2 className="section-title">{tr("Bays today")}</h2>
+            <span className="subtle">
+              {plan.reason === "booked" ? tr("As booked") : tr("Planned at {time}", { time: fmtTime(plan.now) })}
+            </span>
+          </div>
+          <div className="card tline-card">
+            <Timeline plan={plan} liveNow={liveNow} />
+          </div>
+          <TimelineLegend />
+          {waitingView}
+        </section>
+        <section className="section">
+          <div className="section-head">
+            <h2 className="section-title">{tr("Pickup times")}</h2>
+          </div>
+          {pickupsView}
+        </section>
+        {plan.changes.length > 0 && plan.reason !== "booked" && (
+          <section className="section">
+            <div className="section-head">
+              <h2 className="section-title">{tr("What changed")}</h2>
+            </div>
+            <ul className="change-rows">
+              {plan.changes.map((c, i) => (
+                <li key={`${plan.created_at}-${i}`} className={i === 0 ? "is-first" : ""}>{c}</li>
+              ))}
+            </ul>
+          </section>
+        )}
+        <details className="events-box">
+          <summary>{tr("Something changed?")}</summary>
+          <EventsRow plan={plan} onTheWay={onTheWay} onEvent={onEvent} busy={busy} notify={notify} />
+        </details>
+        {texting && (
+          <TextSheet job={texting.job} draft={texting.draft} onClose={() => setTexting(null)}
+                     onSent={() => Promise.all([sentQ.refresh(), planQ.refresh()])} notify={notify} />
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="screen">
       <section className="hero page-hero">
@@ -475,12 +713,7 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
                     span: span(restart.minutes),
                     start: fmtTime(restart.start),
                   })
-              : stuck.length
-                ? cap(tr("{whose} car is stuck. Once you approve a fix, waiting work moves into the free bay and {name} gets an honest pickup time.", {
-                    whose: whose(stuck[0].customer),
-                    name: stuck[0].customer,
-                  }))
-                : tr("When a part goes missing, waiting work moves into the free bay and each customer gets an honest pickup time.")}
+              : ""}
           </p>
           {notToday ? (
             <div className="hero-actions">
@@ -511,46 +744,7 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
         </div>
       </section>
 
-      {alerts.length > 0 && (
-        <section className="alerts" role="alert">
-          {alerts.map((a) => {
-            const job = textFor(a.ro_id);
-            const choose = a.choices && a.choices.length > 0;
-            return (
-              <div key={a.ro_id} className="alert-row">
-                <Icon.Alert width={17} height={17} />
-                <span>
-                  <strong>
-                    {choose
-                      ? cap(tr("{whose} {job} doesn't fit today.", { whose: whose(a.customer), job: lbl(a.job) }))
-                      : !a.told
-                        ? tr("{name} hasn't been told the new time.", { name: a.customer })
-                        : a.told === "not today"
-                          ? tr("{name} was told the car won't be ready today.", { name: a.customer })
-                          : tr("{name} was told {time}.", { name: a.customer, time: a.told })}
-                  </strong>{" "}
-                  {choose
-                    ? a.told && a.told !== "not today"
-                      ? `${tr("{name} was told {time}.", { name: a.customer, time: a.told })} ${tr("Choose first; the text goes after.")}`
-                      : tr("Choose first; the text goes after.")
-                    : !a.told
-                      ? tr("The car will be ready: {time}.", { time: a.now })
-                      : tr("The new pickup time is {time}.", { time: a.now })}
-                </span>
-                {choose ? (
-                  <ChoiceButtons roId={a.ro_id} choices={a.choices} choosing={choosing} onChoose={onChoose} />
-                ) : (
-                  job && (
-                    <button className="btn btn-primary" onClick={() => setTexting({ job })}>
-                      <Icon.Send width={15} height={15} /> {tr("Text {name}", { name: a.customer })}
-                    </button>
-                  )
-                )}
-              </div>
-            );
-          })}
-        </section>
-      )}
+      {alertsView}
 
       <EventsRow plan={plan} onTheWay={onTheWay} onEvent={onEvent} busy={busy} notify={notify} />
 
@@ -596,35 +790,10 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
             </div>
           </div>
           <div className="card tline-card spot">
-            <Timeline plan={plan} />
+            <Timeline plan={plan} liveNow={liveNow} />
           </div>
 
-          {(plan.waiting.length > 0 || plan.unscheduled.length > 0) && (
-            <div className="waiting-list">
-              {plan.waiting.map((w) => (
-                <div key={`w-${w.job_id || w.ro_id}`} className="waiting-item">
-                  <span className="badge badge-stuck">{tr("Not planned")}</span>
-                  <span>
-                    <strong>
-                      {w.customer} · {lbl(w.label)}
-                    </strong>
-                    <small>{w.reason}</small>
-                  </span>
-                </div>
-              ))}
-              {plan.unscheduled.map((u) => (
-                <div key={`u-${u.ro_id}`} className="waiting-item">
-                  <span className="badge badge-waiting">{tr("Doesn't fit today")}</span>
-                  <span>
-                    <strong>
-                      {u.customer} · {lbl(cap(u.job_name || u.label))}
-                    </strong>
-                    <small>{cap(u.reason)}</small>
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
+          {waitingView}
         </section>
 
         <aside className="side-col">
@@ -632,48 +801,7 @@ export default function MovingScreen({ notify = () => {}, onGoStuck }) {
             <div className="side-card-head">
               <h3>{tr("Pickup times")}</h3>
             </div>
-            <ul className="pickups">
-              {pickups.map((j) => (
-                <li key={j.ro_id}>
-                  <span>
-                    <strong>{j.customer}</strong>
-                    <small>{lbl(j.ro_label || j.label)}</small>
-                  </span>
-                  <span className="pickup-time">
-                    {fmtTime(j.pickup_at)}
-                    {j.late_minutes > 0 ? (
-                      <small className="late">{tr("was {time}", { time: fmtTime(j.promised_at) })}</small>
-                    ) : (
-                      <small className="ok">{tr("on time")}</small>
-                    )}
-                  </span>
-                </li>
-              ))}
-              {plan.unscheduled.map((u) => (
-                <li key={`u-${u.ro_id}`}>
-                  <span>
-                    <strong>{u.customer}</strong>
-                    <small>{lbl(u.label)}</small>
-                  </span>
-                  <span className="pickup-time late-text">
-                    {tr("Not today")}
-                    <small className="late">{tr("was {time}", { time: fmtTime(u.promised_at) })}</small>
-                  </span>
-                </li>
-              ))}
-              {tomorrow.map((x) => (
-                <li key={`t-${x.ro_id}`}>
-                  <span>
-                    <strong>{x.customer}</strong>
-                    <small>{lbl(x.label)}</small>
-                  </span>
-                  <span className="pickup-time late-text">
-                    {tr("Tomorrow {time}", { time: fmtTime(x.ready_at) })}
-                    <small className="late">{tr("was {time}", { time: fmtTime(x.promised_at) })}</small>
-                  </span>
-                </li>
-              ))}
-            </ul>
+            {pickupsView}
           </section>
         </aside>
       </div>
