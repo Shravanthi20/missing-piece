@@ -199,7 +199,7 @@ total     = price + delivery + (hours until arrival × IDLE_BAY_COST_PER_HOUR) +
 wait cost = LOANER_CAR_COST if the car would be ready after promised_at, else 0
 ```
 
-Configuration (`config.py`): `IDLE_BAY_COST_PER_HOUR = 125`, `LOANER_CAR_COST = 50`.
+Configuration (`config.py`, in rupees): `IDLE_BAY_COST_PER_HOUR = 3125` (env `IDLE_BAY_COST_PER_HOUR_INR`), `LOANER_CAR_COST = 1250` (env `LOANER_CAR_COST_INR`).
 
 Ranking: options with a known arrival time first, ordered by `total`; options without one follow, ordered by `total`.
 
@@ -207,9 +207,9 @@ Reference case, RO #4521:
 
 | Option | Part + delivery | ETA | Idle bay | Wait | Total |
 |--------|----------------:|----:|---------:|-----:|------:|
-| Store B (sister) | $210 | 1 h | $125 | $0 | **$335** |
-| Supplier A | $180 | 4 h | $500 | $50 | **$730** |
-| Supplier B | $200 | unknown | — | — | ranked last · call to confirm |
+| Store B (sister) | ₹5,250 | 1 h | ₹3,125 | ₹0 | **₹8,375** |
+| Supplier A | ₹4,500 | 4 h | ₹12,500 | ₹1,250 | **₹18,250** |
+| Supplier B | ₹5,000 | unknown | — | — | ranked last · call to confirm |
 
 The sister-store transfer price is configuration data, not a constant in `score()`.
 
@@ -263,7 +263,7 @@ Concurrency tests must run on PostgreSQL; SQLite does not honour `FOR UPDATE`.
 
 Implementation notes: the day is anchored on the demo clock (not fixed to 8 AM–6 PM); each repair order is split into one job per skill: the booked job (Sarah's brakes, 120 min) carries on as soon as its own parts are on the shelf, and each repair found during it (the water pump, 105 min from `ADDED_LABOR_MINUTES` in `config.py`) is its own job that starts after its part arrives and after the booked job ends (same car). Jobs under way are pinned in their bay with their technician. When a booked job itself waits for a part, a small tie-breaker keeps its bay's crew working on other waiting jobs. A car that can't be finished today is not texted until the manager chooses overtime (`OVERTIME_MINUTES`, 120) or tomorrow. Every re-plan is saved in the `schedules` table (newest = live plan) and on the approved plan's `plans.schedule`.
 
-**Shop clock** (`backend/clock.py`): during 8 AM–6 PM the shop clock is the real time. A demo reset outside those hours (or with `DEMO_CLOCK` set) starts the shop day at 10:15 AM and the clock ticks on from there; the offset is kept in the `app_state` table. Every "now" and "today" in the backend reads this clock, and the header shows "demo time" when it is shifted.
+**Shop clock** (`backend/clock.py`): a demo reset starts the shop day at 10:15 AM (or `DEMO_CLOCK`), whatever the real time, and the clock ticks on from there, so shifts stay 8 AM–5 PM and no pickup is shown after closing; the offset is kept in the `app_state` table. Every "now" and "today" in the backend reads this clock, and the header shows "demo time" when it is shifted.
 
 ### 6.1 Purpose
 
@@ -368,7 +368,7 @@ Every component writes through `audit(actor, action, input, reason)`. Each plan 
 | Time | Actor | Action | Reason |
 |------|-------|--------|--------|
 | 10:18:02 | agent | stall_flagged | Water pump: 0 in stock at Store A (read by AI, 93%) |
-| 10:18:03 | agent | options_ranked | Sister store $335 ahead of Supplier A $730 |
+| 10:18:03 | agent | options_ranked | Sister store ₹8,375 ahead of Supplier A ₹18,250 |
 | 10:19:40 | manager-1 | plan_approved | Approved option 1 |
 | 10:19:40 | agent | part_reserved | order_key 4521:TOY-WP-2021:Store B |
 | 10:19:41 | agent | replanned | Oil change → Bay 3 10:30; RO #4521 ready 15:30 |
@@ -382,9 +382,9 @@ Drafted by the model from the old and new pickup times. Template fallback: `"Hi 
 
 ```mermaid
 flowchart LR
-    E1[Note posted] -->|XADD| S1[(events:store:1)]
+    E1[Note posted] -->|XADD| S1[(events:db:store:1)]
     E2[Stock change] -->|XADD| S1
-    E3[RO change] -->|XADD| S2[(events:store:2)]
+    E3[RO change] -->|XADD| S2[(events:db:store:2)]
     S1 -->|XREADGROUP| W1[Worker · store 1] --> H[Spot / Re-plan]
     S2 -->|XREADGROUP| W2[Worker · store 2] --> H
 ```
@@ -417,7 +417,7 @@ Aggregate the last 30 days of stalls by part number; recommend additional stock 
 | 2 | The stall lists the water pump as missing and pads and rotors as held | Spot | ✅ Met |
 | 3 | Tomorrow's bookings produce early warnings for missing parts | Spot | ✅ Met |
 | 4 | The Stuck screen reflects the live API | Spot | ✅ Met |
-| 5 | RO #4521 ranks the sister store first at $335 and Supplier A second at $730 | Source | Pending |
+| 5 | RO #4521 ranks the sister store first at ₹8,375 and Supplier A second at ₹18,250 | Source | Pending |
 | 6 | Two simultaneous approvals for the last unit produce one reservation | Source | Pending |
 | 7 | A supplier without a delivery time shows *call to confirm* | Source | Pending |
 | 8 | Approving the sister store keeps RO #4521's brakes going in Bay 3 and runs the pump 12:15–2:00, ready 2:15 PM | Re-plan | ✅ Met |

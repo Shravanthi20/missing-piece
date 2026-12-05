@@ -29,7 +29,7 @@ The manager app is designed to sit inside Tekion's T1 Pro as a panel: a dark nav
 
 | Element | What it shows | Data |
 |---------|---------------|------|
-| KPI strip | Bays blocked, idle bay cost so far (ticks every second at $125/hour per stall), parts missing, parts held, early warnings | `/stalls`, `/board`, `/system/status` |
+| KPI strip | Bays blocked, idle bay cost so far (ticks every second at ₹3,125/hour per stall), parts missing, parts held, early warnings | `/stalls`, `/board`, `/system/status` |
 | Bay board | Each bay's car, job, customer, tech and due time; red and gently pulsing when blocked | `/board` (3 s) |
 | Stall card | Red band: RO, flagged time, live idle timer and dollars lost. Headline: "Bay 3 is stuck: water pump missing". Customer, car, VIN, job, tech, promised time | `/stalls` (3 s) |
 | How it was read | Read by AI / keyword rules / not recognised, the part found, confidence bar with the 60% line, matched phrase, response time, the fallback reason | `POST /notes` response |
@@ -42,7 +42,7 @@ Amber instead of red means **needs a person to check**: the note named no part t
 
 ## Screen 2 · Found (Source shell)
 
-Left: the live Stall hand-over (summary + JSON). Right: the total-cost formula with "Idle bay hours × $125" highlighted, and what Source adds. Source replaces the right side with ranked option cards and the Approve button.
+Left: the live Stall hand-over (summary + JSON). Right: the total-cost formula with "Idle bay hours × ₹3,125" highlighted, and what Source adds. Source replaces the right side with ranked option cards and the Approve button.
 
 ## Screen 3 · Moving (Re-plan shell)
 

@@ -1,11 +1,11 @@
 # 1 · Problem and solution
 
-## The problem: one missing part freezes a $1,000-a-day bay
+## The problem: one missing part freezes a bay for the morning
 
 | Fact | Source |
 |------|--------|
 | 50.5% of a dealership's gross profit comes from service and parts | NADA data via Mercer Capital |
-| One bay earns $1,000+ a day, about **$125 for every idle hour** | MOTOR (2025, 2026) |
+| In the US, one bay earns $1,000+ a day, about **$125 for every idle hour** (the demo uses ₹3,125 an hour) | MOTOR (2025, 2026) |
 | Customers leave mainly over long, unexpected waits, not quality | Cox Automotive via Hireology |
 
 ### One morning at a dealership service centre
@@ -52,16 +52,16 @@ flowchart LR
 ## How a fix is ranked: the water pump example
 
 ```
-Total cost = part + delivery + (idle bay hours × $125) + customer wait cost
+Total cost = part + delivery + (idle bay hours × ₹3,125) + customer wait cost
 ```
 
 | Option | Part + delivery | Idle bay | Customer wait | **Total** |
 |--------|---------------:|---------:|--------------:|----------:|
-| 1. Sister store, 1 hr | $210 | $125 | $0 | **$335** |
-| 2. Supplier A, 4 hrs | $180 | $500 | $50 loaner | **$730** |
+| 1. Sister store, 1 hr | ₹5,250 | ₹3,125 | ₹0 | **₹8,375** |
+| 2. Supplier A, 4 hrs | ₹4,500 | ₹12,500 | ₹1,250 loaner | **₹18,250** |
 
-Supplier A's part is $30 cheaper, but the sister store saves **$395** once the idle bay is counted.
-*Prices are illustrative. $125 = about $1,000 a bay-day ÷ 8 hours.*
+Supplier A's part is ₹750 cheaper, but the sister store saves **₹9,875** once the idle bay is counted.
+*Prices are illustrative, in rupees like the bill: ₹3,125 an hour = about ₹25,000 a bay-day ÷ 8 hours.*
 
 ## A human stays in charge
 
@@ -82,10 +82,10 @@ Nothing happens until the manager taps **Approve**. No part is ordered, no job i
 3 stores × 2 stalled repairs a day × about 3 wasted bay-hours each. Missing Piece wins back 60% of that time:
 
 ```
-3.6 h a day × $125 × 26 days × 3 stores = $35,100 a month
+3.6 h a day × ₹3,125 × 26 days × 3 stores = ₹8,77,500 a month
 ```
 
-- **Dealer:** $35,100 more service revenue a month, or $17,550 even at half the stalls
+- **Dealer:** ₹8,77,500 more service revenue a month, or ₹4,38,750 even at half the stalls
 - **Technicians:** about 280 hours a month of real work instead of waiting
 - **Customers:** their car back the same day, with an honest text if plans change
 
