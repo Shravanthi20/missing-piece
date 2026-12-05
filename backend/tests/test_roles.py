@@ -597,6 +597,29 @@ def test_an_earlier_pickup_is_texted_automatically_and_a_later_one_is_not(client
         assert db.query(Message).filter(Message.ro_id == 4525).count() == 2
 
 
+
+def test_no_earlier_pickup_text_while_another_stuck_job_is_still_being_sorted(client):
+    """Sarah's job stops: the bay time it frees is only on loan until her fix is decided, so Noah
+    isn't told "earlier" and then moved back a minute later. Once it's decided, he is told."""
+    from models import Stall
+    from replan.service import record_told, replan
+
+    report_pump(client)  # Sarah stuck: Arjun and Neha still to decide
+    with SessionLocal() as db:
+        m = Message(ro_id=NOAH, text="Your car will be ready at a later time.", sent_at=at(10))
+        db.add(m)
+        db.flush()
+        record_told(NOAH, m.id, at(16).isoformat(), db)  # Noah was told 4:00 PM: any earlier slot is good news
+        db.commit()
+        replan(1, "a slot opened up", db)
+        kinds = [(x.facts or {}).get("kind") for x in db.query(Message).filter(Message.ro_id == NOAH).all()]
+        assert "update_sooner" not in kinds
+        db.query(Stall).filter(Stall.ro_id == SARAH, Stall.status == "open").update({Stall.status: "sourced"})
+        db.commit()
+        replan(1, "Sarah's fix decided", db)
+        kinds = [(x.facts or {}).get("kind") for x in db.query(Message).filter(Message.ro_id == NOAH).all()]
+        assert kinds.count("update_sooner") == 1
+
 # ---------- Part arrived, wrong or damaged part, approval reminders ----------
 
 def _noah_on_the_way(client):

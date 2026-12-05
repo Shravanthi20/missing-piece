@@ -3,7 +3,10 @@ Texts the agent sends on its own, from fixed templates. Only news that is safe w
 reading it first: nothing that delays the car or asks the customer to agree or pay.
 
   - After the agent approves a fix alone: the part is on its way and the car is still on time.
-  - After any re-plan: a car that will be ready earlier than the customer was texted.
+  - After any re-plan: a car that will be ready earlier than the customer was texted. Held while
+    another job at the store is stuck and its part is still being found: the time that job freed
+    is only on loan until its fix is decided, and texting "earlier" now could mean taking it back
+    a minute later. The re-plan after that decision texts whoever is still earlier.
 
 Each is saved like a manager's text (English plus the customer's language, see trust/translate.py),
 remembered as what the customer was told, and logged as sent automatically.
@@ -59,6 +62,19 @@ def _told_at(told: str, today) -> Optional[datetime]:
         return None
 
 
+def _being_sourced(store_id: Optional[int], today, db) -> set:
+    """Today's repair orders at this store stuck on a part the agent or a manager is still finding
+    (a part nobody has, once the manager has chosen what to do, doesn't count: it won't come back soon)."""
+    from models import Stall
+    from source.no_source import state as no_source_state
+
+    q = db.query(Stall, RepairOrder).join(RepairOrder, RepairOrder.id == Stall.ro_id).filter(
+        Stall.status == "open", RepairOrder.scheduled_date == today)
+    if store_id is not None:
+        q = q.filter(RepairOrder.store_id == store_id)
+    return {ro.id for stall, ro in q.all() if stall.missing and not no_source_state(ro.id, db)}
+
+
 def good_news(schedule: Dict[str, Any], db) -> int:
     """Text every customer whose car will now be ready earlier than the time they were texted."""
     from replan.service import told_pickup
@@ -67,6 +83,7 @@ def good_news(schedule: Dict[str, Any], db) -> int:
     from workflow.views import vehicle_label
 
     today = datetime.fromisoformat(schedule["now"]).date()
+    unsettled = _being_sourced(schedule.get("store_id"), today, db)
     sent = 0
     for ro_id, iso in (schedule.get("pickups") or {}).items():
         told = (told_pickup(int(ro_id), db) or {}).get("told")
@@ -86,6 +103,8 @@ def good_news(schedule: Dict[str, Any], db) -> int:
             send(db, ro, text, iso, "sent automatically: earlier pickup after the repair was declined",
                  kind="declined_sooner", told=told, extra={"part": what})
         else:
+            if unsettled - {ro.id}:
+                continue  # another stuck job may take this time back once its fix is decided
             text = update_text(ro.customer_name, vehicle_label(ro, db), now, told)
             send(db, ro, text, iso, "sent automatically: good news, an earlier pickup", kind="update_sooner", told=told)
         sent += 1
