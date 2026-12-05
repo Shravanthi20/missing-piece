@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { api, fmtRupees, fmtTime } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
+import { chime } from "../components/sound.js";
 import { RoleBar, SignInError, useSignedIn, useToast } from "./shell.jsx";
 import { billLabel, useT } from "./i18n.jsx";
 
@@ -30,25 +31,42 @@ function Progress({ car }) {
   );
 }
 
-/** A note on the status page. A text from the service team shows in the customer's language, with the English one tap away. */
-function Note({ n, askHere, extra, onChanged, notify }) {
+/**
+ * A note on the status page. A text from the service team shows in the customer's language, with the
+ * English one tap away. The text that asks about the found repair carries her three answers:
+ * Approve, Not now (after a warning about what can happen without it) and Call me.
+ */
+function Note({ n, askHere, declinedHere, car, extra, onChanged, notify }) {
   const { t, part } = useT();
   const [english, setEnglish] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState("");
+  const [confirm, setConfirm] = useState(false);
   const local = n.text_local && !english;
+  const name = extra ? part(extra.category || extra.name).toLowerCase() : "";
 
-  async function approve() {
-    setBusy(true);
+  async function act(kind) {
+    setBusy(kind);
     try {
-      await api.approveRepair();
+      if (kind === "yes") await api.approveRepair();
+      if (kind === "no") await api.declineRepair();
+      if (kind === "call") await api.callMe();
       await onChanged();
-      notify(t("Thanks, we'll go ahead with the {part}", { part: part(extra.category || extra.name).toLowerCase() }), "success");
+      setConfirm(false);
+      notify(
+        kind === "yes"
+          ? t("Thanks, we'll go ahead with the {part}", { part: name })
+          : kind === "no"
+            ? t("Okay, we won't fit the {part}. We've saved it on your car and will remind you later.", { part: name })
+            : t("{name} will call you shortly", { name: car.manager }),
+        "success",
+      );
     } catch (err) {
       notify(err.message, "error");
     } finally {
-      setBusy(false);
+      setBusy("");
     }
   }
+  const unsafe = (car.decline_warnings || []).some((w) => w.level === "unsafe");
 
   return (
     <li className={`cnote cnote-${n.kind}`}>
@@ -59,10 +77,51 @@ function Note({ n, askHere, extra, onChanged, notify }) {
           {english ? t("Show in my language") : t("Show English")}
         </button>
       )}
-      {askHere && (
-        <button className="btn btn-primary cnote-approve" onClick={approve} disabled={busy}>
-          {busy ? <span className="spinner dark" /> : <Icon.Check width={16} height={16} />} {t("Approve")}
-        </button>
+      {askHere && !confirm && (
+        <div className="cnote-answers">
+          <button className="btn btn-primary" onClick={() => act("yes")} disabled={!!busy}>
+            {busy === "yes" ? <span className="spinner dark" /> : <Icon.Check width={16} height={16} />} {t("Approve")}
+          </button>
+          <button className="btn btn-secondary" onClick={() => setConfirm(true)} disabled={!!busy}>
+            {t("Not now")}
+          </button>
+          {car.escalated ? (
+            <span className="cnote-called">{t("{name} will call you shortly", { name: car.manager })}</span>
+          ) : (
+            <button className="btn btn-ghost" onClick={() => act("call")} disabled={!!busy}>
+              {busy === "call" ? <span className="spinner" /> : <Icon.Phone width={16} height={16} />} {t("Call me")}
+            </button>
+          )}
+        </div>
+      )}
+      {askHere && confirm && (
+        <div className={`cnote-confirm ${unsafe ? "unsafe" : ""}`}>
+          <strong>
+            <Icon.Alert width={16} height={16} /> {unsafe ? t("This affects your safety") : t("Before you decide")}
+          </strong>
+          {(car.decline_warnings || []).map((w) => (
+            <p key={w.part}>{w.text}</p>
+          ))}
+          <p className="subtle">{t("We'll only do the {job}, and your car may be ready sooner. We'll save the {part} on your car and remind you later.", { job: car.job_type, part: name })}</p>
+          <div className="cnote-answers">
+            <button className="btn btn-secondary" onClick={() => act("no")} disabled={!!busy}>
+              {busy === "no" ? <span className="spinner" /> : null} {t("Yes, not now")}
+            </button>
+            <button className="btn btn-ghost" onClick={() => setConfirm(false)} disabled={!!busy}>
+              {t("Go back")}
+            </button>
+          </div>
+        </div>
+      )}
+      {declinedHere && (
+        <span className="cnote-declined">
+          {t(
+            car.repair_declined.why === "no_answer"
+              ? "We didn't hear back, so we released the part. We've saved the {part} on your car and will remind you."
+              : "You chose not now. We've saved the {part} on your car and will remind you.",
+            { part: car.repair_declined.parts.map((p) => part(p).toLowerCase()).join(", ") },
+          )}
+        </span>
       )}
       <small>{fmtTime(n.at)}</small>
     </li>
@@ -76,7 +135,10 @@ function StatusTab({ car, onChanged, notify }) {
   const [busy, setBusy] = useState(false);
   const extra = car.extra_parts[0];
   // The newest text that asks to go ahead carries the Approve button, until the customer approves.
-  const askId = !car.repair_ok && extra ? car.notifications.find((n) => n.kind === "text" && n.asks)?.id : null;
+  const askText = car.notifications.find((n) => n.kind === "text" && n.asks);
+  // A yes or "Not now" is per repair: a repair found later gets its own question
+  const askId = (car.awaiting_ok || []).length && extra ? askText?.id : null;
+  const declinedId = car.repair_declined && !askId ? askText?.id : null;
 
   async function save() {
     setBusy(true);
@@ -111,6 +173,32 @@ function StatusTab({ car, onChanged, notify }) {
         <Progress car={car} />
       </section>
 
+      {car.not_today && (
+        <section className="ccard ccard-warn">
+          <h3>
+            <Icon.Wrench width={16} height={16} /> {t("We found something")}
+          </h3>
+          <p>
+            {t("While working on your {job}, {tech} found your {part} needs replacing.", {
+              job: job(car.job_type).toLowerCase(),
+              tech: car.tech || t("our technician"),
+              part: car.not_today.parts.map((p) => part(p).toLowerCase()).join(", "),
+            })}{" "}
+            {t("We're not fitting it today. Your {job} goes ahead as planned.", { job: job(car.job_type).toLowerCase() })}
+          </p>
+          {(car.not_today.warnings || []).map((w) => (
+            <p key={w.part} className={w.level === "unsafe" ? "ccard-risk ccard-risk-bad" : "ccard-risk"}>{w.text}</p>
+          ))}
+          {car.not_today.remind_at && (
+            <small className="subtle">
+              {t("Saved on your car as recommended work. We'll remind you on {date}.", {
+                date: new Date(car.not_today.remind_at).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
+              })}
+            </small>
+          )}
+        </section>
+      )}
+
       {extra && (
         <section className="ccard">
           <h3>
@@ -122,7 +210,13 @@ function StatusTab({ car, onChanged, notify }) {
               tech: car.tech || t("our technician"),
               part: part(extra.category || extra.name).toLowerCase(),
             })}{" "}
-            {extra.state === "delivered"
+            {(extra.state === "ask" || extra.state === "held") && !askId && (car.awaiting_ok || []).length
+              ? t("We'll message you here shortly so you can decide.")
+              : extra.state === "ask"
+              ? t("We have one in stock here. Tap Approve below and we'll fit it, or Not now to skip it.")
+              : extra.state === "held"
+              ? t("We've set one aside for you at {source}. Tap Approve below and we'll bring it in, or Not now to skip it.", { source: extra.source })
+              : extra.state === "delivered"
               ? t("The new one has arrived and is being fitted now.")
               : extra.state === "coming"
               ? extra.arrives_at
@@ -137,10 +231,11 @@ function StatusTab({ car, onChanged, notify }) {
         <h3>
           <Icon.Bell width={16} height={16} /> {t("Updates")}
         </h3>
-        {car.notifications.length === 0 && <p className="subtle">{t("We'll let you know here as soon as anything changes.")}</p>}
+        {car.notifications.length === 0 && <p className="subtle">{t("No updates yet")}</p>}
         <ul className="cnotes">
           {car.notifications.slice(0, 5).map((n) => (
-            <Note key={n.id} n={n} askHere={n.id === askId} extra={extra} onChanged={onChanged} notify={notify} />
+            <Note key={n.id} n={n} askHere={n.id === askId} declinedHere={n.id === declinedId} car={car} extra={extra}
+                  onChanged={onChanged} notify={notify} />
           ))}
         </ul>
       </section>
@@ -358,12 +453,17 @@ export default function CustomerApp({ id }) {
     const ids = car.notifications.map((n) => n.id);
     if (seen.current) {
       const fresh = car.notifications.filter((n) => !seen.current.has(n.id));
-      if (fresh[0]) notify(`${t(fresh[0].title)}: ${fresh[0].text.slice(0, 90)}${fresh[0].text.length > 90 ? "…" : ""}`, "info");
+      if (fresh[0]) {
+        notify(`${t(fresh[0].title)}: ${fresh[0].text.slice(0, 90)}${fresh[0].text.length > 90 ? "…" : ""}`, "info");
+        chime("ping");
+      }
     }
     seen.current = new Set(ids);
     const lastManager = [...car.chat].reverse().find((m) => m.sender === "manager");
-    if (seenChat.current !== null && lastManager && lastManager.id > seenChat.current && tab !== "chat")
+    if (seenChat.current !== null && lastManager && lastManager.id > seenChat.current && tab !== "chat") {
       notify(`${lastManager.author}: ${lastManager.text.slice(0, 80)}`, "info");
+      chime("ping");
+    }
     seenChat.current = car.chat.length ? car.chat[car.chat.length - 1].id : 0;
   }, [car, notify, tab]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -383,7 +483,7 @@ export default function CustomerApp({ id }) {
           <Icon.Car width={18} height={18} /> {t("My car")}
         </button>
         <button className={tab === "chat" ? "on" : ""} onClick={() => setTab("chat")}>
-          <Icon.Sparkle width={18} height={18} /> {t("Chat")}
+          <Icon.Send width={18} height={18} /> {t("Chat")}
           {car?.escalated && <span className="dot-bad" />}
         </button>
         <button className={tab === "bill" ? "on" : ""} onClick={() => setTab("bill")}>
