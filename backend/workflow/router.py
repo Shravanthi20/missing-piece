@@ -664,12 +664,53 @@ class VerifyIn(BaseModel):
     razorpay_signature: str
 
 
+def _mark_paid(db: Session, ro: RepairOrder, pay: Payment, payment_id: str, by: str) -> None:
+    pay.status, pay.provider_payment_id, pay.paid_at = "paid", payment_id, clock.now()
+    _chat(db, ro, "system", "Payments", f"Payment of ₹{pay.amount_paise / 100:,.2f} received. Thank you!")
+    audit(db, by, "payment_received", {"ro_id": ro.id, "store_id": ro.store_id, "amount": pay.amount_paise / 100, "payment_id": payment_id},
+          f"{ro.customer_name} paid ₹{pay.amount_paise / 100:,.2f} (Razorpay test mode)")
+
+
+def _reconcile(ro: RepairOrder, db: Session, by: str) -> int:
+    """Ask Razorpay about this car's orders that aren't marked paid yet. A payment can succeed
+    while the checkout's callback never reaches the app (a bank page in another window, the page
+    reloading); without this, the next Pay would reopen an order Razorpay has already been paid for."""
+    if not _razorpay_ready():
+        return 0
+    found = 0
+    auth = (settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET)
+    for pay in db.query(Payment).filter(Payment.ro_id == ro.id, Payment.status == "created").all():
+        try:
+            order = httpx.get(f"https://api.razorpay.com/v1/orders/{pay.provider_order_id}", auth=auth, timeout=10).json()
+            if order.get("status") != "paid":
+                continue
+            items = httpx.get(f"https://api.razorpay.com/v1/orders/{pay.provider_order_id}/payments", auth=auth, timeout=10).json().get("items", [])
+        except (httpx.HTTPError, ValueError):
+            continue  # Razorpay unreachable: try again next time
+        captured = next((x["id"] for x in items if x.get("status") == "captured"), None)
+        if captured:
+            _mark_paid(db, ro, pay, captured, by)
+            found += 1
+    if found:
+        db.commit()
+    return found
+
+
+@router.post("/payments/check")
+def check_payment(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """After the checkout closes: pick up a payment Razorpay received but the app never heard about."""
+    ro = _my_ro(user, db)
+    _reconcile(ro, db, user.name)
+    return views.car_status(ro, db)
+
+
 @router.post("/payments/order")
 def create_order(user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Create a Razorpay test order for what the customer still owes."""
     ro = _my_ro(user, db)
     if not _razorpay_ready():
         raise HTTPException(status_code=503, detail="Payments aren't set up yet: add the Razorpay test keys (rzp_test_…) to backend/.env")
+    _reconcile(ro, db, user.name)
     b = bill(ro, db)
     if b["due"] <= 0:
         raise HTTPException(status_code=409, detail="Nothing left to pay")
@@ -706,10 +747,6 @@ def verify_payment(payload: VerifyIn, user: User = Depends(current_user), db: Se
         db.commit()
         raise HTTPException(status_code=400, detail="The payment signature didn't match, so it wasn't accepted")
     if pay.status != "paid":
-        pay.status, pay.provider_payment_id, pay.paid_at = "paid", payload.razorpay_payment_id, clock.now()
-        _chat(db, ro, "system", "Payments", f"Payment of ₹{pay.amount_paise / 100:,.2f} received. Thank you!")
-        audit(db, user.name, "payment_received", {"ro_id": ro.id, "store_id": ro.store_id, "amount": pay.amount_paise / 100,
-                                                   "payment_id": payload.razorpay_payment_id},
-              f"{ro.customer_name} paid ₹{pay.amount_paise / 100:,.2f} (Razorpay test mode)")
+        _mark_paid(db, ro, pay, payload.razorpay_payment_id, user.name)
         db.commit()
     return views.car_status(ro, db)

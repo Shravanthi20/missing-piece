@@ -109,6 +109,7 @@ export const api = {
   handover: (mode, address) => request("/me/handover", { method: "POST", body: JSON.stringify({ mode, address }) }),
   payConfig: () => request("/payments/config"),
   payOrder: () => request("/payments/order", { method: "POST" }),
+  payCheck: () => request("/payments/check", { method: "POST" }),
   payVerify: (body) => request("/payments/verify", { method: "POST", body: JSON.stringify(body) }),
 };
 
