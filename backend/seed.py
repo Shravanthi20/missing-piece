@@ -228,10 +228,10 @@ def seed_database(db: Session, reset: bool = False) -> None:
 
     # 8. Suppliers (3 suppliers)
     suppliers = [
-        Supplier(id=1, name="Supplier A", part_no="TOY-WP-2021", price=160.0, delivery_cost=20.0, eta_hours=4.0),
-        Supplier(id=2, name="Supplier B", part_no="TOY-WP-2021", price=175.0, delivery_cost=25.0, eta_hours=None),
-        Supplier(id=3, name="Supplier C", part_no="HON-ALT-2020", price=240.0, delivery_cost=15.0, eta_hours=3.0),
-        Supplier(id=4, name="Supplier A", part_no="FRD-BR-2020", price=110.0, delivery_cost=15.0, eta_hours=2.5),
+        Supplier(id=1, name="Supplier A", part_no="TOY-WP-2021", price=4000.0, delivery_cost=500.0, eta_hours=4.0),
+        Supplier(id=2, name="Supplier B", part_no="TOY-WP-2021", price=4375.0, delivery_cost=625.0, eta_hours=None),
+        Supplier(id=3, name="Supplier C", part_no="HON-ALT-2020", price=6000.0, delivery_cost=375.0, eta_hours=3.0),
+        Supplier(id=4, name="Supplier A", part_no="FRD-BR-2020", price=2750.0, delivery_cost=375.0, eta_hours=2.5),
     ]
     db.add_all(suppliers)
     db.flush()

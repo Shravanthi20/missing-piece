@@ -2,8 +2,11 @@
 The event queue (Redis Streams): stock and repair-order changes become events, one stream
 per store, so each store is handled separately and in parallel.
 
-  producer:  XADD events:store:{id}  {kind, ro_id, ...}       (publish)
-  worker:    XREADGROUP missing-piece <consumer> events:store:{id}   (process_batch / run_worker)
+  producer:  XADD events:{db}:store:{id}  {kind, ro_id, ...}       (publish)
+  worker:    XREADGROUP missing-piece <consumer> events:{db}:store:{id}   (process_batch / run_worker)
+
+{db} is the database's name, so two backends sharing one Redis (a test copy and the real one)
+never read each other's events.
 
 A burst of events for one store is collapsed into a single re-plan, then acknowledged (XACK).
 Without Redis (REDIS_URL unset or unreachable) publish() is a no-op and the app keeps working:
@@ -22,8 +25,13 @@ _checked = False
 _published = 0
 
 
+def _db_name() -> str:
+    tail = settings.DATABASE_URL.rsplit("/", 1)[-1].split("?", 1)[0]
+    return tail.rsplit(".", 1)[0] or "default"
+
+
 def stream(store_id: int) -> str:
-    return f"events:store:{store_id}"
+    return f"events:{_db_name()}:store:{store_id}"
 
 
 def get_redis():
@@ -133,7 +141,7 @@ def clear_streams() -> int:
     if r is None:
         return 0
     try:
-        keys = list(r.scan_iter(match="events:store:*"))
+        keys = list(r.scan_iter(match=f"events:{_db_name()}:store:*"))
         return r.delete(*keys) if keys else 0
     except Exception:  # noqa: BLE001
         return 0
@@ -145,7 +153,7 @@ def status() -> Dict[str, Any]:
     if r is None:
         return out
     try:
-        for key in r.scan_iter(match="events:store:*"):
+        for key in r.scan_iter(match=f"events:{_db_name()}:store:*"):
             name = key.decode() if isinstance(key, bytes) else key
             pending = 0
             try:
@@ -166,9 +174,12 @@ def run_worker(store_id: int, consumer: Optional[str] = None) -> None:  # pragma
     print(f"Worker for store {store_id} reading {stream(store_id)} as {consumer}")
     while True:
         try:
-            n = process_batch(r, store_id, replan_handler, consumer=consumer, block_ms=5000)
+            # Wait less than the client's 2 s socket timeout, so a quiet stream isn't an error
+            n = process_batch(r, store_id, replan_handler, consumer=consumer, block_ms=1500)
             if n:
                 print(f"store {store_id}: handled {n} event(s)")
         except Exception as exc:  # noqa: BLE001 - keep the worker alive
+            if "NOGROUP" in str(exc):
+                continue  # a demo reset deleted the stream; the next read recreates it
             print(f"store {store_id}: error {exc}")
             time.sleep(2)

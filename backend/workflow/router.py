@@ -59,10 +59,13 @@ def directory(db: Session = Depends(get_db)):
         item = _user_out(u)
         if u.role == "customer":
             ro = ros.get(u.ro_id)
-            if not ro or ro.scheduled_date != today:
-                continue
-            item.update(vehicle=views.vehicle_label(ro, db), job_type=ro.job_type)
+            if not settings.DEMO_MODE or not ro or ro.scheduled_date != today:
+                continue  # outside the demo, customers only ever come in through their own link
+            from workflow.links import token_for
+
+            item.update(vehicle=views.vehicle_label(ro, db), job_type=ro.job_type, link=token_for(ro.id, db))
         out.setdefault(u.role, []).append(item)
+    db.commit()  # links made for the first time are kept
     return out
 
 
@@ -107,6 +110,8 @@ def report(payload: ReportIn, background: BackgroundTasks, user: User = Depends(
         stall = post_note(NoteIn(ro_id=ro.id, note=t), db)
     if stall and stall.status == "open" and stall.missing:
         background.add_task(pipeline.run_in_background, stall.id)
+    elif stall and stall.status == "clear":
+        pipeline.ask_about_shelf(ro, db.query(Stall).filter(Stall.id == stall.id).first(), db)
     db.expire_all()
     return {"stall": stall.model_dump(mode="json") if stall else None, **views.part_states(ro, db)}
 
@@ -132,6 +137,29 @@ def part_problem(payload: PartProblemIn, background: BackgroundTasks, user: User
                       background, db, user.name)
     db.expire_all()
     return {"message": out["message"], **views.part_states(ro, db)}
+
+
+class PartHereIn(BaseModel):
+    ro_id: int
+
+
+@router.post("/tech/part-here")
+def part_here(payload: PartHereIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """A part the manager got another way has reached the bay: the job goes on."""
+    from source import no_source
+
+    require(user, "technician")
+    ro = _ro(payload.ro_id, db)
+    can_see_ro(user, ro)
+    stall = db.query(Stall).filter(Stall.ro_id == ro.id, Stall.status == "open").order_by(Stall.id.desc()).first()
+    if stall is None:
+        raise HTTPException(status_code=409, detail="This job isn't waiting for a part")
+    try:
+        message = no_source.part_here(ro, stall, user.name, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    db.expire_all()
+    return {"message": message, **views.part_states(ro, db)}
 
 
 class VoiceIn(BaseModel):
@@ -190,6 +218,8 @@ class DecideIn(BaseModel):
     options: Optional[List[Dict[str, Any]]] = None  # a different pick than the agent's (plan requests)
     goodwill: Optional[float] = None  # rupees off the bill, offered with the approval
     goodwill_reason: str = ""
+    # Rejecting a fix: "skip" = don't do this repair; "self" = the manager gets the part another way
+    instead: Optional[Literal["skip", "self"]] = None
 
 
 def _close_stale(db: Session, store_id: int) -> None:
@@ -200,7 +230,9 @@ def _close_stale(db: Session, store_id: int) -> None:
                                               ApprovalRequest.kind == "plan").all():
         plan = db.query(Plan).filter(Plan.id == r.plan_id).first()
         if plan is None or plan.status != "proposed":
-            r.status, r.note = "closed", "Decided from the floor view"
+            # Only if still pending when written: the manager approving it right now wins
+            db.query(ApprovalRequest).filter(ApprovalRequest.id == r.id, ApprovalRequest.status == "pending").update(
+                {"status": "closed", "note": "Decided from the floor view"}, synchronize_session=False)
     db.commit()
 
 
@@ -221,6 +253,37 @@ def inbox(user: User = Depends(current_user), db: Session = Depends(get_db)):
     return {"pending": pending, "decided": decided}
 
 
+def _decide_new_work(req: ApprovalRequest, ro: RepairOrder, payload: DecideIn, user: User, db: Session) -> Dict[str, Any]:
+    """Found work whose part is on our shelf: ask the customer (a drafted text), or don't do it."""
+    from replan.service import current, told_pickup
+    from source import no_source
+    from trust.customer_text import draft_for_job, pickup_job
+
+    who = f"{user.name} ({store_label(db.query(Store).filter(Store.id == user.store_id).first())} manager)"
+    stall = db.query(Stall).filter(Stall.id == req.stall_id).first()
+    req.decided_by, req.decided_at, req.note = user.name, datetime.utcnow(), payload.note or None
+    if not payload.approve:
+        req.status = "rejected"
+        audit(db, who, "plan_rejected", {"ro_id": ro.id, "store_id": ro.store_id, "request_id": req.id},
+              "Not offering the found repair" + (f": {payload.note}" if payload.note else "") + ".")
+        try:
+            out = no_source.skip(ro, stall, None, who, payload.note, db)
+        except ValueError as exc:
+            db.rollback()
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return {"request": views.approval_out(req, db), "approval": None, "draft": {"text": out["draft_text"]}}
+    req.status = "approved"
+    audit(db, who, "plan_approved", {"ro_id": ro.id, "store_id": ro.store_id, "request_id": req.id},
+          f"Offer the found repair to {ro.customer_name}: the part is on our shelf, fitted once she says yes.")
+    db.commit()
+    job = pickup_job(current(ro.store_id, db), ro.id)
+    approval = None
+    if job:
+        text, by = draft_for_job(job, told_pickup(ro.id, db) or {})
+        approval = {"draft_text": text, "drafted_by": by, "pickup_at": job["pickup_at"], "waiting_for_customer": True}
+    return {"request": views.approval_out(req, db), "approval": approval}
+
+
 @router.post("/manager/approvals/{request_id}/decide")
 def decide(request_id: int, payload: DecideIn, background: BackgroundTasks,
            user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -234,7 +297,11 @@ def decide(request_id: int, payload: DecideIn, background: BackgroundTasks,
         raise HTTPException(status_code=403, detail="This request is for another store's manager")
     if req.status != "pending":
         raise HTTPException(status_code=409, detail=f"Already {req.status}")
+    if req.kind == "no_source":
+        raise HTTPException(status_code=409, detail="Nothing has this part: pick one of the four choices on the card")
     ro = _ro(req.ro_id, db)
+    if req.kind == "new_work":
+        return _decide_new_work(req, ro, payload, user, db)
     who = f"{user.name} ({store_label(db.query(Store).filter(Store.id == user.store_id).first())} manager)"
     approval = None
     stall = db.query(Stall).filter(Stall.id == req.stall_id).first() if req.stall_id else None
@@ -260,8 +327,12 @@ def decide(request_id: int, payload: DecideIn, background: BackgroundTasks,
                      rerun=True)
 
     if req.kind == "plan" and payload.approve and stall is not None:
-        # A manager picking another store's LAST unit by hand: that store's manager agrees first.
+        from source.router import STALE, stale_pick
+
         plan = db.query(Plan).filter(Plan.id == req.plan_id).first()
+        if payload.options and plan is not None and stale_pick(plan, payload.options):
+            raise HTTPException(status_code=409, detail=STALE)  # the card stays open; nothing is closed
+        # A manager picking another store's LAST unit by hand: that store's manager agrees first.
         for p in payload.options or [pipeline.pick_key(x) for x in req.picks]:
             if p.get("source_type") != "sister_store":
                 continue
@@ -309,10 +380,29 @@ def decide(request_id: int, payload: DecideIn, background: BackgroundTasks,
         db.commit()
         approval = out.model_dump(mode="json")
     else:
+        # Never a silent dead end: the repair is dropped, or the manager owns getting the part (with a deadline)
+        from source import no_source
+
+        instead = payload.instead or "self"
         req.status, req.decided_by, req.decided_at, req.note = "rejected", user.name, datetime.utcnow(), payload.note or None
         audit(db, who, "plan_rejected", {"ro_id": ro.id, "store_id": ro.store_id, "request_id": req.id, "plan_id": req.plan_id},
-              "Rejected the agent's fix" + (f": {payload.note}" if payload.note else "") + ". The job stays with the manager.")
-        db.commit()
+              "Rejected the agent's fix" + (f": {payload.note}" if payload.note else "")
+              + (". The repair won't be done today." if instead == "skip" else f". {user.name} gets the part another way."))
+        draft = None
+        if stall is None or stall.status != "open":
+            db.commit()
+        elif instead == "skip":
+            try:
+                draft = {"text": no_source.skip(ro, stall, req.plan_id, who, payload.note, db)["draft_text"]}
+            except ValueError as exc:
+                db.rollback()
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+            if stall.status == "open" and stall.missing:
+                background.add_task(pipeline.run_in_background, stall.id)  # the booked job's part still needs a fix
+        else:
+            no_source.release_last_units(ro, stall, f"{user.name} is getting the {part} another way", who, db)
+            no_source.choose(ro, stall, "self", user.name, db)
+        return {"request": views.approval_out(req, db), "approval": None, "draft": draft}
     return {"request": views.approval_out(req, db), "approval": approval}
 
 
@@ -327,7 +417,8 @@ def manager_ro(ro_id: int, user: User = Depends(current_user), db: Session = Dep
     require(user, "manager")
     ro = _ro(ro_id, db)
     can_see_ro(user, ro)
-    return views.car_status(ro, db)
+    return {**views.car_status(ro, db), **views.contact(ro), "approvals": views.approvals_for(ro, db),
+            "parts": views.part_states(ro, db)["parts"]}
 
 
 class TextIn(BaseModel):
@@ -402,16 +493,19 @@ def manager_resolve(ro_id: int, payload: TextIn, user: User = Depends(current_us
 def activity(user: User = Depends(current_user), db: Session = Depends(get_db)):
     """What happened at this store today, newest first: the agent's own actions and every person's."""
     require(user, "manager")
-    return [r for r in recent(db, limit=400) if r.get("store_id") == user.store_id][:80]
+    # Also what another store did for this store's cars (e.g. its last unit released)
+    return [r for r in recent(db, limit=600)
+            if user.store_id in (r.get("store_id"), r["input"].get("for_store"))][:200]
 
 
 @router.get("/manager/reports")
-def reports(days: int = 30, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """The store's last 30 days: parts that ran out, borrowing between stores, who approved, escalations."""
+def reports(days: int = 30, store_id: Optional[int] = None, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """A store's last 7, 30 or 90 days against the period before: stalls, money and idle hours saved,
+    promises kept, borrowing between stores. Managers can compare their store with the others."""
     from workflow.reports import report
 
     require(user, "manager")
-    return report(user.store_id, db, days=max(7, min(days, 30)))
+    return report(store_id or user.store_id, db, days=max(7, min(days, 90)))
 
 
 @router.get("/manager/stock")
@@ -458,15 +552,55 @@ def my_approve_repair(user: User = Depends(current_user), db: Session = Depends(
     """The customer agrees to the found repair in the app (the SMS asks them to reply YES)."""
     from trust import translate
 
-    ro = _my_ro(user, db)
-    if not translate.repair_ok(ro.id, db):
-        translate.set_repair_ok(ro.id, clock.now().isoformat(), db)
-        audit(db, user.name, "customer_approved_repair", {"ro_id": ro.id, "store_id": ro.store_id},
-              f"{ro.customer_name} approved the extra repair in the app")
-        from trust.reminders import approved
+    from trust.deferred import declined
+    from trust.holds import agree, asking, confirm
+    from trust.reminders import approved
 
-        approved(ro.id, db, user.name)
+    ro = _my_ro(user, db)
+    cats = asking(ro, db)
+    if not cats:
+        said = declined(ro.id, db)
+        if said:
+            raise HTTPException(status_code=409, detail=(
+                "We didn't hear back in time, so we released the part. Please call us and we'll arrange it."
+                if said.get("why") == "no_answer" else
+                "You said not now to this repair. Please call us if you've changed your mind."))
+        return views.car_status(ro, db)  # already approved (a double tap), or nothing is waiting
+    agree(ro.id, cats, db)
+    translate.set_repair_ok(ro.id, clock.now().isoformat(), db)
+    audit(db, user.name, "customer_approved_repair", {"ro_id": ro.id, "store_id": ro.store_id, "parts": cats},
+          f"{ro.customer_name} approved the {' and '.join(cats)} in the app")
+    approved(ro.id, db, user.name)
+    if confirm(ro, db, user.name) is None:  # only now does the transfer ship or the order go in
+        from replan.service import replan
+
+        replan(ro.store_id, "customer approved", db, commit=False,
+               note=f"{ro.customer_name} approved the {' and '.join(cats)}.", focus_ro=ro.id)
     db.commit()
+    return views.car_status(ro, db)
+
+
+@router.post("/me/decline-repair")
+def my_decline_repair(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The customer says "Not now" to the found repair: it's released, re-planned and saved as deferred work."""
+    from trust.deferred import decline
+
+    ro = _my_ro(user, db)
+    try:
+        decline(ro, db, user.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    db.expire_all()
+    return views.car_status(ro, db)
+
+
+@router.post("/me/call-me")
+def my_call_me(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The customer wants a call before deciding: a call task for the store manager."""
+    from trust.deferred import call_me
+
+    ro = _my_ro(user, db)
+    call_me(ro, db, user.name)
     return views.car_status(ro, db)
 
 
@@ -478,7 +612,7 @@ def my_chat(payload: ChatIn, user: User = Depends(current_user), db: Session = D
         raise HTTPException(status_code=422, detail="Type a message")
     if text:
         _chat(db, ro, "customer", user.name, text)
-    open_esc = db.query(Escalation).filter(Escalation.ro_id == ro.id, Escalation.status == "open").first()
+    open_esc = views.customer_escalation(ro.id, db)
     mgr = manager_of(ro.store_id, db)
     mgr_name = mgr.name if mgr else "the service manager"
     if open_esc:

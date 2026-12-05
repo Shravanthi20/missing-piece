@@ -1,5 +1,6 @@
 """Role-based flow: technician reports, managers decide what the agent may not, customers follow, chat and pay."""
 import hashlib
+import re
 import hmac
 import os
 import sys
@@ -55,6 +56,14 @@ def client():
 
 
 def as_(user_id):
+    """Staff by id; a customer (a repair order number) only through their private link."""
+    if user_id >= 1000:
+        from workflow.links import token_for
+
+        with SessionLocal() as db:
+            token = token_for(user_id, db)
+            db.commit()
+        return {"X-Customer-Token": token}
     return {"X-User-Id": str(user_id)}
 
 
@@ -118,18 +127,32 @@ def test_last_unit_goes_to_that_store_then_the_delay_goes_to_the_own_manager(cli
     assert r.status_code == 200, r.text
     approval = r.json()["approval"]
     assert approval["status"] == "approved" and approval["draft_text"]
+    # The pump is new work Sarah hasn't agreed to: Neha's approval only holds it and asks Sarah
+    assert approval["waiting_for_customer"] and approval["reservations"][0]["status"] == "held"
 
     with SessionLocal() as db:
         assert db.query(Stall).filter(Stall.ro_id == SARAH).order_by(Stall.id.desc()).first().status == "sourced"
         s = db.query(Stock).filter(Stock.store_id == 2, Stock.part_no == "TOY-WP-2021").first()
-        assert s.qty - s.reserved == 0
+        assert s.qty - s.reserved == 0  # set aside for her: no other bay can take it meanwhile
 
     car = client.get("/me/car", headers=as_(SARAH)).json()
     assert car["delayed"] is True
+    assert car["extra_parts"][0]["state"] == "held" and car["extra_parts"][0]["waiting_for"] == "Sarah"
+    labels = [l["label"] for l in car["bill"]["lines"]]
+    assert not any("Water pump" in l for l in labels)  # offered, not agreed: not on the bill yet
+    assert car["steps"][car["step"]] == "Extra repair found"
+    assert client.post("/events", json={"type": "part_arrived", "plan_id": approval["plan_id"]}).status_code == 409
+
+    # Sarah approves: only now does Store B ship it
+    car = client.post("/me/approve-repair", headers=as_(SARAH)).json()
     assert car["extra_parts"][0]["state"] == "coming"
     labels = [l["label"] for l in car["bill"]["lines"]]
     assert any("Water pump" in l for l in labels) and "Sorry for the wait" in labels
     assert car["steps"][car["step"]] == "Part on the way"
+    log = [e for e in client.get(f"/audit?ro_id={SARAH}").json() if e["action"] in ("part_held", "hold_confirmed")]
+    assert [e["action"] for e in reversed(log)] == ["part_held", "hold_confirmed"]
+    assert log[-1]["reason"].startswith("Held at Store B - Sister Store, not shipped") and "Waiting for Sarah" in log[-1]["reason"]
+    assert log[0]["reason"].startswith("Sarah approved: transfer from Store B - Sister Store sent, arriving about ")
 
 
 def test_declined_last_unit_falls_back_to_the_next_source(client):
@@ -160,7 +183,10 @@ def test_new_work_the_customer_has_not_agreed_to_needs_the_manager(client):
 
 def test_agent_approves_alone_when_the_customer_agreed_and_nothing_changes(client):
     _room_for_the_pump()
-    client.post("/me/approve-repair", headers=as_(SARAH))  # Sarah tapped Approve in the app
+    from trust.holds import agree
+    with SessionLocal() as db:  # Sarah already said yes to the water pump in the app (e.g. before a re-source)
+        agree(SARAH, ["water pump"], db)
+        db.commit()
     report_pump(client)
     assert pending(client, NEHA) == [] and pending(client, ARJUN) == []
     with SessionLocal() as db:
@@ -169,6 +195,7 @@ def test_agent_approves_alone_when_the_customer_agreed_and_nothing_changes(clien
         assert len(texts) == 1 and "we're bringing in the water pump" in texts[0].text and "on time" in texts[0].text
     log = [e for e in client.get("/manager/activity", headers=as_(NEHA)).json() if e["action"] == "auto_approved"]
     assert len(log) == 1 and log[0]["reason"].startswith("Auto-approved: Sarah agreed to the water pump in the app")
+    assert "Sarah's car is ready 2:15 PM, promised 5:30 PM," in log[0]["reason"]  # the real time, then the promise
 
 
 def test_parts_for_the_booked_job_are_approved_without_a_person(client):
@@ -185,7 +212,7 @@ def test_parts_for_the_booked_job_are_approved_without_a_person(client):
     assert r.status_code == 200, r.text
     assert pending(client, NEHA) == []
     log = [e for e in client.get("/manager/activity", headers=as_(NEHA)).json() if e["action"] == "auto_approved"]
-    assert len(log) == 1 and log[0]["reason"].startswith("Auto-approved: already-approved work, Sarah's car is ready on time")
+    assert len(log) == 1 and log[0]["reason"].startswith("Auto-approved: already-approved work, Sarah's car is ready 1:45 PM, promised 5:30 PM")
 
 
 def test_chat_answers_then_hands_over_to_the_manager(client):
@@ -368,6 +395,18 @@ def test_reports_cover_thirty_days_with_today_live(client):
     assert len(client.get("/manager/reports?days=7", headers=as_(NEHA)).json()["daily"]) == 7
 
 
+def test_reports_compare_with_the_period_before_and_any_store(client):
+    r = client.get("/manager/reports?days=90", headers=as_(NEHA)).json()
+    assert len(r["daily"]) == 90 and r["previous"] is not None
+    k = r["kpis"]
+    assert k["stalls"] > 0 and k["resolved"] <= k["stalls"] and k["rupees_saved"] > 0 and k["idle_hours_saved"] > 0
+    assert 0.8 < k["promises_kept"] <= 1
+    assert all(d["open"] + d["borrowed"] + d["supplier_order"] >= d["stockout"] for d in r["daily"])
+    assert all(p["rupees_saved"] > 0 for p in r["top_out_of_stock"])
+    other = client.get("/manager/reports?days=30&store_id=2", headers=as_(NEHA)).json()
+    assert other["store"] == "Store B" and [s["name"] for s in other["stores"]] == ["Store A", "Store B", "Store C"]
+
+
 def test_chat_takes_the_app_language(client):
     assert client.post("/me/chat", json={"text": "When will my car be ready?", "lang": "ta"}, headers=as_(SARAH)).status_code == 200
     assert client.post("/me/chat", json={"text": "hi", "lang": "fr"}, headers=as_(SARAH)).status_code == 422
@@ -436,8 +475,11 @@ def test_every_template_fills_in_every_language():
 
 
 def test_the_customer_approves_the_found_repair_in_the_app(client):
+    before = client.post("/me/approve-repair", headers=as_(SARAH)).json()
+    assert not before["repair_ok"]  # nothing found yet: nothing to approve
+    _sarah_asked(client)
     car = client.post("/me/approve-repair", headers=as_(SARAH)).json()
-    assert car["repair_ok"]
+    assert car["repair_ok"] and car["awaiting_ok"] == []
     client.post("/me/approve-repair", headers=as_(SARAH))  # a second tap changes nothing
     log = [e for e in client.get(f"/audit?ro_id={SARAH}").json() if e["action"] == "customer_approved_repair"]
     assert len(log) == 1
@@ -480,7 +522,7 @@ def test_noahs_pads_are_approved_alone_when_the_shuffle_keeps_everyone_on_time(c
     assert r.status_code == 200, r.text
     assert pending(client, NEHA) == []
     log = [e for e in client.get("/manager/activity", headers=as_(NEHA)).json() if e["action"] == "auto_approved"]
-    assert len(log) == 1 and log[0]["reason"].startswith("Auto-approved: already-approved work, Noah's car is ready on time")
+    assert len(log) == 1 and log[0]["reason"].startswith("Auto-approved: already-approved work, Noah's car is ready 2:00 PM, promised 3:30 PM")
     with SessionLocal() as db:  # the agent texts Noah itself: the part is coming, the car is on time
         texts = db.query(Message).filter(Message.ro_id == NOAH).all()
         assert len(texts) == 1 and texts[0].text.startswith("Hi Noah, an update on your") and "brake pads" in texts[0].text
@@ -576,14 +618,19 @@ def test_a_customer_who_does_not_approve_gets_a_reminder_then_the_manager_a_call
 
 
 def _chase_sarah(client):
+    report_pump(client)  # the water pump is found and waiting for her answer
     client.post("/messages", json={"ro_id": SARAH, "text": SARAH_TEXT, "pickup_at": at(14, 15).isoformat()})
     assert client.post("/demo/advance", json={"minutes": 10}).json()["reminders"] == []
     assert client.post("/demo/advance", json={"minutes": 6}).json()["reminders"] == [f"nudged {SARAH}"]
     with SessionLocal() as db:
         nudge = db.query(Message).filter(Message.ro_id == SARAH).order_by(Message.id.desc()).first()
         assert nudge.text.startswith("Hi Sarah, a quick reminder") and "water pump" in nudge.text
+        assert "Reply YES" not in nudge.text and re.search(r"See details and approve: http://localhost:5173/#/c/[a-z2-9]{10}$", nudge.text)
         from replan.service import told_pickup
         assert told_pickup(SARAH, db)["told"] == "2:15 PM"  # the reminder doesn't undo what she was told
+    log = [e for e in client.get(f"/audit?ro_id={SARAH}").json() if e["action"] in ("customer_texted", "customer_nudged")]
+    assert log[0]["action"] == "customer_nudged" and "a quick reminder" in log[0]["reason"]  # one entry for the reminder
+    assert not any("a quick reminder" in e["reason"] for e in log[1:])
     assert client.post("/demo/advance", json={"minutes": 15}).json()["reminders"] == [f"call task {SARAH}"]
     custs = client.get("/manager/customers", headers=as_(NEHA)).json()
     assert next(c for c in custs if c["ro_id"] == SARAH)["escalation"]
@@ -592,3 +639,583 @@ def _chase_sarah(client):
         from models import Escalation
         assert db.query(Escalation).filter(Escalation.ro_id == SARAH, Escalation.status == "open").count() == 0
     assert client.post("/demo/advance", json={"minutes": 30}).json()["reminders"] == []
+
+
+def _sarah_asked(client):
+    """Sarah's pump approved by both managers and the text that asks her sent."""
+    report_pump(client)
+    b = pending(client, ARJUN)[0]
+    client.post(f"/manager/approvals/{b['id']}/decide", json={"approve": True}, headers=as_(ARJUN))
+    a = pending(client, NEHA)[0]
+    approval = client.post(f"/manager/approvals/{a['id']}/decide", json={"approve": True}, headers=as_(NEHA)).json()["approval"]
+    client.post("/messages", json={"ro_id": SARAH, "text": SARAH_TEXT, "pickup_at": approval["pickup_at"]})
+    return approval
+
+
+def test_the_customer_can_decline_and_the_pump_is_released_replanned_and_deferred(client):
+    _sarah_asked(client)
+    before = client.get("/me/car", headers=as_(SARAH)).json()
+    assert before["decline_warnings"][0]["part"].lower() == "water pump"
+    assert "overheat" in before["decline_warnings"][0]["text"]
+
+    car = client.post("/me/decline-repair", headers=as_(SARAH)).json()
+    assert car["repair_declined"]["parts"] == ["water pump"]
+    assert car["extra_parts"] == [] and not car["delayed"]  # only the brake job: ready on time again
+    assert not any("Water pump" in l["label"] for l in car["bill"]["lines"])  # the bill drops back
+    assert car["deferred"][0]["category"] == "water pump" and car["deferred"][0]["this_visit"]
+    with SessionLocal() as db:
+        s = db.query(Stock).filter(Stock.store_id == 2, Stock.part_no == "TOY-WP-2021").first()
+        assert s.reserved == 0  # Store B's last pump is free for other cars again
+        assert db.query(Stall).filter(Stall.ro_id == SARAH).order_by(Stall.id.desc()).first().status == "clear"
+        last = db.query(Message).filter(Message.ro_id == SARAH).order_by(Message.id.desc()).first()
+        assert (last.facts or {}).get("kind") == "declined_sooner", last.text  # told by itself, without "good news"
+        assert last.text == ("Hi Sarah, thanks for letting us know. Without the water pump, your brake job is done at "
+                             f"{last.text.split('done at ')[1].split(',')[0]}, earlier than the 2:15 PM we gave you.")
+        assert "good news" not in last.text
+    arjun = client.get("/manager/inbox", headers=as_(ARJUN)).json()["decided"]
+    unit = next(x for x in arjun if x["kind"] == "last_unit")  # Arjun is told his unit isn't needed
+    assert unit["status"] == "released" and unit["decision_note"] == (
+        "No longer needed: Sarah said not now to the water pump. The water pump stays at Store B.")
+    assert any(e["action"] == "last_unit_released" for e in client.get("/manager/activity", headers=as_(ARJUN)).json())
+    log = client.get(f"/audit?ro_id={SARAH}").json()  # newest first
+    order = [e["action"] for e in log if e["action"] in ("customer_declined_repair", "last_unit_released")]
+    assert order == ["last_unit_released", "customer_declined_repair"]  # the decline, then the release it caused
+    assert next(e for e in log if e["action"] == "last_unit_released")["actor"] == "Missing Piece"
+    log = [e for e in client.get(f"/audit?ro_id={SARAH}").json() if e["action"] == "customer_declined_repair"]
+    assert log and "overheat" in log[0]["reason"] and "reminder on" in log[0]["reason"]
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    assert job["stage"] == "clear"
+    # Declining twice is harmless; approving after declining isn't offered
+    assert client.post("/me/decline-repair", headers=as_(SARAH)).status_code == 200
+
+
+def test_nothing_to_decline_and_no_declining_after_approving(client):
+    assert client.post("/me/decline-repair", headers=as_(SARAH)).status_code == 409
+    _sarah_asked(client)
+    client.post("/me/approve-repair", headers=as_(SARAH))
+    assert client.post("/me/decline-repair", headers=as_(SARAH)).status_code == 409
+
+
+def test_call_me_opens_a_call_task_once(client):
+    _sarah_asked(client)
+    client.post("/me/call-me", headers=as_(SARAH))
+    client.post("/me/call-me", headers=as_(SARAH))
+    custs = client.get("/manager/customers", headers=as_(NEHA)).json()
+    esc = next(c for c in custs if c["ro_id"] == SARAH)["escalation"]
+    assert esc and "before deciding" in esc["reason"]
+    with SessionLocal() as db:
+        from models import Escalation
+        assert db.query(Escalation).filter(Escalation.ro_id == SARAH, Escalation.status == "open").count() == 1
+
+
+def test_declined_work_is_reminded_after_two_weeks(client):
+    from trust.deferred import check_due
+
+    _sarah_asked(client)
+    client.post("/me/decline-repair", headers=as_(SARAH))
+    with SessionLocal() as db:
+        assert check_due(db, now=at(12) + timedelta(days=13)) == []
+        assert check_due(db, now=at(12) + timedelta(days=15)) == [f"deferred {SARAH} water pump"]
+        assert check_due(db, now=at(12) + timedelta(days=16)) == []  # once only
+        last = db.query(Message).filter(Message.ro_id == SARAH).order_by(Message.id.desc()).first()
+        assert last.text.startswith("Hi Sarah, a reminder about your") and "water pump" in last.text
+
+
+def test_no_answer_releases_the_held_part_and_the_brakes_go_ahead(client):
+    try:
+        _sarah_asked(client)
+        assert client.post("/demo/advance", json={"minutes": 16}).json()["reminders"] == [f"nudged {SARAH}"]
+        assert client.post("/demo/advance", json={"minutes": 15}).json()["reminders"] == [f"call task {SARAH}"]
+        assert client.post("/demo/advance", json={"minutes": 15}).json()["reminders"] == [f"released {SARAH}"]
+        car = client.get("/me/car", headers=as_(SARAH)).json()
+        assert car["extra_parts"] == [] and car["repair_declined"]["why"] == "no_answer"
+        with SessionLocal() as db:
+            from models import Escalation
+            s = db.query(Stock).filter(Stock.store_id == 2, Stock.part_no == "TOY-WP-2021").first()
+            assert s.reserved == 0  # free for another bay again
+            assert db.query(Escalation).filter(Escalation.ro_id == SARAH, Escalation.status == "open").count() == 0
+            texts = [m.text for m in db.query(Message).filter(Message.ro_id == SARAH).order_by(Message.id).all()]
+            assert any(t.startswith("Hi Sarah, we didn't hear back about the water pump") for t in texts)
+        log = [e for e in client.get(f"/audit?ro_id={SARAH}").json() if e["action"] == "hold_released"]
+        assert log and "The hold at Store B - Sister Store is released, nothing was shipped" in log[0]["reason"]
+    finally:
+        clock.set_offset(0)
+
+
+def test_parts_for_the_booked_job_are_ordered_straight_away(client):
+    item = _noah_on_the_way(client)  # Noah's pads for his brake job: no need to ask him
+    assert not item["held"]
+    with SessionLocal() as db:
+        from models import Reservation
+        assert db.query(Reservation).filter(Reservation.ro_id == NOAH).first().status == "reserved"
+
+
+def test_one_damaged_part_gives_one_report_and_one_replan_with_the_real_reason(client):
+    import fakeredis
+
+    r = fakeredis.FakeRedis()
+    queue.use_client(r)
+    item = _noah_on_the_way(client)
+    before = len(client.get(f"/audit?ro_id={NOAH}").json())
+    queued = r.xlen(queue.stream(1))
+    client.post("/events", json={"type": "part_wrong", "plan_id": item["plan_id"], "problem": "damaged"})
+    new = client.get(f"/audit?ro_id={NOAH}").json()[: -before or None]
+    reports = [e for e in new if e["action"] == "part_wrong"]
+    replans = [e for e in new if e["reason"].startswith("Re-planned after the brake pads arrived damaged")]
+    assert len(reports) == 1 and "Reported at the parts counter" in reports[0]["reason"]
+    assert len(replans) == 1
+    assert not any("note" in e["reason"] for e in new if e["action"] == "bays_replanned")
+    assert r.xlen(queue.stream(1)) == queued  # the event re-plans directly: nothing for the worker to repeat
+
+
+def test_a_declined_part_cannot_be_checked_in_or_reported_damaged(client):
+    _sarah_asked(client)
+    plan_id = client.get(f"/sourcing?store_id=1").json()
+    plan_id = next(i["plan_id"] for i in plan_id if i["stall"]["ro_id"] == SARAH)
+    client.post("/me/decline-repair", headers=as_(SARAH))
+    assert not any(i["stall"]["ro_id"] == SARAH for i in client.get("/sourcing?store_id=1").json())
+    r = client.post("/events", json={"type": "part_wrong", "plan_id": plan_id, "problem": "damaged"})
+    assert r.status_code == 409 and "declined" in r.json()["detail"]
+    log = [e for e in client.get(f"/audit?ro_id={SARAH}").json() if e["action"] == "customer_declined_repair"]
+    assert "The hold at Store B - Sister Store is released" in log[0]["reason"]
+
+
+def _nowhere(part_no):
+    """No sister store, supplier or approved alternative has this part."""
+    from models import Alternative, Supplier
+
+    with SessionLocal() as db:
+        for s in db.query(Stock).filter(Stock.part_no == part_no).all():
+            s.qty = 0
+        db.query(Supplier).filter(Supplier.part_no == part_no).delete()
+        db.query(Alternative).filter(Alternative.part_no == part_no).delete()
+        db.commit()
+
+
+def test_when_nothing_has_the_part_the_manager_gets_four_choices_and_a_follow_up(client):
+    from models import AuditLog, Escalation
+
+    _nowhere("TOY-WP-2021")
+    report_pump(client)
+    card = pending(client, NEHA)[0]
+    assert card["kind"] == "no_source" and card["safe_to_drive"] is True
+    assert "No sister store or supplier has the water pump." in card["reasons"]
+    opts = client.get(f"/stalls/{card['stall_id']}/options").json()
+    assert opts["parts"][0]["options"] == [] and [c["id"] for c in opts["no_source"]["choices"]] == [
+        "send_home", "loaner", "call_supplier", "escalate"]
+
+    out = client.post(f"/stalls/{card['stall_id']}/no-source", json={"choice": "call_supplier", "manager_id": "Neha Kapoor"}).json()
+    assert out["task"].startswith("Check with") and " by " in out["task"]
+    assert "will update you by" in out["draft_text"] and "days" not in out["draft_text"]
+    assert pending(client, NEHA) == []
+    with SessionLocal() as db:
+        task = db.query(Escalation).filter(Escalation.id == out["escalation_id"]).first()
+        assert task.status == "open" and task.reason == out["task"]
+        assert db.query(AuditLog).filter(AuditLog.action == "no_source_choice").count() == 1
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    assert any(p["state"] == "no_source" for p in job["parts"])
+    assert client.get("/me/car", headers=as_(SARAH)).json()["escalated"] is False  # a follow-up isn't "talk to a person"
+    client.post("/me/call-me", headers=as_(SARAH))
+    assert client.get("/me/car", headers=as_(SARAH)).json()["escalated"] is True  # her own call request still counts
+    # Another report doesn't raise the card again: the follow-up is open
+    report_pump(client)
+    assert pending(client, NEHA) == []
+    try:  # nobody updates it: Neha is reminded once the deadline passes
+        reminders = client.post("/demo/advance", json={"minutes": settings.NO_SOURCE_CHECK_MINUTES + 20}).json()["reminders"]
+        assert f"overdue {SARAH}" in reminders
+        with SessionLocal() as db:
+            assert db.query(Escalation).filter(Escalation.id == out["escalation_id"]).first().reason.startswith("Overdue:")
+    finally:
+        clock.set_offset(0)
+
+
+def test_send_home_frees_the_bay_but_is_refused_when_the_car_is_unsafe(client):
+    _nowhere("TOY-WP-2021")
+    report_pump(client)
+    stall_id = pending(client, NEHA)[0]["stall_id"]
+    out = client.post(f"/stalls/{stall_id}/no-source", json={"choice": "send_home"}).json()
+    assert "take it home today" in out["draft_text"] and "tomorrow 12:00 PM" in out["draft_text"]
+    plan = client.get("/schedule?store_id=1").json()
+    sarah = [j for j in plan["jobs"] if j["ro_id"] == SARAH]
+    assert sarah and all("pump" not in j["label"].lower() for j in sarah)  # only the brake job is left
+
+    _nowhere("TOY-BP-2015")
+    client.post("/tech/report", json={"ro_id": NOAH, "parts": ["brake pads"], "note": "No pads."}, headers=as_(RAVI))
+    card = next(r for r in pending(client, NEHA) if r["ro"]["ro_id"] == NOAH)
+    assert card["safe_to_drive"] is False
+    r = client.post(f"/stalls/{card['stall_id']}/no-source", json={"choice": "send_home"})
+    assert r.status_code == 409 and "isn't safe to drive" in r.json()["detail"]
+    out = client.post(f"/stalls/{card['stall_id']}/no-source", json={"choice": "loaner"}).json()
+    assert "loaner" in out["draft_text"]
+    with SessionLocal() as db:
+        assert db.query(RepairOrder).filter(RepairOrder.id == NOAH).first().status == "parked"
+    assert not any(j["ro_id"] == NOAH for j in client.get("/schedule?store_id=1").json()["jobs"])  # its bay is free
+
+
+def test_the_found_page_cannot_take_another_stores_last_unit_before_its_manager_agrees(client):
+    report_pump(client)
+    assert [r["kind"] for r in pending(client, ARJUN)] == ["last_unit"]
+    with SessionLocal() as db:
+        stall_id = db.query(Stall).filter(Stall.ro_id == SARAH).first().id
+    opts = client.get(f"/stalls/{stall_id}/options").json()
+    top = opts["parts"][0]["options"][0]
+    pick = {"options": [{k: top[k] for k in ("part_no", "source_type", "source_id")}], "manager_id": "Neha Kapoor"}
+    r = client.post(f"/plans/{opts['plan_id']}/approve", json=pick)
+    assert r.status_code == 409 and "Still waiting for Arjun" in r.json()["detail"]
+    with SessionLocal() as db:
+        assert db.query(Stock).filter(Stock.store_id == 2, Stock.part_no == "TOY-WP-2021").first().reserved == 0
+    b = pending(client, ARJUN)[0]
+    client.post(f"/manager/approvals/{b['id']}/decide", json={"approve": True}, headers=as_(ARJUN))
+    assert client.post(f"/plans/{opts['plan_id']}/approve", json=pick).status_code == 200  # once he agrees
+
+
+def _neha_card(client):
+    report_pump(client)
+    b = pending(client, ARJUN)[0]
+    client.post(f"/manager/approvals/{b['id']}/decide", json={"approve": True}, headers=as_(ARJUN))
+    return pending(client, NEHA)[0]
+
+
+def test_rejecting_and_dropping_the_repair_takes_it_off_everything(client):
+    card = _neha_card(client)
+    assert card["new_work"] is True
+    r = client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": False, "instead": "skip"}, headers=as_(NEHA))
+    assert r.status_code == 200, r.text
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    assert job["skipped"]["parts"] == ["water pump"] and job["skipped"]["by"] == "Neha Kapoor"
+    assert not any(p["category"] == "water pump" for p in job["parts"])
+    car = client.get("/me/car", headers=as_(SARAH)).json()
+    assert car["extra_parts"] == [] and not any("Water pump" in l["label"] for l in car["bill"]["lines"])
+    with SessionLocal() as db:
+        assert db.query(Stock).filter(Stock.store_id == 2, Stock.part_no == "TOY-WP-2021").first().reserved == 0
+    log = [e["action"] for e in client.get(f"/audit?ro_id={SARAH}").json()]
+    assert "plan_rejected" in log and "repair_skipped" in log
+    report_pump(client)  # reported again later: a fresh stall, the agent works on it as usual
+    assert pending(client, ARJUN) or pending(client, NEHA)
+
+
+def test_rejecting_and_getting_it_yourself_never_leaves_a_silent_stall(client):
+    card = _neha_card(client)
+    client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": False, "instead": "self"}, headers=as_(NEHA))
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    pump = next(p for p in job["parts"] if p["category"] == "water pump")
+    assert pump["state"] == "manager" and pump["follow_up"]["task"].startswith("Get the water pump")
+    report_pump(client)  # the agent doesn't offer the rejected fix again
+    assert pending(client, NEHA) == [] and pending(client, ARJUN) == []
+    r = client.post("/tech/part-here", json={"ro_id": SARAH}, headers=as_(RAVI))
+    assert r.status_code == 200 and "is here" in r.json()["message"]
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    assert job["stage"] == "clear"
+    with SessionLocal() as db:
+        assert db.query(Stall).filter(Stall.ro_id == SARAH).order_by(Stall.id.desc()).first().missing == []
+    client.post("/tech/report", json={"ro_id": SARAH, "parts": ["engine oil"], "note": "Oil low too."}, headers=as_(RAVI))
+    assert client.get("/schedule?store_id=1").status_code == 200
+    assert client.post("/tech/part-here", json={"ro_id": SARAH}, headers=as_(RAVI)).status_code == 409
+
+
+def test_a_booked_jobs_part_cannot_be_dropped_and_no_source_cards_need_a_choice(client):
+    client.post("/tech/report", json={"ro_id": NOAH, "parts": ["brake pads"], "note": "No pads."}, headers=as_(RAVI))
+    with SessionLocal() as db:
+        from models import ApprovalRequest as AR
+        stall = db.query(Stall).filter(Stall.ro_id == NOAH).first()
+        stall.status, stall.missing = "open", ["TOY-BP-2015"]  # still stuck: a manager has the decision
+        req = AR(kind="plan", status="pending", store_id=1, ro_id=NOAH, stall_id=stall.id, part_no="TOY-BP-2015", picks=[], reasons=["x"])
+        db.add(req)
+        db.commit()
+        rid = req.id
+    r = client.post(f"/manager/approvals/{rid}/decide", json={"approve": False, "instead": "skip"}, headers=as_(NEHA))
+    assert r.status_code == 409 and "can't be skipped" in r.json()["detail"]
+    _nowhere("TOY-WP-2021")
+    report_pump(client)
+    ns = next(x for x in pending(client, NEHA) if x["kind"] == "no_source")
+    assert client.post(f"/manager/approvals/{ns['id']}/decide", json={"approve": True}, headers=as_(NEHA)).status_code == 409
+
+
+def test_a_yes_or_not_now_is_for_that_repair_not_for_a_later_find(client):
+    from trust.holds import agree, needs_customer
+
+    with SessionLocal() as db:
+        agree(SARAH, ["water pump"], db)  # she said yes to the pump earlier
+        db.commit()
+        ro = db.query(RepairOrder).filter(RepairOrder.id == SARAH).first()
+        assert not needs_customer(ro, ["TOY-WP-2021"], db)
+        assert needs_customer(ro, ["TOY-ALT-2021"], db)  # an alternator found later still needs her answer
+    _sarah_asked(client)
+
+
+def test_declining_one_repair_still_lets_her_answer_the_next(client):
+    _sarah_asked(client)
+    client.post("/me/decline-repair", headers=as_(SARAH))
+    with SessionLocal() as db:
+        from trust.deferred import declined
+        assert declined(SARAH, db)["parts"] == ["water pump"]
+    r = client.post("/tech/report", json={"ro_id": SARAH, "parts": ["alternator"], "note": "Not charging."}, headers=as_(RAVI))
+    assert r.status_code == 200
+    car = client.get("/me/car", headers=as_(SARAH)).json()
+    assert car["awaiting_ok"] == ["alternator"]  # a new question, not hidden by the earlier "Not now"
+
+
+def _alternator_found(client):
+    r = client.post("/tech/report", json={"ro_id": SARAH, "parts": ["alternator"], "note": "Not charging."}, headers=as_(RAVI))
+    assert r.status_code == 200, r.text
+    return next(x for x in pending(client, NEHA) if x["kind"] == "new_work")
+
+
+def test_new_work_on_our_shelf_still_waits_for_the_customers_yes(client):
+    bill_before = client.get("/me/car", headers=as_(SARAH)).json()["bill"]["total"]
+    card = _alternator_found(client)
+    assert "hasn't agreed to the alternator" in card["reasons"][0]
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    alt = next(p for p in job["parts"] if p["category"] == "alternator")
+    assert alt["state"] == "ask" and job["stage"] == "waiting_customer"
+    plan = [j for j in client.get("/schedule?store_id=1").json()["jobs"] if j["ro_id"] == SARAH]
+    assert any(j.get("tentative") for j in plan)  # planned, dashed until she answers
+    car = client.get("/me/car", headers=as_(SARAH)).json()
+    assert car["bill"]["total"] == bill_before and car["awaiting_ok"] == ["alternator"]
+
+    out = client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": True}, headers=as_(NEHA)).json()
+    assert "alternator" in out["approval"]["draft_text"] and "on its way" not in out["approval"]["draft_text"]
+    car = client.post("/me/approve-repair", headers=as_(SARAH)).json()
+    assert car["awaiting_ok"] == [] and any("Alternator" in l["label"] for l in car["bill"]["lines"])
+    plan = [j for j in client.get("/schedule?store_id=1").json()["jobs"] if j["ro_id"] == SARAH]
+    assert not any(j.get("tentative") for j in plan)
+
+
+def test_shelf_work_can_be_declined_by_her_or_not_offered_by_the_manager(client):
+    _alternator_found(client)
+    car = client.post("/me/decline-repair", headers=as_(SARAH)).json()
+    assert car["awaiting_ok"] == [] and car["repair_declined"]["parts"] == ["alternator"]
+    assert not any("alternator" in j["label"].lower() for j in client.get("/schedule?store_id=1").json()["jobs"] if j["ro_id"] == SARAH)
+
+
+def test_the_manager_can_choose_not_to_offer_shelf_work(client):
+    card = _alternator_found(client)
+    client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": False}, headers=as_(NEHA))
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    assert job["skipped"]["parts"] == ["alternator"] and not any(p["category"] == "alternator" for p in job["parts"])
+
+
+def test_a_pick_from_an_outdated_card_asks_to_pick_again_and_keeps_the_card(client):
+    card = _neha_card(client)
+    stale = {"part_no": "TOY-WP-2021", "source_type": "supplier", "source_id": 99}
+    r = client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": True, "options": [stale]}, headers=as_(NEHA))
+    assert r.status_code == 409 and "Pick again" in r.json()["detail"]
+    assert [x["id"] for x in pending(client, NEHA)] == [card["id"]]
+
+
+def test_a_repair_not_done_today_is_still_told_to_the_customer_with_the_risk(client):
+    from trust.deferred import deferred_for
+
+    card = _neha_card(client)
+    r = client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": False, "instead": "skip"}, headers=as_(NEHA)).json()
+    text = r["draft"]["text"]
+    assert "water pump" in text and "not fitting it today" in text and "overheat" in text and "remind you on" in text
+    assert "Reply YES" not in text  # nothing for her to approve
+    with SessionLocal() as db:
+        vin = db.query(RepairOrder).filter(RepairOrder.id == SARAH).first().vin
+        assert [d["category"] for d in deferred_for(vin, db)] == ["water pump"]
+    car = client.get("/me/car", headers=as_(SARAH)).json()
+    assert car["not_today"]["parts"] == ["water pump"] and car["not_today"]["remind_at"]
+    assert "overheat" in car["not_today"]["warnings"][0]["text"]
+    assert car["repair_declined"] is None  # she didn't say no: the manager decided
+
+
+def test_dropping_the_repair_releases_the_sister_stores_last_unit_and_tells_its_manager(client):
+    card = _neha_card(client)
+    client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": False, "instead": "skip"}, headers=as_(NEHA))
+    arjun = client.get("/manager/inbox", headers=as_(ARJUN)).json()["decided"]
+    unit = next(x for x in arjun if x["kind"] == "last_unit")
+    assert unit["status"] == "released" and unit["decision_note"].startswith("No longer needed")
+    log = client.get(f"/audit?ro_id={SARAH}").json()
+    assert any(e["action"] == "last_unit_released" and "Arjun" in e["reason"] for e in log)
+    for mgr in (NEHA, ARJUN):  # both stores see it in their activity
+        assert any(e["action"] == "last_unit_released" for e in client.get("/manager/activity", headers=as_(mgr)).json())
+
+
+def test_getting_the_part_yourself_also_releases_the_sister_stores_unit(client):
+    card = _neha_card(client)
+    client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": False, "instead": "self"}, headers=as_(NEHA))
+    unit = next(x for x in client.get("/manager/inbox", headers=as_(ARJUN)).json()["decided"] if x["kind"] == "last_unit")
+    assert unit["status"] == "released"
+
+
+def test_dropping_one_cars_repair_doesnt_move_other_cars_to_another_bay(client):
+    def bays():
+        return {j["job_id"]: (j["bay_id"], j["tech_id"]) for j in client.get("/schedule?store_id=1").json()["jobs"] if j["ro_id"] != SARAH}
+
+    card = _neha_card(client)
+    before = bays()
+    client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": False, "instead": "skip"}, headers=as_(NEHA))
+    after = bays()
+    assert {k: v for k, v in after.items() if k in before and before[k] != v} == {}
+
+
+def test_other_cars_keep_their_booked_bay_even_if_nobody_opened_the_day_plan(client):
+    card = _neha_card(client)
+    client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": False, "instead": "skip"}, headers=as_(NEHA))
+    changes = client.get("/schedule?store_id=1").json()["changes"]
+    assert not [c for c in changes if "(was Bay" in c and "Sarah" not in c]
+
+
+def test_the_technician_sees_only_the_managers_notice_when_the_manager_drops_the_repair(client):
+    card = _neha_card(client)
+    client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": False, "instead": "skip"}, headers=as_(NEHA))
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    assert job["skipped"]["by"] == "Neha Kapoor"
+    assert job["deferred"] == []  # no "Sarah said not now": she never did
+
+
+def test_the_log_says_what_the_customer_was_told_about_a_repair_not_done_today(client):
+    from models import AuditLog
+
+    card = _neha_card(client)
+    text = client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": False, "instead": "skip"},
+                       headers=as_(NEHA)).json()["draft"]["text"]
+    assert client.post("/messages", json={"ro_id": SARAH, "text": text, "drafted_by": "template"}).status_code == 200
+    with SessionLocal() as db:
+        line = db.query(AuditLog).filter(AuditLog.action == "customer_texted").order_by(AuditLog.id.desc()).first().reason
+    assert line.startswith("Told Sarah the water pump won't be fitted today (saved as recommended work, reminder ")
+
+
+def test_when_a_store_keeps_its_last_unit_the_log_says_which_source_the_plan_uses_now(client):
+    report_pump(client)
+    b = pending(client, ARJUN)[0]
+    client.post(f"/manager/approvals/{b['id']}/decide", json={"approve": False}, headers=as_(ARJUN))
+    card = pending(client, NEHA)[0]
+    assert card["reasons"][0].startswith("Store B - Sister Store kept its last water pump, so the plan now uses Supplier A (₹")
+    log = client.get(f"/audit?ro_id={SARAH}").json()
+    assert [e["reason"] for e in log if e["action"] == "source_switched"] == [card["reasons"][0]]
+
+
+def test_a_second_approval_for_the_same_part_replaces_the_first_and_bills_once(client):
+    from models import Plan
+
+    card = _neha_card(client)
+    client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": True}, headers=as_(NEHA))  # held for Sarah
+    with SessionLocal() as db:
+        first = db.query(Plan).filter(Plan.ro_id == SARAH, Plan.status == "approved").one()
+        opts = (first.chosen_option or {})["options"]
+        stall = db.query(Stall).filter(Stall.ro_id == SARAH).order_by(Stall.id.desc()).first()
+        stall.status, stall.missing = "open", [opts[0]["part_no"]]  # reported again while the hold sits there
+        second = Plan(ro_id=SARAH, options=first.options, status="proposed")
+        db.add(second)
+        db.commit()
+        second_id = second.id
+    pick = {k: opts[0][k] for k in ("part_no", "source_type", "source_id")}
+    assert client.post(f"/plans/{second_id}/approve", json={"option": pick}).status_code == 200
+    with SessionLocal() as db:
+        approved = db.query(Plan).filter(Plan.ro_id == SARAH, Plan.status == "approved").all()
+        assert [p.id for p in approved] == [second_id]
+    lines = client.get("/me/car", headers=as_(SARAH)).json()["bill"]["lines"]
+    assert sum(1 for l in lines if "water pump" in l["label"].lower()) <= 1
+
+
+def test_a_damaged_part_reopens_the_stall_that_waited_for_it_not_a_later_one(client):
+    from models import Plan
+
+    card = _neha_card(client)
+    client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": True}, headers=as_(NEHA))
+    client.post("/me/approve-repair", headers=as_(SARAH))  # the pump is sent
+    with SessionLocal() as db:
+        plan_id = db.query(Plan).filter(Plan.ro_id == SARAH, Plan.status == "approved").one().id
+        pump_stall = db.query(Stall).filter(Stall.ro_id == SARAH, Stall.status == "sourced").one().id
+    client.post("/tech/report", json={"ro_id": SARAH, "parts": ["brake pads"], "note": "Pads too."}, headers=as_(RAVI))
+    r = client.post("/events", json={"type": "part_wrong", "plan_id": plan_id, "problem": "damaged"})
+    assert r.status_code == 200, r.text
+    with SessionLocal() as db:
+        st = db.query(Stall).filter(Stall.id == pump_stall).one()
+        assert st.status in ("open", "sourced") and "TOY-WP-2021" in (st.missing or [])
+        assert not db.query(Stall).filter(Stall.ro_id == SARAH, Stall.status == "sourced", Stall.id != pump_stall).count()
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    pump = next(p for p in job["parts"] if p["category"] == "water pump")
+    assert pump["state"] != "coming"  # nothing is on its way any more
+
+
+def test_a_job_nobody_is_working_on_gets_the_agent_again(client):
+    from models import Plan
+    from trust.reminders import unattended
+
+    report_pump(client)
+    with SessionLocal() as db:
+        assert db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == SARAH, ApprovalRequest.status == "pending").count()
+        db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == SARAH).delete()
+        db.query(Plan).filter(Plan.ro_id == SARAH).delete()
+        db.commit()
+        assert unattended(db) == []  # just reported: the agent's own first run may still be going
+        db.query(Stall).filter(Stall.ro_id == SARAH).update({Stall.created_at: datetime.utcnow() - timedelta(minutes=5)})
+        db.commit()
+        assert unattended(db)
+        assert db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == SARAH, ApprovalRequest.status == "pending").count()
+        assert unattended(db) == []  # someone is on it now: left alone
+
+
+def test_a_store_is_asked_for_its_last_unit_once_even_if_the_agent_runs_twice(client):
+    from workflow import pipeline
+
+    report_pump(client)
+    with SessionLocal() as db:
+        stall = db.query(Stall).filter(Stall.ro_id == SARAH, Stall.status == "open").first()
+        pipeline.run(stall.id, db)
+        asks = db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == SARAH, ApprovalRequest.kind == "last_unit").all()
+    assert len(asks) == 1
+    assert len(client.get("/manager/inbox", headers=as_(202)).json()["pending"]) == 1
+
+
+def test_fifteen_minutes_without_an_answer_sends_one_reminder_with_the_link(client):
+    _sarah_asked(client)
+    assert client.post("/demo/advance", json={"minutes": 15}).json()["reminders"] == [f"nudged {SARAH}"]
+    car = client.get("/me/car", headers=as_(SARAH)).json()
+    with SessionLocal() as db:
+        nudge = db.query(Message).filter(Message.ro_id == SARAH).order_by(Message.id.desc()).first()
+    assert re.search(r"See details and approve: http://localhost:5173/#/c/[a-z2-9]{10}$", nudge.text) and "Reply YES" not in nudge.text
+    log = [e for e in client.get(f"/audit?ro_id={SARAH}").json() if nudge.text in e["reason"]]
+    assert [e["action"] for e in log] == ["customer_nudged"]
+    assert car["extra_parts"][0]["state"] == "held"  # still waiting for her: the Approve button stays
+
+
+def test_a_held_part_arrives_its_delivery_time_after_it_actually_ships(client):
+    from models import Plan
+    _sarah_asked(client)
+    with SessionLocal() as db:
+        c = db.query(Plan).filter(Plan.ro_id == SARAH, Plan.status == "approved").first().chosen_option["options"][0]
+        first, eta = datetime.fromisoformat(c["arrives_at"]), c["eta_hours"]
+    client.post("/demo/advance", json={"minutes": 30})
+    client.post("/me/approve-repair", headers=as_(SARAH))  # shipped only now, 30 minutes later
+    with SessionLocal() as db:
+        c = db.query(Plan).filter(Plan.ro_id == SARAH, Plan.status == "approved").first().chosen_option["options"][0]
+        assert abs((datetime.fromisoformat(c["arrives_at"]) - (clock.now() + timedelta(hours=eta))).total_seconds()) < 5
+        assert datetime.fromisoformat(c["arrives_at"]) > first
+    plan = client.get("/schedule?store_id=1").json()
+    arr = next(j for j in plan["jobs"] if j["ro_id"] == SARAH and j.get("part_arrives_at"))["part_arrives_at"]
+    assert datetime.fromisoformat(arr) > first  # the day plan uses the real arrival
+    clock.set_offset(0)
+
+
+def test_one_big_clock_jump_sends_the_reminder_but_not_the_call_task_with_it(client):
+    _sarah_asked(client)
+    assert client.post("/demo/advance", json={"minutes": 35}).json()["reminders"] == [f"nudged {SARAH}"]
+    assert client.post("/demo/advance", json={"minutes": 10}).json()["reminders"] == []
+    assert client.post("/demo/advance", json={"minutes": 5}).json()["reminders"] == [f"call task {SARAH}"]
+    clock.set_offset(0)
+
+
+def test_a_hold_that_runs_out_sends_one_text_not_two(client):
+    _sarah_asked(client)
+    for m in (15, 15, 15):
+        client.post("/demo/advance", json={"minutes": m})
+    with SessionLocal() as db:
+        texts = [m.text for m in db.query(Message).filter(Message.ro_id == SARAH).order_by(Message.id).all()]
+    assert any("we didn't hear back" in t for t in texts)
+    assert not any("thanks for letting us know" in t for t in texts)
+    clock.set_offset(0)
+
+
+def test_a_customer_is_reached_only_through_their_private_link(client):
+    assert client.get("/me/car", headers={"X-User-Id": str(SARAH)}).status_code == 401  # not by RO number
+    assert client.get("/me/car", headers={"X-Customer-Token": "abcdefghjk"}).status_code == 401  # nor a made-up code
+    mine = client.get("/me/car", headers=as_(SARAH)).json()
+    theirs = client.get("/me/car", headers=as_(DAVID)).json()
+    assert mine["ro_id"] == SARAH and theirs["ro_id"] == DAVID and as_(SARAH) != as_(DAVID)
+    assert as_(SARAH) == as_(SARAH)  # the same link every time
+    links = {c["id"]: c["link"] for c in client.get("/auth/users").json()["customer"]}
+    assert links[SARAH] == as_(SARAH)["X-Customer-Token"] and str(SARAH) not in links[SARAH]

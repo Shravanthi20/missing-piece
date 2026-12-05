@@ -58,8 +58,9 @@ Open http://localhost:5173. Vite proxies the API paths to port 8000.
 | `GEMINI_API_KEY` | empty | Used first if set |
 | `OPENAI_API_KEY` | empty | Used if no Gemini key |
 | `GEMINI_MODEL` / `OPENAI_MODEL` | `gemini-3.1-flash-lite` / `gpt-4o-mini` | Model names. `gemini-2.0-flash` has been retired. The free Gemini tier allows 15 requests a minute: plenty for the demo; turn on billing for heavy rehearsals |
-| `IDLE_BAY_COST_PER_HOUR` | `125.0` | $ per idle bay-hour |
-| `LOANER_CAR_COST` | `50.0` | Wait cost when a promise is missed |
+| `IDLE_BAY_COST_PER_HOUR_INR` | `3125.0` | ₹ per idle bay-hour |
+| `LOANER_CAR_COST_INR` | `1250.0` | Wait cost (₹) when a promise is missed |
+| `APP_URL` | `http://localhost:5173` | Where customers' private links point; set to a public tunnel URL to open them on other phones |
 | `DEMO_MODE` | `true` | Enables `POST /demo/reset`; set `false` outside demos |
 | `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` | empty | Razorpay **test** keys (`rzp_test_…`) for the customer checkout. Empty hides payment; live keys are refused |
 | `SARVAM_API_KEY` | empty | Sarvam AI key for the technician's voice notes (speech-to-text in Hindi, Kannada, Tamil, English) and for translating the chat assistant's fallback answers. Empty turns the mic off; typing still works |

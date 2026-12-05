@@ -45,6 +45,10 @@ def reset_db(monkeypatch):
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         seed_database(db, reset=False)
+        # Two pumps at Store B, so these tests approve without its manager's consent for a last
+        # unit (that rule is tested in test_roles.py)
+        db.query(Stock).filter(Stock.store_id == 2, Stock.part_no == "TOY-WP-2021").update({"qty": 2})
+        db.commit()
     yield
     queue.use_client(None)
 
@@ -104,7 +108,8 @@ def test_nothing_changes_before_approve_and_everything_after_is_logged():
             assert sent.actor == "Service manager" and "read and sent by the manager" in sent.reason
 
     # The trail, in order: what the agent saw, what it suggested, what happened after the tap, then the text
-    assert _actions() == ["stall_flagged", "options_ranked", "plan_approved", "part_reserved", "bays_replanned", "customer_texted"]
+    # (the pump is new work, so it is held at the sister store until Sarah approves it)
+    assert _actions() == ["stall_flagged", "options_ranked", "plan_approved", "part_held", "bays_replanned", "customer_texted"]
 
 
 def test_a_failure_mid_approval_rolls_everything_back_and_is_logged(monkeypatch):
@@ -137,7 +142,7 @@ def test_with_the_ai_failing_you_still_get_a_ranked_replanned_answer_and_a_text(
     with TestClient(app) as client:
         stall = _note(client)
         body = client.get(f"/stalls/{stall['id']}/options").json()
-        assert [o["total"] for o in body["options"]][:2] == [335.0, 730.0]
+        assert [o["total"] for o in body["options"]][:2] == [8375.0, 18250.0]
         assert body["parts"][0]["explanation_by"] == "template"
         res = client.post(f"/plans/{body['plan_id']}/approve", json={}).json()
     assert res["replanned"] and res["pickup_at"] == at(14, 15).isoformat()
@@ -199,7 +204,7 @@ def test_events_go_to_one_stream_per_store_and_the_worker_replans_once_per_batch
         assert r.xpending(queue.stream(1), queue.GROUP)["pending"] == 0  # acknowledged
         assert queue.process_batch(r, 1, lambda *a: None, block_ms=1) == 0  # nothing left
         status = client.get("/queue/status").json()
-        assert status["connected"] and {s["stream"] for s in status["streams"]} == {"events:store:1", "events:store:2"}
+        assert status["connected"] and {s["stream"] for s in status["streams"]} == {queue.stream(1), queue.stream(2)}
 
 
 def test_without_redis_the_app_works_and_nothing_is_queued():
@@ -220,6 +225,27 @@ def test_stocking_tips_from_the_last_30_days():
     assert [t["part_no"] for t in tips] == ["TOY-WP-2021", "HON-ALT-2020", "FRD-BR-2020", "SUB-ALT-2021"]
     assert tips[1]["tip"] == "Keep 2 more alternators for the Honda CR-V at Store A"
     assert tips[2]["tip"] == "Keep 1 more brake rotor for the Ford F-150 at Store A"
+
+
+def test_stocking_tips_show_their_basis_count_today_and_can_be_ordered():
+    with TestClient(app) as client:
+        tip = client.get("/insights/stocking", params={"store_id": 1}).json()[0]
+        assert (tip["history"], tip["today"]) == (4, 0) and tip["since"] < date.today().isoformat()
+        assert tip["formula"] == "4 stalls in 30 days, halved and rounded up = keep 2 more" and tip["ordered"] is None
+        _note(client)  # today's water-pump stall counts too: the tips aren't fixed
+        tip = client.get("/insights/stocking", params={"store_id": 1}).json()[0]
+        assert (tip["stalls"], tip["today"], tip["keep_more"]) == (5, 1, 3)
+        # Store B has only its last pump, so the pumps come from the cheapest supplier
+        out = client.post("/insights/restock", json={"store_id": 1, "part_no": "TOY-WP-2021", "qty": 3, "by": "Neha Kapoor"}).json()
+        assert out["how"] == "order" and out["qty"] == 3
+        # Store B has 3 alternators: it can send 2 and keep 1
+        out = client.post("/insights/restock", json={"store_id": 1, "part_no": "HON-ALT-2020", "qty": 2}).json()
+        assert (out["how"], out["source"]) == ("transfer", "Store B")
+        assert client.post("/insights/restock", json={"store_id": 1, "part_no": "HON-ALT-2020", "qty": 3}).json()["how"] == "order"
+        tips = {t["part_no"]: t for t in client.get("/insights/stocking", params={"store_id": 1}).json()}
+        assert tips["TOY-WP-2021"]["ordered"]["qty"] == 3
+        log = [e for e in client.get("/audit").json() if e["action"] == "restock_requested"]
+        assert len(log) == 3 and "keeps 1" in log[1]["reason"]
 
 
 def test_audit_endpoint_filters_by_repair_order():
@@ -433,3 +459,19 @@ def test_a_text_in_any_wording_counts_as_telling_the_customer():
         # Without the time attached, the wording is read: the new time, not the "instead of" one
         client.post("/messages", json={"ro_id": 4521, "text": "Originally 1:00 PM, your car will now be done by 2:15 PM. Reply YES."})
         assert not [a for a in client.get("/schedule").json()["alerts"] if a["ro_id"] == 4521]
+
+
+def test_one_note_gives_exactly_one_replan_entry():
+    r = fakeredis.FakeRedis()
+    queue.use_client(r)
+    with TestClient(app) as client:
+        stall = _note(client)
+        plan_id = client.get(f"/stalls/{stall['id']}/options").json()["plan_id"]
+        client.post(f"/plans/{plan_id}/approve", json={})  # makes a live plan
+        queue.process_batch(r, 1, queue.replan_handler, block_ms=1)  # Sarah's note: already in the plan
+        client.post("/notes", json={"ro_id": 4524, "note": "Front pads squealing"})
+        for _ in range(3):  # the worker keeps reading: the note must not come back
+            queue.process_batch(r, 1, queue.replan_handler, block_ms=1)
+        with SessionLocal() as db:
+            entries = db.query(AuditLog).filter(AuditLog.reason.like("Re-planned after%note%")).all()
+        assert [e.reason.split(":")[0] for e in entries] == ["Re-planned after Emma's note"]

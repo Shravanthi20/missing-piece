@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Set, Tuple
 from config import settings
 from llm import call_llm
 from source.options import hours_text
+from money import inr
 
 MAX_WORDS = 25
 
@@ -29,25 +30,25 @@ def _comparison(options: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 def template_reason(options: List[Dict[str, Any]]) -> str:
     if not options:
-        return "No sister store or supplier has this part: a person needs to source it."
+        return "No sister store or supplier has this part. Choose what happens next: every choice gets a follow-up date."
     f = _comparison(options)
     top, runner = f["top"], f["runner"]
     if top.get("eta_hours") is None:
         return "No source has a confirmed delivery time: call to confirm before approving."
     if runner is None:
-        return f"The only source with the part: arrives in {hours_text(top['eta_hours'])} for ${top['total']:,.0f} in total."
+        return f"The only source with the part: arrives in {hours_text(top['eta_hours'])} for {inr(top['total'])} in total."
     if runner.get("eta_hours") is None:
-        return f"Lowest total at ${top['total']:,.0f}; {runner['source']} has not given a delivery time."
+        return f"Lowest total at {inr(top['total'])}; {runner['source']} has not given a delivery time."
     sooner, saves = f["hours_sooner"], f["saves"]
     if sooner > 0 and saves > 0:
-        return f"Arrives {hours_text(sooner)} sooner and saves ${saves:,.0f}."
+        return f"Arrives {hours_text(sooner)} sooner and saves {inr(saves)}."
     if saves > 0 and sooner < 0:
-        return f"Saves ${saves:,.0f} overall, even though it arrives {hours_text(-sooner)} later."
+        return f"Saves {inr(saves)} overall, even though it arrives {hours_text(-sooner)} later."
     if saves > 0:
-        return f"Same arrival time and saves ${saves:,.0f}."
+        return f"Same arrival time and saves {inr(saves)}."
     if sooner > 0:
         return f"Same total cost, and arrives {hours_text(sooner)} sooner."
-    return f"Lowest total cost at ${top['total']:,.0f}."
+    return f"Lowest total cost at {inr(top['total'])}."
 
 
 def _allowed_numbers(options: List[Dict[str, Any]], facts: Dict[str, Any]) -> Set[float]:
@@ -70,7 +71,7 @@ def _numbers_in(text: str) -> List[float]:
 
 
 def _money(v: float) -> str:
-    return f"${v:,.0f}"
+    return f"{inr(v)}"
 
 
 def ai_sentence_ok(text: str, options: List[Dict[str, Any]]) -> bool:
@@ -104,7 +105,7 @@ def _prompt(options: List[Dict[str, Any]]) -> str:
         "The options are already ranked; do not re-rank or recalculate. "
         f"Write one plain-English sentence of at most {MAX_WORDS} words saying why option 1 is the better choice than option 2. "
         "Name both sources, and say how much sooner it arrives and how much it saves, using the figures exactly as written below "
-        "(dollars as $335, never 335.0). No jargon, no preamble, no quotes.\n\n" + "\n".join(lines)
+        "(rupees as ₹8,375 with Indian digit grouping, never 8375.0). No jargon, no preamble, no quotes.\n\n" + "\n".join(lines)
     )
 
 

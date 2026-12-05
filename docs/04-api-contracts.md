@@ -28,7 +28,8 @@ Base URL in development: `http://localhost:8000` (Vite proxies these paths from 
 | `GET` | `/audit?ro_id=&limit=` | Trust | Built | The decision log, newest first: actor, action, what it saw (`input`), reason |
 | `POST` | `/scenarios/run?n=50&seed=7` | Trust | Built | Runs the scenario test and returns the results table (`table_markdown`); the 50/7 run is saved |
 | `GET` | `/scenarios/latest` | Trust | Built | The last saved 50-scenario run |
-| `GET` | `/insights/stocking?store_id=1` | Trust | Built | Stocking tips: top 5 parts behind stalls in the last 30 days |
+| `GET` | `/insights/stocking?store_id=1&top=5` | Trust | Built | Stocking tips for the parts behind the most stalls in the last 30 days, most money lost first: on shelf vs suggested, 30-day strip, stocking cost vs idle bay cost, the formula, any order and its arrival |
+| `POST` | `/insights/restock` | Trust | Built | Order a tip's extra units: a sister-store transfer if one has spare units, else the cheapest supplier |
 | `GET` | `/queue/status` | Trust | Built | Redis event queue: connected, and each store stream's length and backlog |
 | `POST` | `/messages` | Trust | Built | Send (simulated) a text to an RO's customer; saved in `messages` and logged |
 | `GET` | `/messages?ro_id=` · `/messages/draft?ro_id=` | Trust | Built | Texts sent; a drafted text with the car's current pickup time (AI or template) |
@@ -111,7 +112,7 @@ The full response from `POST /notes` and `GET /stalls` adds the fields Screen 1 
     "idle_bay_cost": 125,
     "wait_cost": 0,
     "total": 335,
-    "reason": "Arrives 3 hours sooner and saves $395",
+    "reason": "Arrives 3 hours sooner and saves ₹9,875",
     "flags": []
   }
 }

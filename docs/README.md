@@ -9,7 +9,7 @@ TEK-QUBIT: Women of Impact 2026 · Theme 1: AI & Automation · Team ImaginAI (Sh
 
 | # | Document | Audience | Summary |
 |---|----------|----------|---------|
-| 1 | [Problem and solution](01-problem-and-solution.md) | Everyone | Why a missing part freezes a $1,000-a-day bay, and the Spot → Source → Re-plan answer |
+| 1 | [Problem and solution](01-problem-and-solution.md) | Everyone | Why a missing part freezes a bay for the morning, and the Spot → Source → Re-plan answer |
 | 2 | [Architecture](02-architecture.md) | Engineering | Layers, components, end-to-end sequence, event queue and fail-safe design |
 | 3 | [Data model](03-data-model.md) | Engineering | Tables, columns, relationships and seed data |
 | 4 | [API contracts](04-api-contracts.md) | Engineering | Endpoints and the Stall and Option hand-over objects |

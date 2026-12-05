@@ -16,15 +16,15 @@ The usual way (as the build plan defines it)
   - cars are dropped off at opening (as at most dealerships), so a re-plan may start a job early
 
 With Missing Piece
-  - every sister store and supplier is scored by total cost (part + delivery + idle bay hours x $125
-    + a $50 loaner if the car misses its promise); a supplier with no delivery time ranks last
+  - every sister store and supplier is scored by total cost (part + delivery + idle bay hours x ₹3,125
+    + a ₹1,250 loaner if the car misses its promise); a supplier with no delivery time ranks last
   - the CP-SAT scheduler re-plans the day: waiting work moves into the frozen bay and the stuck job
     restarts once its part arrives
 
 What is measured
   - idle bay hours: time the stuck car's bay holds no work between the stall and the restart
   - promises kept: share of the day's jobs finished by their promised time
-  - cost per fix: part + delivery + idle bay hours x $125 + loaner, for the stuck job
+  - cost per fix: part + delivery + idle bay hours x ₹3,125 + loaner, for the stuck job
   - time to a ready plan: wall-clock seconds for scoring + scheduling (the usual way is phone calls,
     which this simulation does not time)
   - notes read correctly: 20 labelled technician notes through the real note reader
@@ -42,6 +42,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from config import settings
 from replan.scheduler import Job, Tech, solve
 from source.options import rank, score
+from money import inr
+
+RUPEES = 25  # the scenario prices are drawn in the same order as before, then shown in rupees
 
 SLOT = 15
 DAY_SLOTS = 40  # 8:00-18:00
@@ -142,7 +145,7 @@ def make_scenario(rng: random.Random, n: int) -> Dict[str, Any]:
 
     # Ways to get the part. Suppliers are listed in the order the usual way would phone them.
     sisters = [
-        {"source": f"Sister store {chr(66 + i)}", "kind": "sister", "part_cost": rng.randint(170, 240), "delivery_cost": 30.0,
+        {"source": f"Sister store {chr(66 + i)}", "kind": "sister", "part_cost": rng.randint(170, 240) * RUPEES, "delivery_cost": 30.0 * RUPEES,
          "eta": rng.choice([0.75, 1.0, 1.25, 1.5, 2.0])}
         for i in range(rng.choice([0, 1, 1, 2]))
     ]
@@ -150,8 +153,8 @@ def make_scenario(rng: random.Random, n: int) -> Dict[str, Any]:
     for i in range(rng.randint(1, 3)):
         true_eta = rng.choice([2.0, 3.0, 4.0, 5.0, 6.0, 8.0])
         suppliers.append(
-            {"source": f"Supplier {chr(65 + i)}", "kind": "supplier", "part_cost": float(rng.randint(110, 220)),
-             "delivery_cost": float(rng.randint(10, 40)), "eta": None if rng.random() < 0.2 else true_eta, "true_eta": true_eta}
+            {"source": f"Supplier {chr(65 + i)}", "kind": "supplier", "part_cost": float(rng.randint(110, 220) * RUPEES),
+             "delivery_cost": float(rng.randint(10, 40) * RUPEES), "eta": None if rng.random() < 0.2 else true_eta, "true_eta": true_eta}
         )
     return {"n": n, "techs": techs, "jobs": jobs, "stuck": stuck, "sisters": sisters, "suppliers": suppliers}
 
@@ -302,7 +305,7 @@ def run(n: int = 50, seed: int = 7, write: bool = True) -> Dict[str, Any]:
             "|---|---:|---:|---:|",
             f"| Idle bay hours, total | {u_idle:.1f} h | {m_idle:.1f} h | {pct(u_idle, m_idle)} |",
             f"| Promises kept ({jobs} jobs) | {u_kept * 100:.0f}% | {m_kept * 100:.0f}% | {(m_kept - u_kept) * 100:+.0f} pts |",
-            f"| Average cost per fix | ${u_cost:,.0f} | ${m_cost:,.0f} | {pct(u_cost, m_cost)} |",
+            f"| Average cost per fix | {inr(u_cost)} | {inr(m_cost)} | {pct(u_cost, m_cost)} |",
             f"| Time to a ready plan | phone calls (not timed) | {sum(secs) / n:.2f} s average | |",
             f"| Ordered with no confirmed delivery time | {u_blind} of {n} | {m_blind} of {n} | |",
             f"| Notes read correctly (20 real-style notes) | | "

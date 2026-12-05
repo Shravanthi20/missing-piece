@@ -1,34 +1,11 @@
 import React, { useMemo, useState } from "react";
-import { api, fmtTime } from "../api.js";
+import { actionLabel } from "../actions.js";
+import { api, fmtInr, fmtTime } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { RevealText, Skeleton } from "../components/Fx.jsx";
 import { useT } from "../roles/i18n.jsx";
 
-const ACTIONS = {
-  stall_flagged: "Flagged a stuck job",
-  parts_on_shelf: "Read a note: everything on the shelf",
-  needs_person: "Asked a person to check a note",
-  options_ranked: "Ranked the ways to get the part",
-  part_reserved: "Reserved the part",
-  part_ordered: "Ordered the part",
-  bays_replanned: "Re-planned the bays",
-  customer_texted: "Texted the customer",
-  customer_approved_repair: "Customer approved the repair",
-  part_arrived: "Part checked in and sent to the bay",
-  part_wrong: "Wrong or damaged part arrived",
-  customer_nudged: "Reminded the customer to approve",
-  call_task_created: "Asked the manager to call the customer",
-  customer_text_held: "Held the text: the car doesn't fit today",
-  not_today_choice: "Chose: overtime or tomorrow",
-  plan_approved: "Approved the fix",
-  approval_rolled_back: "Rolled back an approval",
-  stall_dismissed: "Dismissed a stuck job",
-  night_check: "Checked tomorrow's bookings",
-  no_show: "Marked a no-show",
-  walk_in: "Added a walk-in",
-  part_late: "Reported a late part",
-};
 
 const TABS = [
   { id: "log", label: "Decision log" },
@@ -63,7 +40,14 @@ function DecisionLog() {
         <span className={`queue-pill ${queue?.connected ? "on" : ""}`}>
           <span className="dot" />
           {queue?.connected
-            ? tr("Event queue on · {n} events in {m} store streams", { n: queue.streams.reduce((s, x) => s + x.length, 0), m: queue.streams.length })
+            ? (() => {
+                const n = queue.streams.reduce((s, x) => s + x.length, 0);
+                const m = queue.streams.length;
+                return tr(n === 1 && m === 1 ? "Event queue on · 1 event in 1 store stream"
+                  : n === 1 ? "Event queue on · 1 event in {m} store streams"
+                  : m === 1 ? "Event queue on · {n} events in 1 store stream"
+                  : "Event queue on · {n} events in {m} store streams", { n, m });
+              })()
             : tr("Event queue off: no Redis, so every step runs directly")}
         </span>
       </div>
@@ -89,7 +73,7 @@ function DecisionLog() {
                   {agent ? tr("Agent") : r.actor}
                 </span>
                 <div className="log-main">
-                  <strong>{ACTIONS[r.action] ? tr(ACTIONS[r.action]) : r.action.replace(/_/g, " ")}</strong>
+                  <strong>{tr(actionLabel(r.action))}</strong>
                   {r.ro_id && (
                     <span className="log-ro">
                       {names[r.ro_id] ? `${names[r.ro_id]} · ` : ""}RO #{r.ro_id}
@@ -135,7 +119,7 @@ function Bars({ label, usual, mp, fmt, better = "lower" }) {
   );
 }
 
-function Proof({ notify }) {
+export function Proof({ notify }) {
   const { t: tr, lang } = useT();
   const latestQ = usePolling(api.scenariosLatest, 0);
   const [busy, setBusy] = useState(false);
@@ -190,7 +174,7 @@ function Proof({ notify }) {
       <div className="proof-grid">
         <Bars label={tr("Idle bay hours, total")} usual={u.idle_hours} mp={m.idle_hours} fmt={(v) => `${v.toFixed(1)} h`} />
         <Bars label={tr("Promises kept")} usual={u.promises_kept * 100} mp={m.promises_kept * 100} fmt={(v) => `${v.toFixed(0)}%`} better="higher" />
-        <Bars label={tr("Average cost per fix")} usual={u.avg_cost} mp={m.avg_cost} fmt={(v) => `$${Math.round(v).toLocaleString()}`} />
+        <Bars label={tr("Average cost per fix")} usual={u.avg_cost} mp={m.avg_cost} fmt={(v) => fmtInr(v)} />
       </div>
       <div className="card proof-table">
         <table>
@@ -214,8 +198,8 @@ function Proof({ notify }) {
             </tr>
             <tr>
               <td>{tr("Average cost per fix")}</td>
-              <td>${Math.round(u.avg_cost).toLocaleString()}</td>
-              <td>${Math.round(m.avg_cost).toLocaleString()}</td>
+              <td>{fmtInr(u.avg_cost)}</td>
+              <td>{fmtInr(m.avg_cost)}</td>
             </tr>
             <tr>
               <td>{tr("Time to a ready plan")}</td>

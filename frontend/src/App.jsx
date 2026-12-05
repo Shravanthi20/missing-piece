@@ -165,9 +165,6 @@ export default function App() {
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
-            <span className="brand-mark" aria-hidden="true">
-              <Icon.Puzzle width={18} height={18} />
-            </span>
             <span className="brand-name">Missing Piece</span>
             <span className="concept-tag">Concept for Tekion ARC</span>
           </div>

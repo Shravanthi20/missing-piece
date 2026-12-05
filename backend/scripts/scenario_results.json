@@ -5,16 +5,16 @@
   "usual": {
     "idle_hours": 240.75,
     "promises_kept": 0.6551,
-    "avg_cost": 844.12,
+    "avg_cost": 21102.88,
     "blind_orders": 12
   },
   "missing_piece": {
     "idle_hours": 17.0,
     "promises_kept": 0.9342,
-    "avg_cost": 312.12,
+    "avg_cost": 7803.0,
     "blind_orders": 2,
-    "avg_plan_seconds": 0.8215,
-    "max_plan_seconds": 2.2085
+    "avg_plan_seconds": 0.8568,
+    "max_plan_seconds": 2.1869
   },
   "unknown_times_offered": 19,
   "notes": {
@@ -22,7 +22,7 @@
     "keyword": 16,
     "ai": 20
   },
-  "table_markdown": "| Measure (50 stalls, seed 7) | Usual way | Missing Piece | Change |\n|---|---:|---:|---:|\n| Idle bay hours, total | 240.8 h | 17.0 h | -93% |\n| Promises kept (806 jobs) | 66% | 93% | +28 pts |\n| Average cost per fix | $844 | $312 | -63% |\n| Time to a ready plan | phone calls (not timed) | 0.82 s average | |\n| Ordered with no confirmed delivery time | 12 of 50 | 2 of 50 | |\n| Notes read correctly (20 real-style notes) | | AI 20/20 \u00b7 keyword rules 16/20 | |",
+  "table_markdown": "| Measure (50 stalls, seed 7) | Usual way | Missing Piece | Change |\n|---|---:|---:|---:|\n| Idle bay hours, total | 240.8 h | 17.0 h | -93% |\n| Promises kept (806 jobs) | 66% | 93% | +28 pts |\n| Average cost per fix | ₹21,103 | ₹7,803 | -63% |\n| Time to a ready plan | phone calls (not timed) | 0.86 s average | |\n| Ordered with no confirmed delivery time | 12 of 50 | 2 of 50 | |\n| Notes read correctly (20 real-style notes) | | AI 20/20 · keyword rules 16/20 | |",
   "per_scenario": [
     {
       "n": 1,
@@ -30,8 +30,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 5.0,
       "mp_idle_h": 0.5,
-      "usual_cost": 894.0,
-      "mp_cost": 355.5
+      "usual_cost": 22350.0,
+      "mp_cost": 8887.5
     },
     {
       "n": 2,
@@ -39,8 +39,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 6.75,
       "mp_idle_h": 0.0,
-      "usual_cost": 1031.75,
-      "mp_cost": 294.0
+      "usual_cost": 25793.75,
+      "mp_cost": 7350.0
     },
     {
       "n": 3,
@@ -48,8 +48,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 6.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 1052.0,
-      "mp_cost": 266.0
+      "usual_cost": 26300.0,
+      "mp_cost": 6650.0
     },
     {
       "n": 4,
@@ -57,8 +57,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 8.0,
       "mp_idle_h": 0.25,
-      "usual_cost": 1206.0,
-      "mp_cost": 292.25
+      "usual_cost": 30150.0,
+      "mp_cost": 7306.25
     },
     {
       "n": 5,
@@ -66,8 +66,8 @@
       "mp_source": "Supplier A",
       "usual_idle_h": 4.0,
       "mp_idle_h": 0.75,
-      "usual_cost": 776.0,
-      "mp_cost": 369.75
+      "usual_cost": 19400.0,
+      "mp_cost": 9243.75
     },
     {
       "n": 6,
@@ -75,8 +75,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 3.75,
       "mp_idle_h": 0.0,
-      "usual_cost": 741.75,
-      "mp_cost": 317.0
+      "usual_cost": 18543.75,
+      "mp_cost": 7925.0
     },
     {
       "n": 7,
@@ -84,8 +84,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 5.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 857.0,
-      "mp_cost": 275.0
+      "usual_cost": 21425.0,
+      "mp_cost": 6875.0
     },
     {
       "n": 8,
@@ -93,8 +93,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 4.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 692.0,
-      "mp_cost": 303.0
+      "usual_cost": 17300.0,
+      "mp_cost": 7575.0
     },
     {
       "n": 9,
@@ -102,8 +102,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 4.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 751.0,
-      "mp_cost": 304.0
+      "usual_cost": 18775.0,
+      "mp_cost": 7600.0
     },
     {
       "n": 10,
@@ -111,8 +111,8 @@
       "mp_source": "Sister store C",
       "usual_idle_h": 6.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 980.0,
-      "mp_cost": 264.0
+      "usual_cost": 24500.0,
+      "mp_cost": 6600.0
     },
     {
       "n": 11,
@@ -120,8 +120,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 4.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 764.0,
-      "mp_cost": 285.0
+      "usual_cost": 19100.0,
+      "mp_cost": 7125.0
     },
     {
       "n": 12,
@@ -129,8 +129,8 @@
       "mp_source": "Supplier B",
       "usual_idle_h": 8.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 1240.0,
-      "mp_cost": 176.0
+      "usual_cost": 31000.0,
+      "mp_cost": 4400.0
     },
     {
       "n": 13,
@@ -138,8 +138,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 4.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 726.0,
-      "mp_cost": 262.0
+      "usual_cost": 18150.0,
+      "mp_cost": 6550.0
     },
     {
       "n": 14,
@@ -147,8 +147,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 3.5,
       "mp_idle_h": 0.0,
-      "usual_cost": 678.5,
-      "mp_cost": 316.0
+      "usual_cost": 16962.5,
+      "mp_cost": 7900.0
     },
     {
       "n": 15,
@@ -156,8 +156,8 @@
       "mp_source": "Supplier A",
       "usual_idle_h": 5.0,
       "mp_idle_h": 0.5,
-      "usual_cost": 897.0,
-      "mp_cost": 334.5
+      "usual_cost": 22425.0,
+      "mp_cost": 8362.5
     },
     {
       "n": 16,
@@ -165,8 +165,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 8.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 1175.0,
-      "mp_cost": 281.0
+      "usual_cost": 29375.0,
+      "mp_cost": 7025.0
     },
     {
       "n": 17,
@@ -174,8 +174,8 @@
       "mp_source": "Sister store C",
       "usual_idle_h": 5.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 889.0,
-      "mp_cost": 258.0
+      "usual_cost": 22225.0,
+      "mp_cost": 6450.0
     },
     {
       "n": 18,
@@ -183,8 +183,8 @@
       "mp_source": "Supplier A",
       "usual_idle_h": 7.0,
       "mp_idle_h": 2.75,
-      "usual_cost": 1132.0,
-      "mp_cost": 600.75
+      "usual_cost": 28300.0,
+      "mp_cost": 15018.75
     },
     {
       "n": 19,
@@ -192,8 +192,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 5.75,
       "mp_idle_h": 0.0,
-      "usual_cost": 943.75,
-      "mp_cost": 311.0
+      "usual_cost": 23593.75,
+      "mp_cost": 7775.0
     },
     {
       "n": 20,
@@ -201,8 +201,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 3.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 548.0,
-      "mp_cost": 274.0
+      "usual_cost": 13700.0,
+      "mp_cost": 6850.0
     },
     {
       "n": 21,
@@ -210,8 +210,8 @@
       "mp_source": "Sister store C",
       "usual_idle_h": 3.75,
       "mp_idle_h": 0.0,
-      "usual_cost": 748.75,
-      "mp_cost": 317.0
+      "usual_cost": 18718.75,
+      "mp_cost": 7925.0
     },
     {
       "n": 22,
@@ -219,8 +219,8 @@
       "mp_source": "Supplier A",
       "usual_idle_h": 3.0,
       "mp_idle_h": 0.25,
-      "usual_cost": 685.0,
-      "mp_cost": 341.25
+      "usual_cost": 17125.0,
+      "mp_cost": 8531.25
     },
     {
       "n": 23,
@@ -228,8 +228,8 @@
       "mp_source": "Sister store C",
       "usual_idle_h": 4.25,
       "mp_idle_h": 0.0,
-      "usual_cost": 725.25,
-      "mp_cost": 305.0
+      "usual_cost": 18131.25,
+      "mp_cost": 7625.0
     },
     {
       "n": 24,
@@ -237,8 +237,8 @@
       "mp_source": "Supplier A",
       "usual_idle_h": 3.75,
       "mp_idle_h": 0.0,
-      "usual_cost": 706.75,
-      "mp_cost": 238.0
+      "usual_cost": 17668.75,
+      "mp_cost": 5950.0
     },
     {
       "n": 25,
@@ -246,8 +246,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 3.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 588.0,
-      "mp_cost": 301.0
+      "usual_cost": 14700.0,
+      "mp_cost": 7525.0
     },
     {
       "n": 26,
@@ -255,8 +255,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 3.25,
       "mp_idle_h": 0.0,
-      "usual_cost": 695.25,
-      "mp_cost": 274.0
+      "usual_cost": 17381.25,
+      "mp_cost": 6850.0
     },
     {
       "n": 27,
@@ -264,8 +264,8 @@
       "mp_source": "Supplier B",
       "usual_idle_h": 5.25,
       "mp_idle_h": 0.5,
-      "usual_cost": 856.25,
-      "mp_cost": 262.5
+      "usual_cost": 21406.25,
+      "mp_cost": 6562.5
     },
     {
       "n": 28,
@@ -273,8 +273,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 6.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 1037.0,
-      "mp_cost": 259.0
+      "usual_cost": 25925.0,
+      "mp_cost": 6475.0
     },
     {
       "n": 29,
@@ -282,8 +282,8 @@
       "mp_source": "Supplier A",
       "usual_idle_h": 2.5,
       "mp_idle_h": 0.25,
-      "usual_cost": 514.5,
-      "mp_cost": 233.25
+      "usual_cost": 12862.5,
+      "mp_cost": 5831.25
     },
     {
       "n": 30,
@@ -291,8 +291,8 @@
       "mp_source": "Supplier A",
       "usual_idle_h": 4.25,
       "mp_idle_h": 0.0,
-      "usual_cost": 795.25,
-      "mp_cost": 264.0
+      "usual_cost": 19881.25,
+      "mp_cost": 6600.0
     },
     {
       "n": 31,
@@ -300,8 +300,8 @@
       "mp_source": "Supplier B",
       "usual_idle_h": 8.0,
       "mp_idle_h": 0.5,
-      "usual_cost": 1215.0,
-      "mp_cost": 279.5
+      "usual_cost": 30375.0,
+      "mp_cost": 6987.5
     },
     {
       "n": 32,
@@ -309,8 +309,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 3.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 684.0,
-      "mp_cost": 313.0
+      "usual_cost": 17100.0,
+      "mp_cost": 7825.0
     },
     {
       "n": 33,
@@ -318,8 +318,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 8.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 1233.0,
-      "mp_cost": 280.0
+      "usual_cost": 30825.0,
+      "mp_cost": 7000.0
     },
     {
       "n": 34,
@@ -327,8 +327,8 @@
       "mp_source": "Supplier A",
       "usual_idle_h": 5.0,
       "mp_idle_h": 1.75,
-      "usual_cost": 861.0,
-      "mp_cost": 454.75
+      "usual_cost": 21525.0,
+      "mp_cost": 11368.75
     },
     {
       "n": 35,
@@ -336,8 +336,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 5.0,
       "mp_idle_h": 0.25,
-      "usual_cost": 838.0,
-      "mp_cost": 285.25
+      "usual_cost": 20950.0,
+      "mp_cost": 7131.25
     },
     {
       "n": 36,
@@ -345,8 +345,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 4.0,
       "mp_idle_h": 0.75,
-      "usual_cost": 728.0,
-      "mp_cost": 381.75
+      "usual_cost": 18200.0,
+      "mp_cost": 9543.75
     },
     {
       "n": 37,
@@ -354,8 +354,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 3.25,
       "mp_idle_h": 0.0,
-      "usual_cost": 683.25,
-      "mp_cost": 302.0
+      "usual_cost": 17081.25,
+      "mp_cost": 7550.0
     },
     {
       "n": 38,
@@ -363,8 +363,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 8.0,
       "mp_idle_h": 0.25,
-      "usual_cost": 1239.0,
-      "mp_cost": 292.25
+      "usual_cost": 30975.0,
+      "mp_cost": 7306.25
     },
     {
       "n": 39,
@@ -372,8 +372,8 @@
       "mp_source": "Sister store C",
       "usual_idle_h": 6.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 1009.0,
-      "mp_cost": 285.0
+      "usual_cost": 25225.0,
+      "mp_cost": 7125.0
     },
     {
       "n": 40,
@@ -381,8 +381,8 @@
       "mp_source": "Sister store C",
       "usual_idle_h": 3.25,
       "mp_idle_h": 0.0,
-      "usual_cost": 688.25,
-      "mp_cost": 285.0
+      "usual_cost": 17206.25,
+      "mp_cost": 7125.0
     },
     {
       "n": 41,
@@ -390,8 +390,8 @@
       "mp_source": "Supplier A",
       "usual_idle_h": 4.0,
       "mp_idle_h": 0.25,
-      "usual_cost": 709.0,
-      "mp_cost": 240.25
+      "usual_cost": 17725.0,
+      "mp_cost": 6006.25
     },
     {
       "n": 42,
@@ -399,8 +399,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 8.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 1272.0,
-      "mp_cost": 278.0
+      "usual_cost": 31800.0,
+      "mp_cost": 6950.0
     },
     {
       "n": 43,
@@ -408,8 +408,8 @@
       "mp_source": "Supplier B",
       "usual_idle_h": 3.0,
       "mp_idle_h": 4.5,
-      "usual_cost": 588.0,
-      "mp_cost": 807.5
+      "usual_cost": 14700.0,
+      "mp_cost": 20187.5
     },
     {
       "n": 44,
@@ -417,8 +417,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 2.0,
       "mp_idle_h": 0.25,
-      "usual_cost": 468.0,
-      "mp_cost": 302.25
+      "usual_cost": 11700.0,
+      "mp_cost": 7556.25
     },
     {
       "n": 45,
@@ -426,8 +426,8 @@
       "mp_source": "Supplier A",
       "usual_idle_h": 3.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 654.0,
-      "mp_cost": 279.0
+      "usual_cost": 16350.0,
+      "mp_cost": 6975.0
     },
     {
       "n": 46,
@@ -435,8 +435,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 4.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 745.0,
-      "mp_cost": 282.0
+      "usual_cost": 18625.0,
+      "mp_cost": 7050.0
     },
     {
       "n": 47,
@@ -444,8 +444,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 6.0,
       "mp_idle_h": 0.5,
-      "usual_cost": 986.0,
-      "mp_cost": 328.5
+      "usual_cost": 24650.0,
+      "mp_cost": 8212.5
     },
     {
       "n": 48,
@@ -453,8 +453,8 @@
       "mp_source": "Supplier A",
       "usual_idle_h": 5.0,
       "mp_idle_h": 2.25,
-      "usual_cost": 826.0,
-      "mp_cost": 482.25
+      "usual_cost": 20650.0,
+      "mp_cost": 12056.25
     },
     {
       "n": 49,
@@ -462,8 +462,8 @@
       "mp_source": "Sister store B",
       "usual_idle_h": 4.5,
       "mp_idle_h": 0.0,
-      "usual_cost": 843.5,
-      "mp_cost": 280.0
+      "usual_cost": 21087.5,
+      "mp_cost": 7000.0
     },
     {
       "n": 50,
@@ -471,10 +471,10 @@
       "mp_source": "Supplier A",
       "usual_idle_h": 3.0,
       "mp_idle_h": 0.0,
-      "usual_cost": 609.0,
-      "mp_cost": 234.0
+      "usual_cost": 15225.0,
+      "mp_cost": 5850.0
     }
   ],
   "written_to": "/Users/saravanapriyaacr/Library/Mobile Documents/com~apple~CloudDocs/tekion/missing-piece/backend/scripts/scenario_results.md",
-  "ran_at": "2026-12-04T10:23:08"
+  "ran_at": "2026-12-05T19:07:21"
 }

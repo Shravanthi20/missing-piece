@@ -253,18 +253,27 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
 
     items = []
     for ro in ros:
-        stall = (
+        rows = (
             db.query(Stall)
-            .filter(Stall.ro_id == ro.id, Stall.status.in_(("open", "sourced")))
+            .filter(Stall.ro_id == ro.id, Stall.status.in_(("open", "sourced", "clear")))
             .order_by(Stall.id.desc())
-            .first()
+            .all()
         )
+        # A stall still waiting for a part wins over a later note that found everything on the shelf
+        stall = next((r for r in rows if r.status != "clear"), rows[0] if rows else None)
+        from trust.holds import shelf_extras, shelf_waiting
+
+        if stall is not None and stall.status == "clear" and not shelf_extras(ro, stall, db):
+            stall = None  # nothing found on this job any more
+        # Found work whose part is on our shelf is planned, but tentative until the customer says yes
+        shelf_ask = bool(stall is not None and shelf_waiting(ro, stall, db))
         own_missing, extras = _work(ro, stall, db)
         extra_cats = [c for c, _ in extras]
-        arrival = _arrival(ro, db)[0] if stall is not None and stall.status == "sourced" else None
+        arrival, live_plan = _arrival(ro, db) if stall is not None and stall.status == "sourced" else (None, None)
+        tentative = bool(live_plan and (live_plan.chosen_option or {}).get("held")) or shelf_ask  # waiting for her yes
         if stall is not None and stall.status == "open":
             blocked = "Stuck: waiting for a fix to be approved"
-        elif stall is not None and arrival is None:
+        elif stall is not None and stall.status == "sourced" and arrival is None:
             blocked = "Part ordered: delivery time to confirm"
         else:
             blocked = None
@@ -301,7 +310,8 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
                 "skills": {skill} if skill else set(),
                 "minutes": minutes,
                 "booked": (ro.bay_id, ro.tech_id, booked_start, ro.promised_at) if idx == 0 else (ro.bay_id, ro.tech_id, None, None),
-                "prev": prev_jobs.get(job_id),
+                # The same job in the last plan (matched by label too: a new find can shift the numbering)
+                "prev": prev_jobs.get(job_id) if (prev_jobs.get(job_id) or {}).get("label") in (None, label) else None,
                 "after": before["key"] if before else None,
                 "after_id": before["job_id"] if before else None,
                 "overtime": overtime_slots if decision and decision.get("choice") == "overtime" else 0,
@@ -311,10 +321,11 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
                 "fixed": None,
                 "arrival": None,
                 "waiting_reason": None,
+                "tentative": tentative and idx > 0,
             }
             if missing and blocked:
                 item["state"], item["waiting_reason"] = "waiting", blocked
-            elif missing:
+            elif missing and arrival is not None:
                 item["state"], item["arrival"], item["earliest"] = "part_coming", arrival, max(now, arrival)
             elif before is not None and before["state"] == "waiting":
                 item["state"], item["waiting_reason"] = "waiting", before["waiting_reason"]
@@ -324,12 +335,34 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
                 if p_start and p_start < now and p.get("bay_id") and (item["arrival"] is None or item["arrival"] <= p_start):
                     item["state"] = "fixed"  # already started under the previous plan
                     item["fixed"] = (p["bay_id"], p["tech_id"], p_start)
-                elif idx == 0 and not missing and under_way and ro.bay_id and ro.tech_id:
+                elif idx == 0 and not missing and under_way and ro.bay_id and ro.tech_id and (
+                        ro.status == "in_progress" or not (p_start and p_start >= now)):
+                    # In progress: the car is in its bay with its technician, whatever the plan said.
+                    # (A stalled job the last plan moved to start later hasn't begun: it isn't pinned.)
                     item["state"] = "fixed"  # under way: it stays in its bay with its technician
                     item["fixed"] = (ro.bay_id, ro.tech_id, min(booked_start, floor_slot(now)))
             items.append(item)
             before = item
+    _unpin_clashes(items)
     return {"bays": bays, "techs": techs, "items": items, "prev": prev}
+
+
+def _unpin_clashes(items: List[Dict[str, Any]]) -> None:
+    """
+    Two pinned jobs must never share a bay or a technician at the same time. If they would (a job
+    marked under way in its booked bay while the last plan put another job there), the one that
+    starts later is no longer pinned and the solver places it.
+    """
+    taken: Dict[Tuple[str, Any], List[Tuple[datetime, datetime]]] = {}
+    for item in sorted((i for i in items if i["state"] == "fixed" and i["fixed"]), key=lambda i: i["fixed"][2]):
+        bay, tech, start = item["fixed"]
+        end = start + timedelta(minutes=item["minutes"])
+        spans = [taken.get(("bay", bay), []), taken.get(("tech", tech), [])]
+        if any(s < end and start < e for group in spans for s, e in group):
+            item["state"], item["fixed"] = "planned", None
+            continue
+        taken.setdefault(("bay", bay), []).append((start, end))
+        taken.setdefault(("tech", tech), []).append((start, end))
 
 
 def _job_out(item, placement, base, bays_by_id, techs_by_id) -> Dict[str, Any]:
@@ -368,6 +401,7 @@ def _job_out(item, placement, base, bays_by_id, techs_by_id) -> Dict[str, Any]:
         "last": False,
         "late_minutes": 0,
         "part_arrives_at": item["arrival"].isoformat() if item["arrival"] else None,
+        "tentative": item.get("tentative", False),  # only happens if the customer approves
         "moved_bay": was_bay is not None and placement.bay != was_bay,
         "moved_time": was_start is not None and start != was_start,
         "was": {
@@ -567,6 +601,9 @@ def build(
                     told=bool(t and t["told"] and t["told"] != "not today" and not t["told"].startswith("tomorrow")),
                     after=it["after"],
                     overtime=it["overtime"],
+                    # Where it was last planned, or booked if it hasn't been re-planned yet
+                    prev_bay=(it["prev"] or {}).get("bay_id") or it["booked"][0],
+                    prev_tech=(it["prev"] or {}).get("tech_id") or it["booked"][1],
                 )
             )
         # Each technician's home bay: where their job under way is, else where most of their bookings are.
@@ -606,7 +643,8 @@ def build(
             if bay and tech and bstart:
                 placements[it["key"]] = Placement(bay, tech, to_slot(bstart), to_slot_up(bend))
 
-    # Per repair order: the car is ready 15 minutes after its last job, if all its jobs fit today.
+    # Per repair order: the car is ready 15 minutes after its last job (or at its promised time, if the
+    # job ends by then), if all its jobs fit today.
     jobs_out: List[Dict[str, Any]] = []
     unscheduled: List[Dict[str, Any]] = []
     tomorrow: List[Dict[str, Any]] = []
@@ -621,7 +659,11 @@ def build(
         waiting_any = any(it["state"] == "waiting" for it in its)
         if outs and not not_today and not waiting_any:
             last = max(outs, key=lambda o: o["end"])
-            pickup = datetime.fromisoformat(last["end"]) + timedelta(minutes=settings.PICKUP_BUFFER_MINUTES)
+            end = datetime.fromisoformat(last["end"])
+            pickup = end + timedelta(minutes=settings.PICKUP_BUFFER_MINUTES)
+            promised = ro.promised_at
+            if promised and end <= promised < pickup:
+                pickup = promised  # finished by the promised time: handed over then, not late by the buffer
             pickups[str(ro_id)] = pickup.isoformat()
             for o in outs:
                 o["pickup_at"] = pickup.isoformat()
@@ -872,7 +914,10 @@ def current(store_id: int, db: Session) -> Dict[str, Any]:
     """The live plan: the latest re-plan, or the day as booked if nothing has been re-planned."""
     latest = latest_schedule(store_id, db)
     if latest is None:
-        return with_told(build(store_id, db, "booked", solve_it=False), db)
+        # Saved the first time it's shown, so the next re-plan stays close to what everyone saw
+        latest = Schedule(store_id=store_id, reason="booked", schedule=build(store_id, db, "booked", solve_it=False))
+        db.add(latest)
+        db.commit()
     schedule = dict(latest.schedule)
     # A job that got stuck after this plan was made is flagged, so the plan doesn't look wrong.
     stuck_now = {s.ro_id for s in db.query(Stall).filter(Stall.status == "open").all()}

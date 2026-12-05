@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from trust import queue
 from trust.audit import recent
-from trust.insights import stocking_tips
+from trust.insights import restock, stocking_tips
 
 router = APIRouter()
 
@@ -21,9 +21,28 @@ def get_audit(
 
 
 @router.get("/insights/stocking")
-def get_stocking_tips(store_id: Optional[int] = Query(None), db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
-    """The parts behind the most stalls in the last 30 days, and how many more to keep."""
-    return stocking_tips(db, store_id=store_id)
+def get_stocking_tips(store_id: Optional[int] = Query(None), top: int = Query(5, ge=1, le=50),
+                      db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
+    """The parts behind the most stalls in the last 30 days, and how many more to keep, most money lost first."""
+    return stocking_tips(db, store_id=store_id, top=top)
+
+
+class RestockIn(BaseModel):
+    store_id: int
+    part_no: str
+    qty: int = Field(gt=0, le=20)
+    by: str = Field(default="Service manager", max_length=80)
+
+
+@router.post("/insights/restock")
+def post_restock(payload: RestockIn, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Order the extra units a stocking tip suggests: a sister-store transfer or a supplier order."""
+    from fastapi import HTTPException
+
+    try:
+        return restock(payload.store_id, payload.part_no, payload.qty, payload.by, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/scenarios/run")

@@ -109,7 +109,7 @@ sequenceDiagram
     Spot-->>Mgr: Stuck screen: Bay 3 is stuck
     Mgr->>Source: GET /stalls/{id}/options
     Source->>DB: sister stock, suppliers, alternatives
-    Source-->>Mgr: Found screen: 1. Sister store $335 · 2. Supplier A $730
+    Source-->>Mgr: Found screen: 1. Sister store ₹8,375 · 2. Supplier A ₹18,250
     Mgr->>Gate: POST /plans/{id}/approve
     Gate->>DB: reserve() · SELECT … FOR UPDATE + unique order key
     Gate->>Replan: replan(store, part ETA)
@@ -139,7 +139,7 @@ The exact shapes are in [API contracts](04-api-contracts.md).
 
 | Concern | Design |
 |---------|--------|
-| **Event-driven** | Stock and RO changes become events on Redis Streams, one stream per store: `events:store:{id}`. |
+| **Event-driven** | Stock and RO changes become events on Redis Streams, one stream per store: `events:{db}:store:{id}` (one set per database). |
 | **Scales out** | A worker per store reads with `XREADGROUP`. Workers are stateless, so more stores means more workers. |
 | **Fails safe** | Every AI call goes through one wrapper with a 3-second timeout. On any error it returns nothing and the caller uses its fallback: keyword rules for notes, a sentence template for explanations and texts. |
 | **No double orders** | `SELECT … FOR UPDATE` on the stock row plus `order_key UNIQUE` with `ON CONFLICT DO NOTHING`. |

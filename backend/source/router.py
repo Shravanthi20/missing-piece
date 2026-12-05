@@ -3,13 +3,14 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 import clock
 from config import settings
 from database import get_db
-from models import Bay, Part, Plan, RepairOrder, Stall, Stock, Store, Vehicle
+from models import Bay, Part, Plan, RepairOrder, Reservation, Stall, Stock, Store, Vehicle
 from schemas import ApproveOut, ApprovePlanIn, OnTheWayOut, PlanOptionsOut, ReservationOut
 from spot.router import _build_stall_out
 from source.explain import explain
@@ -19,6 +20,7 @@ from spot.note_reader import llm_provider
 from replan.service import knock_on, latest_schedule, replan
 from trust.audit import AGENT, audit, audit_now
 from trust.customer_text import draft_for_job, pickup_job, unscheduled_entry
+from money import inr
 
 router = APIRouter()
 
@@ -130,7 +132,23 @@ def _plan_out(plan: Optional[Plan], stall: Stall, ro, bay, store, vehicle) -> Pl
         parts=groups,
         chosen=chosen,
         pickup_at=((plan.schedule or {}).get("pickups", {}).get(str(ro.id)) if plan else None),
+        no_source=_no_source_out(ro, groups, object_session(stall)),
     )
+
+
+def _no_source_out(ro: RepairOrder, groups: List[Dict[str, Any]], db: Session) -> Optional[Dict[str, Any]]:
+    """When some part has no source at all: the four choices, or the one already made."""
+    from source import no_source
+
+    empty = [g for g in groups if not g["options"]]
+    chosen = no_source.state(ro.id, db)
+    if not empty and not chosen:
+        return None
+    cats = sorted({g["category"] or g["part_name"] for g in empty}) or (chosen or {}).get("parts", [])
+    safe = all(no_source.safe_to_drive(c) for c in cats)
+    return {"categories": cats, "safe": safe,
+            "choices": [{"id": c, "label": no_source.LABELS[c], "enabled": c != "send_home" or safe} for c in no_source.CHOICES],
+            "chosen": chosen}
 
 
 @router.get("/stalls/{stall_id}/options", response_model=PlanOptionsOut)
@@ -188,7 +206,7 @@ def get_options(stall_id: int, db: Session = Depends(get_db)):
             "options_ranked",
             {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id, "part_no": groups[0]["part_no"],
              "options": [{"rank": o["rank"], "source": o["source"], "total": o["total"], "eta_hours": o.get("eta_hours")} for o in top]},
-            f"#1 {top[0]['source']} at ${top[0]['total']:,.0f}: {top[0].get('reason', '')}",
+            f"#1 {top[0]['source']} at {inr(top[0]['total'])}: {top[0].get('reason', '')}",
         )
     db.commit()  # saves any change and releases the lock
     db.refresh(plan)
@@ -201,6 +219,40 @@ def _last_unit(o: Dict[str, Any], db: Session) -> bool:
     return s is None or s.qty - s.reserved <= 1
 
 
+def _check_last_units(plan: Plan, stall: Stall, groups: List[Dict[str, Any]], start: Dict[int, int], db: Session) -> None:
+    """
+    Another store's last unit is never taken until that store's manager agrees, whichever screen
+    the approval comes from. Not asked yet: they are asked now and the approval waits.
+    """
+    from workflow import pipeline
+    from workflow.views import manager_of, store_label
+
+    ro = db.query(RepairOrder).filter(RepairOrder.id == plan.ro_id).first()
+    for gi, g in enumerate(groups):
+        if not g["options"]:
+            continue
+        o = g["options"][start[gi]]
+        if o["source_type"] != "sister_store" or pipeline.available(o["source_id"], o["part_no"], db) < 1:
+            continue  # sold out: reserving falls back to the next source below
+        state = pipeline.last_unit_consent(db, ro, stall, o["part_no"], o["source_id"])
+        if state in ("free", "agreed"):
+            continue
+        other = db.query(Store).filter(Store.id == o["source_id"]).first()
+        mgr = manager_of(o["source_id"], db)
+        who, there = (mgr.name if mgr else "their manager"), store_label(other)
+        what = g.get("category") or g.get("part_name") or "part"
+        if state == "ask":
+            pipeline.ask_store(db, ro, stall, plan, o["part_no"], o["source_id"])
+            db.commit()
+            raise HTTPException(status_code=409, detail=f"{there} has only one {what} left, so {who} has been asked first. "
+                                                        "Approve again once they agree, or pick another source.")
+        db.rollback()
+        if state == "pending":
+            raise HTTPException(status_code=409, detail=f"Still waiting for {who} to agree to send {there}'s last {what}. "
+                                                        "Approve again once they agree, or pick another source.")
+        raise HTTPException(status_code=409, detail=f"{who} kept {there}'s last {what}. Pick another source.")
+
+
 def _picked_arrival(chosen: List[Dict[str, Any]]) -> Optional[datetime]:
     """When every chosen part is in: the latest arrival, or None if any delivery time is unknown."""
     times = [c.get("arrives_at") for c in chosen]
@@ -209,17 +261,33 @@ def _picked_arrival(chosen: List[Dict[str, Any]]) -> Optional[datetime]:
     return max(datetime.fromisoformat(t) for t in times)
 
 
-def _match(groups: List[Dict[str, Any]], pick: Dict[str, Any]) -> Tuple[int, int]:
-    """Find a client's pick in the saved plan. Only saved options can be approved."""
-    for gi, g in enumerate(groups):
-        for oi, o in enumerate(g["options"]):
-            if (
-                o["part_no"] == pick.get("part_no")
-                and o["source_type"] == pick.get("source_type")
-                and o["source_id"] == pick.get("source_id")
-            ):
-                return gi, oi
-    raise HTTPException(status_code=422, detail="That option is not part of this plan")
+def _same(o: Dict[str, Any], pick: Dict[str, Any]) -> bool:
+    return (o["part_no"] == pick.get("part_no") and o["source_type"] == pick.get("source_type")
+            and o["source_id"] == pick.get("source_id"))
+
+
+def _starts(plan: Plan, groups: List[Dict[str, Any]], picks: List[Dict[str, Any]]) -> Dict[int, int]:
+    """
+    The option picked for each part still missing (the first one if none was picked). Only saved
+    options can be approved; a pick for a part the job no longer needs (it came back into stock)
+    is ignored.
+    """
+    start = {gi: 0 for gi in range(len(groups))}
+    for pick in picks:
+        hit = next(((gi, oi) for gi, g in enumerate(groups) for oi, o in enumerate(g["options"]) if _same(o, pick)), None)
+        if hit:
+            start[hit[0]] = hit[1]
+        elif stale_pick(plan, [pick]):
+            raise HTTPException(status_code=409, detail=STALE)
+    return start
+
+
+STALE = "The ways to get this part changed since you opened it. Pick again from the updated list."
+
+
+def stale_pick(plan: Plan, picks: List[Dict[str, Any]]) -> bool:
+    """A pick that isn't among the plan's options now (the agent refreshed them: stock moved, a source was ruled out)."""
+    return any(not any(_same(o, p) for g in (plan.options or []) for o in g["options"]) for p in picks)
 
 
 @router.post("/plans/{plan_id}/preview")
@@ -238,15 +306,36 @@ def preview_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Sess
     stall = db.query(Stall).filter(Stall.ro_id == plan.ro_id, Stall.status == "open").order_by(Stall.id.desc()).first()
     missing = set(stall.missing or []) if stall else set()
     groups = [g for g in (plan.options or []) if g.get("part_no") in missing and g["options"]]
-    start = {gi: 0 for gi in range(len(groups))}
-    for pick in payload.options or ([payload.option] if payload.option else []):
-        gi, oi = _match(groups, pick)
-        start[gi] = oi
+    start = _starts(plan, groups, payload.options or ([payload.option] if payload.option else []))
     chosen = [g["options"][start[gi]] for gi, g in enumerate(groups)]
     ro = db.query(RepairOrder).filter(RepairOrder.id == plan.ro_id).first()
     result = knock_on(ro.store_id, ro.id, _picked_arrival(chosen), db)
     db.rollback()  # a preview never changes anything
     return {"plan_id": plan.id, "ro_id": ro.id, **result, "lines": [e["text"] for e in result["effects"]]}
+
+
+class NoSourceIn(BaseModel):
+    choice: str
+    manager_id: Optional[str] = None
+
+
+@router.post("/stalls/{stall_id}/no-source")
+def no_source_choice(stall_id: int, payload: NoSourceIn, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Nothing has the part: the manager picks what happens next (logged, follow-up task, text drafted)."""
+    from source import no_source
+
+    stall = db.query(Stall).filter(Stall.id == stall_id).first()
+    if stall is None:
+        raise HTTPException(status_code=404, detail=f"Stall #{stall_id} not found")
+    if stall.status != "open":
+        raise HTTPException(status_code=409, detail="This job isn't waiting for a part any more")
+    if no_source.state(stall.ro_id, db) and not no_source.card_for(stall.ro_id, db):
+        raise HTTPException(status_code=409, detail="A choice was already made for this part: see the follow-up task")
+    ro = db.query(RepairOrder).filter(RepairOrder.id == stall.ro_id).first()
+    try:
+        return no_source.choose(ro, stall, payload.choice, payload.manager_id or "Service manager", db)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 @router.post("/plans/{plan_id}/approve", response_model=ApproveOut)
@@ -297,11 +386,9 @@ def approve_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Sess
         db.rollback()
         raise HTTPException(status_code=409, detail="Nothing on this plan is still missing; refresh the options")
 
-    start = {gi: 0 for gi in range(len(groups))}
     picks = payload.options or ([payload.option] if payload.option else [])
-    for pick in picks:
-        gi, oi = _match(groups, pick)
-        start[gi] = oi
+    start = _starts(plan, groups, picks)
+    _check_last_units(plan, stall, groups, start, db)
 
     chosen: List[Dict[str, Any]] = []
     reservations: List[ReservationOut] = []
@@ -347,6 +434,17 @@ def approve_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Sess
 
     ro = db.query(RepairOrder).filter(RepairOrder.id == plan.ro_id).first()
     top_reason = groups[0]["options"][0].get("reason", "") if groups and groups[0]["options"] else ""
+    # New work the customer hasn't agreed to: hold the parts (nothing shipped or ordered) and ask her first
+    from trust.holds import hold_line, needs_customer
+
+    on_hold = needs_customer(ro, [c["part_no"] for c in chosen], db)
+    if on_hold:
+        for c in chosen:
+            res = db.query(Reservation).filter(Reservation.order_key == c["order_key"]).first()
+            if res:
+                res.status = "held"
+            c["reservation"]["status"] = "held"
+        reservations = [ReservationOut(**{**r.model_dump(), "status": "held"}) for r in reservations]
     try:
         # What the manager was shown before tapping: who else this moves (same as /preview).
         impact = knock_on(ro.store_id, ro.id, _picked_arrival(chosen), db)
@@ -357,15 +455,21 @@ def approve_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Sess
                "chosen": [{"source": c["source"], "part_no": c["part_no"], "total": c["total"]} for c in chosen],
                "knock_on": impact["effects"]},
               " ".join([top_reason or "Approved"] + knock))
-        # Step 1 (above): reserve or order each chosen part.
+        # Step 1 (above): reserve or order each chosen part; new work is only held until the customer says yes.
         for c in chosen:
+            if on_hold:
+                audit(db, AGENT, "part_held",
+                      {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id, "part_no": c["part_no"], "source": c["source"],
+                       "order_key": c["order_key"], "total": c["total"], "arrives_at": c.get("arrives_at")},
+                      hold_line(c, ro.customer_name))
+                continue
             audit(
                 db,
                 AGENT,
                 "part_ordered" if c["reservation"]["status"] == "ordered" else "part_reserved",
                 {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id, "part_no": c["part_no"], "source": c["source"],
                  "order_key": c["order_key"], "total": c["total"], "arrives_at": c.get("arrives_at")},
-                f"{c['source']}: {c['part_no']}, ${c['total']:,.0f} total"
+                f"{c['source']}: {c['part_no']}, {inr(c['total'])} total"
                 + (f", arrives {datetime.fromisoformat(c['arrives_at']).strftime('%I:%M %p').lstrip('0')}" if c.get("arrives_at") else ", delivery time to confirm")
                 + (f" (chosen source {c['reservation']['fell_back_from']} had run out)" if c["reservation"].get("fell_back_from") else ""),
             )
@@ -373,10 +477,20 @@ def approve_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Sess
             "approved_by": payload.manager_id,
             "approved_at": datetime.utcnow().isoformat() + "Z",
             "options": chosen,
+            **({"held": True, "held_at": clock.now().isoformat()} if on_hold else {}),
         }
         plan.status = "approved"
         for other in db.query(Plan).filter(Plan.ro_id == plan.ro_id, Plan.status == "proposed", Plan.id != plan.id).all():
             other.status = "superseded"  # any other proposal for this job is now out of date
+        # An older approval for the same part from the same source (e.g. a hold nobody answered) is
+        # replaced by this one: one reservation, one plan, billed once.
+        keys = {c.get("order_key") for c in chosen}
+        for other in db.query(Plan).filter(Plan.ro_id == plan.ro_id, Plan.status == "approved", Plan.id != plan.id).all():
+            left = [c for c in (other.chosen_option or {}).get("options", []) if c.get("order_key") not in keys]
+            if len(left) < len((other.chosen_option or {}).get("options", [])):
+                other.chosen_option = {**(other.chosen_option or {}), "options": left}
+                if not left:
+                    other.status = "superseded"
         for st in db.query(Stall).filter(Stall.ro_id == plan.ro_id, Stall.status == "open").all():
             st.status = "sourced"  # the bay is no longer stuck: its part is on the way
 
@@ -429,6 +543,7 @@ def approve_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Sess
         decision_needed=held is not None,
         held_reason=held,
         knock_on=knock,
+        waiting_for_customer=on_hold,
     )
 
 
@@ -461,6 +576,7 @@ def parts_on_the_way(store_id: Optional[int] = None, db: Session = Depends(get_d
                 pickup_at=pickup,
                 arrives_at=max(arrivals) if arrivals and len(arrivals) == len(chosen) else None,
                 chosen=chosen,
+                held=bool(decision.get("held")),  # held for the customer's answer: not shipped yet
             )
         )
     return out

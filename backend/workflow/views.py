@@ -1,5 +1,5 @@
 """What each person sees: a technician's jobs, a manager's inbox and customers, a customer's car."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
@@ -45,6 +45,7 @@ def ro_card(ro: RepairOrder, db: Session) -> Dict[str, Any]:
         "ro_id": ro.id,
         "customer": ro.customer_name,
         "vehicle": vehicle_label(ro, db),
+        "vin": ro.vin,
         "job_type": ro.job_type,
         "status": ro.status,
         "bay": bay.name if bay else "Unassigned",
@@ -55,12 +56,68 @@ def ro_card(ro: RepairOrder, db: Session) -> Dict[str, Any]:
         "pickup_at": pickup or _iso(ro.promised_at),
         "delayed": bool(pickup and ro.promised_at and datetime.fromisoformat(pickup) > ro.promised_at),
         "scheduled_date": ro.scheduled_date.isoformat(),
+        "deferred": _deferred(ro, db), "skipped": _skipped(ro, db),
     }
 
 
+def _deferred(ro: RepairOrder, db: Session) -> List[Dict[str, Any]]:
+    """Repairs this car's owner declined: on this visit, or still due from an earlier one."""
+    from trust.deferred import deferred_for
+
+    out = []
+    for d in deferred_for(ro.vin, db):
+        this_visit, by = d["ro_id"] == ro.id, d.get("by", "customer")
+        if this_visit and by == "manager":
+            continue  # the manager's own notice ("decided not to go ahead") already covers it
+        out.append({"category": d["category"], "declined_at": d["declined_at"], "this_visit": this_visit, "by": by})
+    return out
+
+
+def _asking(ro: RepairOrder, db: Session) -> List[str]:
+    from trust.holds import asking
+
+    return asking(ro, db)
+
+
+def _skipped(ro: RepairOrder, db: Session) -> Optional[Dict[str, Any]]:
+    """A found repair the manager decided not to do on this visit."""
+    from source.no_source import skipped
+
+    return skipped(ro.id, db)
+
+
 def _latest_stall(ro_id: int, db: Session) -> Optional[Stall]:
-    return (db.query(Stall).filter(Stall.ro_id == ro_id, Stall.status.in_(["open", "sourced", "clear"]))
-            .order_by(Stall.id.desc()).first())
+    """The job's stall: one still waiting for a part wins over a later note that found everything on the shelf."""
+    rows = (db.query(Stall).filter(Stall.ro_id == ro_id, Stall.status.in_(["open", "sourced", "clear", "parked"]))
+            .order_by(Stall.id.desc()).all())
+    return next((r for r in rows if r.status != "clear"), rows[0] if rows else None)
+
+
+def customer_escalation(ro_id: int, db: Session) -> Optional[Escalation]:
+    """A customer waiting for a person: not the manager's own follow-up tasks about a part."""
+    return (db.query(Escalation).filter(Escalation.ro_id == ro_id, Escalation.status == "open",
+                                        (Escalation.note.is_(None)) | (Escalation.note != "follow-up")).first())
+
+
+def _quiet_for(ro: RepairOrder, db: Session, seconds: int) -> bool:
+    """Nothing was logged for this repair order in the last `seconds` (shop time)."""
+    from models import AuditLog
+
+    last = db.query(AuditLog).filter(AuditLog.input["ro_id"].as_integer() == ro.id).order_by(AuditLog.id.desc()).first()
+    return last is None or (clock.now() - last.time).total_seconds() > seconds
+
+
+def _searching(ro: RepairOrder, stall: Stall, db: Session) -> bool:
+    """False when the agent stopped on this stall (an error) or a manager rejected its fix: nothing is searching."""
+    from models import AuditLog
+
+    # Rejected with nothing after it: an approved or newer request means the agent carried on
+    last = (db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == ro.id, ApprovalRequest.kind == "plan",
+                                             ApprovalRequest.created_at >= stall.created_at)
+            .order_by(ApprovalRequest.id.desc()).first())
+    rejected = last is not None and last.status == "rejected"
+    stopped = db.query(AuditLog).filter(AuditLog.action == "pipeline_stopped").all()
+    return not rejected and not any((a.input or {}).get("stall_id") == stall.id for a in stopped)
 
 
 def part_states(ro: RepairOrder, db: Session) -> Dict[str, Any]:
@@ -68,21 +125,31 @@ def part_states(ro: RepairOrder, db: Session) -> Dict[str, Any]:
     stall = _latest_stall(ro.id, db)
     if stall is None:
         return {"stage": None, "parts": [], "stall_id": None, "problem": None, "notes": []}
-    held = [{"part_no": p, "name": part_name(p, db), "state": "on_shelf"} for p in stall.held or []]
+    from trust.holds import shelf_waiting
+
+    asking_here = set(shelf_waiting(ro, stall, db))  # new work on our shelf: don't fit it until she says yes
+    held = [{"part_no": p, "name": part_name(p, db), "state": "ask" if p in asking_here else "on_shelf",
+             "waiting_for": ro.customer_name if p in asking_here else None} for p in stall.held or []]
     parts: List[Dict[str, Any]] = []
-    stage = "clear" if stall.status == "clear" else None
+    stage = ("waiting_customer" if asking_here else "clear") if stall.status == "clear" else None
     from source.bad_parts import last_problem
 
     problem = last_problem(ro.id, list(stall.missing or []), db)  # a wrong or damaged delivery for this job
     if stall.status == "sourced":
+        from trust.holds import is_held, waiting_minutes
+
         plan = db.query(Plan).filter(Plan.ro_id == ro.id, Plan.status == "approved").order_by(Plan.id.desc()).first()
+        on_hold = is_held(plan)
         for c in ((plan.chosen_option or {}).get("options", []) if plan else []):
             parts.append({"part_no": c["part_no"], "name": part_name(c["part_no"], db),
-                          "state": "delivered" if c.get("arrived_at") else "coming",
+                          "state": "held" if on_hold else "delivered" if c.get("arrived_at") else "coming",
+                          "waiting_for": ro.customer_name if on_hold else None,
+                          "waiting_minutes": waiting_minutes(plan) if on_hold else None,
                           "source": c["source"], "arrives_at": c.get("arrives_at"),
                           "delivered_to": c.get("delivered_to"), "arrived_at": c.get("arrived_at"),
                           "approved_by": (plan.chosen_option or {}).get("approved_by", "")})
-        stage = "delivered" if parts and all(p["state"] == "delivered" for p in parts) else "coming"
+        stage = ("waiting_customer" if on_hold else
+                 "delivered" if parts and all(p["state"] == "delivered" for p in parts) else "coming")
     elif stall.status == "open":
         pending = (db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == ro.id, ApprovalRequest.status == "pending",
                                                     ApprovalRequest.created_at >= stall.created_at).all())
@@ -92,10 +159,35 @@ def part_states(ro: RepairOrder, db: Session) -> Dict[str, Any]:
             mgr = manager_of(r.store_id, db)
             store = db.query(Store).filter(Store.id == r.store_id).first()
             waiting = {"kind": r.kind, "who": mgr.name if mgr else "the manager", "store": store_label(store)}
+        from source.no_source import state as no_source_state
+
+        follow_up = None if waiting else no_source_state(ro.id, db)
         for p in stall.missing or []:
-            parts.append({"part_no": p, "name": part_name(p, db), "state": "waiting_approval" if waiting else "finding",
-                          "waiting": waiting})
-        stage = "waiting_approval" if waiting else "finding"
+            parts.append({"part_no": p, "name": part_name(p, db),
+                          "state": "waiting_approval" if waiting else ("manager" if follow_up["choice"] == "self" else "no_source")
+                          if follow_up else "finding",
+                          "waiting": waiting, "follow_up": follow_up})
+        stage = "waiting_approval" if waiting else "no_source" if follow_up else "finding"
+        if stage == "finding" and _searching(ro, stall, db) and _quiet_for(ro, db, 60):
+            # Nothing pending and the agent isn't running (a typed note on the Stuck screen): the
+            # manager picks the fix on the Found page, so say who it's waiting for
+            mgr = manager_of(ro.store_id, db)
+            waiting = {"kind": "plan", "who": mgr.name if mgr else "the manager", "store": ""}
+            for x in parts:
+                x["state"], x["waiting"] = "waiting_approval", waiting
+            stage = "waiting_approval"
+        if stage == "finding" and not _searching(ro, stall, db):
+            # Nobody is asked and nothing is searching: say so, never a spinner that lies
+            for x in parts:
+                x["state"] = "stuck"
+            stage = "stuck"
+    elif stall.status == "parked":
+        from source.no_source import state as no_source_state
+
+        follow_up = no_source_state(ro.id, db)
+        for p in stall.missing or []:
+            parts.append({"part_no": p, "name": part_name(p, db), "state": "no_source", "follow_up": follow_up})
+        stage = "no_source"
     cats = {p.part_no: p.category for p in db.query(Part).filter(Part.part_no.in_([x["part_no"] for x in parts + held])).all()} if parts or held else {}
     for x in parts + held:
         x["category"] = cats.get(x["part_no"], "")
@@ -141,6 +233,8 @@ def _category(part_no: Optional[str], db: Session) -> str:
 
 
 def approval_out(r: ApprovalRequest, db: Session) -> Dict[str, Any]:
+    from trust.holds import needs_customer, new_work
+
     ro = db.query(RepairOrder).filter(RepairOrder.id == r.ro_id).first()
     asking = db.query(Store).filter(Store.id == ro.store_id).first() if ro else None
     plan = db.query(Plan).filter(Plan.id == r.plan_id).first() if r.plan_id else None
@@ -168,6 +262,8 @@ def approval_out(r: ApprovalRequest, db: Session) -> Dict[str, Any]:
         "impact": r.impact,
         "alternatives": alternatives,
         "plan_id": r.plan_id,
+        # New work the customer hasn't agreed to: approving holds the part and asks her ("Approve & ask")
+        "needs_customer": bool(ro and r.kind == "plan" and needs_customer(ro, [p.get("part_no") for p in (r.picks or [])], db)),
         "plan_status": plan.status if plan else None,
         "note": stall.note if stall else "",
         "created_at": shop_time(r.created_at),
@@ -176,27 +272,84 @@ def approval_out(r: ApprovalRequest, db: Session) -> Dict[str, Any]:
         "decided_at": shop_time(r.decided_at),
         "decision_note": r.note,
         "available_here": None,
+        "stall_id": r.stall_id,
+        # Rejecting can drop the repair only when it's work the customer didn't book
+        "new_work": bool(ro and r.kind == "plan" and new_work(ro, [p.get("part_no") for p in (r.picks or [])]
+                                                         or ([r.part_no] if r.part_no else []), db)),
+        # Nothing has the part: may the car go home without it?
+        "safe_to_drive": (r.impact or {}).get("safe") if r.kind == "no_source" else None,
     }
+
+
+def contact(ro: RepairOrder) -> Dict[str, str]:
+    """Demo phone and number plate, fixed per repair order so search finds the same car every time."""
+    return {"phone": f"+91 98450 {ro.id % 100000:05d}", "plate": f"KA 05 MP {ro.id % 10000:04d}"}
+
+
+# One label per car, most urgent first; the filter chips use the flags, which can overlap
+STATES = ("needs_ok", "waiting_customer", "waiting_part", "late", "in_service", "booked", "ready")
+
+
+def _car_state(ro: RepairOrder, card: Dict[str, Any], store_id: int, db: Session) -> Dict[str, Any]:
+    stage = part_states(ro, db)["stage"]
+    needs_ok = db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == ro.id, ApprovalRequest.status == "pending",
+                                                ApprovalRequest.store_id == store_id).first() is not None
+    ready = ro.status == "completed"
+    flags = {
+        "needs_ok": needs_ok,
+        "waiting_customer": stage == "waiting_customer" and not ready,
+        "waiting_part": stage in ("finding", "waiting_approval", "no_source", "coming") and not ready,
+        "late": bool(card["delayed"]) and not ready,
+        "in_service": ro.status in ("in_progress", "stalled") and not ready,
+        "booked": ro.status == "scheduled",
+        "ready": ready,
+    }
+    return {"state": next(s for s in STATES if flags[s]) if any(flags.values()) else "booked",
+            "flags": [s for s in ("needs_ok", "waiting_part", "late", "ready") if flags[s]]}
 
 
 def customers(store_id: int, db: Session) -> List[Dict[str, Any]]:
     today = clock.now().date()
-    ros = (db.query(RepairOrder).filter(RepairOrder.store_id == store_id, RepairOrder.scheduled_date == today,
-                                        RepairOrder.status != "completed").order_by(RepairOrder.promised_at).all())
+    ros = (db.query(RepairOrder).filter(RepairOrder.store_id == store_id, RepairOrder.scheduled_date == today)
+           .order_by(RepairOrder.promised_at).all())
     out = []
     for ro in ros:
         esc = db.query(Escalation).filter(Escalation.ro_id == ro.id, Escalation.status == "open").first()
         last = db.query(ChatMessage).filter(ChatMessage.ro_id == ro.id).order_by(ChatMessage.id.desc()).first()
         b = bill(ro, db)
+        card = ro_card(ro, db)
+        if ro.status == "completed" and b["paid"] and not esc:
+            continue  # paid and gone: nothing left to do today
         out.append({
-            **ro_card(ro, db),
+            **card, **contact(ro), **_car_state(ro, card, store_id, db),
             "escalation": {"id": esc.id, "reason": esc.reason, "opened_at": esc.opened_at.isoformat()} if esc else None,
             "last_chat": {"sender": last.sender, "text": last.text, "at": last.created_at.isoformat()} if last else None,
             "bill_total": b["total"], "bill_due": b["due"], "paid": b["paid"],
             "handover": _handover(ro.id, db),
         })
-    # Escalated conversations first, then by pickup time.
-    return sorted(out, key=lambda c: (c["escalation"] is None, c["pickup_at"] or ""))
+    # Escalated conversations first, then late cars, then by pickup time.
+    return sorted(out, key=lambda c: (c["escalation"] is None, not c["delayed"] or c["state"] == "ready", c["pickup_at"] or ""))
+
+
+def _shop_time(utc: Optional[datetime]) -> Optional[str]:
+    """A wall-clock UTC stamp on the shop's (possibly demo-shifted) clock."""
+    if utc is None:
+        return None
+    return _iso(utc + (datetime.now() - datetime.utcnow()) + timedelta(seconds=clock.offset_seconds()))
+
+
+def approvals_for(ro: RepairOrder, db: Session) -> List[Dict[str, Any]]:
+    """Every decision asked of a person about this car today, newest first."""
+    out = []
+    for r in (db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == ro.id).order_by(ApprovalRequest.id.desc()).all()):
+        mgr = manager_of(r.store_id, db)
+        store = db.query(Store).filter(Store.id == r.store_id).first()
+        out.append({"id": r.id, "kind": r.kind, "status": r.status, "who": mgr.name if mgr else "the manager",
+                    "store": store_label(store), "part_no": r.part_no,
+                    "pick": (r.picks or [{}])[0].get("source"), "total": (r.picks or [{}])[0].get("total"),
+                    "reason": (r.reasons or [""])[0], "asked_at": _shop_time(r.created_at),
+                    "decided_by": r.decided_by, "decided_at": _shop_time(r.decided_at)})
+    return out
 
 
 # ---------------------------------------------------------------- customer
@@ -224,10 +377,11 @@ def _text_note(m: Message, lang: str, db: Session) -> Dict[str, Any]:
 
 
 def notifications(ro: RepairOrder, db: Session, lang: str = "en") -> List[Dict[str, Any]]:
-    items = [_text_note(m, lang, db) for m in db.query(Message).filter(Message.ro_id == ro.id).all()]
+    # Newest first; texts sent in the same instant keep the order they were sent (the sort is stable)
+    items = [_text_note(m, lang, db) for m in db.query(Message).filter(Message.ro_id == ro.id).order_by(Message.id.desc()).all()]
     items += [{"id": f"a{a.id}", "kind": "bill", "title": "Your bill changed", "at": a.created_at.isoformat(),
                "text": f"{a.reason}: {'-' if a.amount < 0 else '+'}₹{abs(a.amount):,.0f} (by {a.by})"}
-              for a in db.query(BillAdjustment).filter(BillAdjustment.ro_id == ro.id).all()]
+              for a in db.query(BillAdjustment).filter(BillAdjustment.ro_id == ro.id).order_by(BillAdjustment.id.desc()).all()]
     items += [{"id": f"p{p.id}", "kind": "payment", "title": "Payment received", "at": p.paid_at.isoformat(),
                "text": f"₹{p.amount_paise / 100:,.2f} paid · {p.provider_payment_id}"}
               for p in db.query(Payment).filter(Payment.ro_id == ro.id, Payment.status == "paid").all() if p.paid_at]
@@ -236,6 +390,7 @@ def notifications(ro: RepairOrder, db: Session, lang: str = "en") -> List[Dict[s
 
 def car_status(ro: RepairOrder, db: Session, lang: Optional[str] = None) -> Dict[str, Any]:
     from trust import translate
+    from trust.deferred import declined, warning_for
 
     lang = lang or translate.customer_lang(ro.id, db)
     card = ro_card(ro, db)
@@ -246,7 +401,7 @@ def car_status(ro: RepairOrder, db: Session, lang: Optional[str] = None) -> Dict
         step = 4
     elif stage in ("coming", "delivered"):
         step = 3
-    elif stage in ("finding", "waiting_approval"):
+    elif stage in ("finding", "waiting_approval", "waiting_customer"):
         step = 2
     elif ro.status in ("in_progress", "stalled"):
         step = 1
@@ -256,7 +411,10 @@ def car_status(ro: RepairOrder, db: Session, lang: Optional[str] = None) -> Dict
     if not extra:
         steps = ["Booked", "In service", "Ready for pickup"]
         step = 2 if ro.status == "completed" else min(step, 1)
-    esc = db.query(Escalation).filter(Escalation.ro_id == ro.id, Escalation.status == "open").first()
+    elif all(p["state"] == "ask" for p in extra):
+        steps.remove("Part on the way")  # the part is on our shelf: nothing to wait for
+        step = 3 if ro.status == "completed" else min(step, 2)
+    esc = customer_escalation(ro.id, db)
     mgr = manager_of(ro.store_id, db)
     return {
         **card,
@@ -266,6 +424,13 @@ def car_status(ro: RepairOrder, db: Session, lang: Optional[str] = None) -> Dict
         "extra_parts": extra,
         "notifications": notifications(ro, db, lang),
         "repair_ok": translate.repair_ok(ro.id, db),
+        # Found repairs still waiting for her answer (a yes or "Not now" is per repair, not per visit)
+        "awaiting_ok": _asking(ro, db),
+        "repair_declined": declined(ro.id, db),
+        # Found but not done today (the manager's call): she still hears about it, with the risk
+        "not_today": _skipped(ro, db),
+        # Shown before "Not now" is confirmed: what can happen without the repair
+        "decline_warnings": [{"part": p.get("category") or p["name"], **warning_for(p.get("category") or "")} for p in extra],
         "bill": bill(ro, db),
         "handover": _handover(ro.id, db),
         "chat": chat(ro.id, db),

@@ -24,6 +24,14 @@ class Settings:
     # A customer who hasn't approved the extra repair: a reminder, then a call task for the manager
     APPROVAL_NUDGE_MINUTES: int = int(os.getenv("APPROVAL_NUDGE_MINUTES", "15"))
     APPROVAL_CALL_MINUTES: int = int(os.getenv("APPROVAL_CALL_MINUTES", "30"))
+    # No answer this long after asking: the held part is released for other bays
+    APPROVAL_RELEASE_MINUTES: int = int(os.getenv("APPROVAL_RELEASE_MINUTES", "45"))
+    # No source has the part: "call the supplier" is followed up this many minutes later; the
+    # other choices, and the customer's next update, the next day at this hour
+    NO_SOURCE_CHECK_MINUTES: int = int(os.getenv("NO_SOURCE_CHECK_MINUTES", "120"))
+    NO_SOURCE_UPDATE_HOUR: int = int(os.getenv("NO_SOURCE_UPDATE_HOUR", "12"))
+    # A repair the customer declined: remind them this many days later
+    DEFERRED_REMINDER_DAYS: int = int(os.getenv("DEFERRED_REMINDER_DAYS", "14"))
     VOICE_AI_TIMEOUT_SECONDS: float = float(os.getenv("VOICE_AI_TIMEOUT_SECONDS", "10.0"))
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
@@ -38,18 +46,19 @@ class Settings:
     # DEMO_CLOCK=10:15 to pin the original story times (tests and rehearsals do this).
     DEMO_CLOCK: str = os.getenv("DEMO_CLOCK", "")
 
-    # Cost constants
-    IDLE_BAY_COST_PER_HOUR: float = float(os.getenv("IDLE_BAY_COST_PER_HOUR", "125.0"))
-    LOANER_CAR_COST: float = float(os.getenv("LOANER_CAR_COST", "50.0"))
+    # Cost constants, in rupees like the bill. The environment names end in _INR so an older
+    # .env that still has dollar values can't mix with rupee prices.
+    IDLE_BAY_COST_PER_HOUR: float = float(os.getenv("IDLE_BAY_COST_PER_HOUR_INR", "3125.0"))
+    LOANER_CAR_COST: float = float(os.getenv("LOANER_CAR_COST_INR", "1250.0"))
 
     # Source: sister-store transfers. Delivery time = distance / speed + packing time.
     TRANSFER_SPEED_KMH: float = float(os.getenv("TRANSFER_SPEED_KMH", "30.0"))
     TRANSFER_PACK_HOURS: float = float(os.getenv("TRANSFER_PACK_HOURS", "0.25"))
     # Transfer price = dealer cost (cheapest supplier price for the part) + handling fee;
     # the default is used when no supplier lists the part. Courier fee is the delivery cost.
-    TRANSFER_HANDLING_FEE: float = float(os.getenv("TRANSFER_HANDLING_FEE", "20.0"))
-    TRANSFER_DEFAULT_PART_PRICE: float = float(os.getenv("TRANSFER_DEFAULT_PART_PRICE", "150.0"))
-    TRANSFER_COURIER_FEE: float = float(os.getenv("TRANSFER_COURIER_FEE", "30.0"))
+    TRANSFER_HANDLING_FEE: float = float(os.getenv("TRANSFER_HANDLING_FEE_INR", "500.0"))
+    TRANSFER_DEFAULT_PART_PRICE: float = float(os.getenv("TRANSFER_DEFAULT_PART_PRICE_INR", "3750.0"))
+    TRANSFER_COURIER_FEE: float = float(os.getenv("TRANSFER_COURIER_FEE_INR", "750.0"))
 
     # Customer bill and payment (Razorpay test mode only: keys must start with rzp_test_).
     BILL_CURRENCY: str = "INR"
@@ -61,6 +70,9 @@ class Settings:
     SARVAM_API_KEY: str = os.getenv("SARVAM_API_KEY", "")
     SARVAM_STT_MODEL: str = os.getenv("SARVAM_STT_MODEL", "saaras:v4")
     SARVAM_TIMEOUT_SECONDS: float = float(os.getenv("SARVAM_TIMEOUT_SECONDS", "20"))
+
+    # Where customers open the app (links in texts).
+    APP_URL: str = os.getenv("APP_URL", "http://localhost:5173")
 
     # Event queue (Redis Streams). Empty = queue off: everything runs directly.
     REDIS_URL: str = os.getenv("REDIS_URL", "")

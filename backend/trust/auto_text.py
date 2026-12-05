@@ -17,7 +17,8 @@ from trust.audit import AGENT, audit
 
 
 def send(db, ro: RepairOrder, text: str, pickup_at: Optional[str], how: str,
-         kind: Optional[str] = None, extra: Optional[Dict[str, Any]] = None, told: Optional[str] = None) -> Message:
+         kind: Optional[str] = None, extra: Optional[Dict[str, Any]] = None, told: Optional[str] = None,
+         action: str = "customer_texted", reason: Optional[str] = None) -> Message:
     from replan.service import keep_told, record_told, told_pickup
     from trust import translate
 
@@ -35,9 +36,9 @@ def send(db, ro: RepairOrder, text: str, pickup_at: Optional[str], how: str,
         record_told(ro.id, m.id, pickup_at, db)
     elif before:
         keep_told(ro.id, m.id, before, db)
-    audit(db, AGENT, "customer_texted",
+    audit(db, AGENT, action,
           {"ro_id": ro.id, "store_id": ro.store_id, "text": text, "drafted_by": "template", "automatic": True},
-          f"Told {ro.customer_name}: {text[:140]} ({how})")
+          reason or f"Told {ro.customer_name}: {text} ({how})")
     return m
 
 
@@ -61,7 +62,8 @@ def _told_at(told: str, today) -> Optional[datetime]:
 def good_news(schedule: Dict[str, Any], db) -> int:
     """Text every customer whose car will now be ready earlier than the time they were texted."""
     from replan.service import told_pickup
-    from trust.customer_text import update_text
+    from trust.customer_text import declined_text, update_text
+    from trust.deferred import declined
     from workflow.views import vehicle_label
 
     today = datetime.fromisoformat(schedule["now"]).date()
@@ -74,7 +76,17 @@ def good_news(schedule: Dict[str, Any], db) -> int:
         if was is None or now.date() != today or now >= was:
             continue
         ro = db.query(RepairOrder).filter(RepairOrder.id == int(ro_id)).first()
-        text = update_text(ro.customer_name, vehicle_label(ro, db), now, told)
-        send(db, ro, text, iso, "sent automatically: good news, an earlier pickup", kind="update_sooner", told=told)
+        no = declined(ro.id, db) or {}
+        # Only when she said no herself; a hold that ran out already has its own text
+        said_no = no.get("parts") if schedule.get("reason") == "customer_declined" and no.get("why") != "no_answer" else None
+        if said_no:
+            # Sooner only because she turned down a repair: no "good news"
+            what = " and ".join(said_no)
+            text = declined_text(ro.customer_name, what, ro.job_type, now, told)
+            send(db, ro, text, iso, "sent automatically: earlier pickup after the repair was declined",
+                 kind="declined_sooner", told=told, extra={"part": what})
+        else:
+            text = update_text(ro.customer_name, vehicle_label(ro, db), now, told)
+            send(db, ro, text, iso, "sent automatically: good news, an earlier pickup", kind="update_sooner", told=told)
         sent += 1
     return sent

@@ -187,6 +187,7 @@ class PlanOptionsOut(BaseModel):
     parts: List[PartOptionsOut] = Field(default_factory=list)
     chosen: List[dict[str, Any]] = Field(default_factory=list)
     pickup_at: Optional[datetime] = None  # set once the approval has re-planned the bays
+    no_source: Optional[dict[str, Any]] = None  # some part has no source at all: the manager's choices
 
 
 class ApprovePlanIn(BaseModel):
@@ -224,6 +225,8 @@ class ApproveOut(BaseModel):
     decision_needed: bool = False
     held_reason: Optional[str] = None
     knock_on: List[str] = Field(default_factory=list)  # other customers this approval moved
+    # New work: the parts are held (not shipped or ordered) until the customer approves it
+    waiting_for_customer: bool = False
 
 
 class OnTheWayOut(BaseModel):
@@ -235,3 +238,4 @@ class OnTheWayOut(BaseModel):
     arrives_at: Optional[datetime] = None  # when the last chosen part arrives; None if any time is unconfirmed
     pickup_at: Optional[datetime] = None  # the car's pickup time in the live bay plan
     chosen: List[dict[str, Any]] = Field(default_factory=list)
+    held: bool = False  # new work held for the customer's answer: not shipped or ordered yet

@@ -18,7 +18,7 @@ import source.router as source_router
 from config import settings
 from database import Base, SessionLocal, engine
 from main import app
-from models import RepairOrder, Technician
+from models import Stock, RepairOrder, Technician
 from replan.scheduler import Job, Tech, eligible, solve
 from seed import seed_database
 
@@ -42,6 +42,10 @@ def reset_db(monkeypatch):
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         seed_database(db, reset=False)
+        # Two pumps at Store B, so these tests approve without its manager's consent for a last
+        # unit (that rule is tested in test_roles.py)
+        db.query(Stock).filter(Stock.store_id == 2, Stock.part_no == "TOY-WP-2021").update({"qty": 2})
+        db.commit()
     yield
 
 
@@ -316,8 +320,8 @@ def test_off_hours_demo_runs_on_a_normal_working_day(monkeypatch):
     assert clock.start_day() == at(10, 15)
     assert clock.now().time() >= time(10, 15) and clock.now().time() < time(10, 20)
     assert clock.start_day(real_now=datetime.combine(TODAY, time(6, 30))) == at(10, 15)
-    # During working hours the shop clock is the real clock
-    assert clock.start_day(real_now=datetime.combine(TODAY, time(14, 7))) == at(14, 7)
+    # In the afternoon too: the day is laid out around 10:15, so it never runs past closing
+    assert clock.start_day(real_now=datetime.combine(TODAY, time(14, 7))) == at(10, 15)
     settings.DEMO_CLOCK = "09:30"
     assert clock.start_day(real_now=datetime.combine(TODAY, time(14, 7))) == at(9, 30)
 
@@ -402,3 +406,13 @@ def test_overtime_lets_a_job_run_past_the_shift_only_when_approved():
     assert 1 in solve([Job(**base)], [1], techs, horizon=40).unscheduled
     placed = solve([Job(**base, overtime=8)], [1], techs, horizon=40).placements[1]
     assert (placed.start, placed.end) == (16, 24)
+
+
+def test_a_job_in_progress_keeps_its_bay_and_technician_when_another_car_no_shows():
+    client = TestClient(app)
+    with SessionLocal() as db:
+        before = {r.id: (r.bay_id, r.tech_id) for r in db.query(RepairOrder).filter(RepairOrder.status == "in_progress").all()}
+    client.get("/schedule?store_id=1")
+    client.post("/events", json={"type": "no_show", "ro_id": 4522})
+    jobs = {j["ro_id"]: (j["bay_id"], j["tech_id"]) for j in client.get("/schedule?store_id=1").json()["jobs"] if j.get("idx", 0) == 0}
+    assert {ro: jobs[ro] for ro in before if ro in jobs} == {ro: v for ro, v in before.items() if ro in jobs}

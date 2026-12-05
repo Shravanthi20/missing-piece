@@ -4,7 +4,7 @@ Run one queue worker per store:
     python -m trust.worker --store 1
     python -m trust.worker --store 2
 
-Each reads its store's stream (events:store:{id}) with XREADGROUP and re-plans that store's day.
+Each reads its store's stream (events:{db}:store:{id}) with XREADGROUP and re-plans that store's day.
 """
 import argparse
 

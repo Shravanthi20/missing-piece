@@ -1,15 +1,14 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, fmtTime, titleCase } from "../api.js";
+import { api, fmtInr, fmtTime, titleCase } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { AnimatedNumber, DrawnCheck, RevealText, Skeleton } from "../components/Fx.jsx";
 import TextSheet from "../components/TextSheet.jsx";
+import NoSourceChoices from "../components/NoSourceChoices.jsx";
 import { translate, useLang, useT } from "../roles/i18n.jsx";
 
 function money(n) {
-  if (n == null) return "—";
-  const whole = Math.abs(n - Math.round(n)) < 0.005;
-  return `$${n.toLocaleString(undefined, { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2 })}`;
+  return fmtInr(n);
 }
 
 // Module-level helpers read the current language straight from the store (they're called while rendering).
@@ -554,7 +553,8 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
       window.scrollTo({ top: 0, behavior: "smooth" });
       await refresh();
     } catch (err) {
-      notify(err.message, "error");
+      // Another store's last unit: its manager is asked first, so this is a wait, not a failure
+      notify(err.message, /has been asked first|Still waiting for/.test(err.message) ? "warn" : "error");
       setConfirming(false);
       await refresh();
     } finally {
@@ -792,7 +792,29 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
                 />
               );
             })}
-            {g.options.length === 0 && <div className="card empty muted">{g.empty_reason}</div>}
+            {g.options.length === 0 && (
+              <div className="card nosrc-card">
+                <strong>{t("No source found")}</strong>
+                <p className="muted">{g.empty_reason}</p>
+                {plan.no_source && (
+                  <NoSourceChoices
+                    stallId={plan.stall_id}
+                    choices={plan.no_source.choices}
+                    safe={plan.no_source.safe}
+                    chosen={plan.no_source.chosen}
+                    unsafeParts={plan.no_source.categories.join(" and ")}
+                    notify={notify}
+                    onChosen={(out) => {
+                      refresh();
+                      setTexting({
+                        job: { ro_id: plan.ro_id, customer: plan.customer_name, pickup_at: null },
+                        draft: { text: out.draft_text, drafted_by: "template", pickup_at: null },
+                      });
+                    }}
+                  />
+                )}
+              </div>
+            )}
           </div>
         </section>
       ))}

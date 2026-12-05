@@ -5,6 +5,8 @@ Chasing a customer who hasn't approved the extra repair. The bay waits on their 
     the agent sends one reminder (a template, in their language);
   - APPROVAL_CALL_MINUTES after that text, the store manager gets a call task (shown with the
     other customers who need a person). It closes by itself when the customer approves.
+  - APPROVAL_RELEASE_MINUTES after it, a part held for that answer is released (see trust/holds.py)
+    and only the booked job goes ahead; she is told, and the repair is saved as deferred work.
 
 check() runs every minute on the shop clock (main.py) and after the demo clock jumps ahead.
 """
@@ -46,14 +48,22 @@ def _asking_message(ro_id: int, db) -> Optional[Message]:
     return None
 
 
-def nudge_text(customer: str, vehicle: str, part: str) -> str:
+def approve_link(ro_id: int, db) -> str:
+    from workflow.links import customer_link
+
+    return customer_link(ro_id, db)
+
+
+def nudge_text(customer: str, vehicle: str, part: str, link: str) -> str:
     return (f"Hi {customer}, a quick reminder about your {vehicle}: we need your OK to fit the new {part} "
-            f"and keep your car moving. Reply YES to go ahead with the {part}.")
+            f"and keep your car moving. See details and approve: {link}")
 
 
 def check(db, store_id: Optional[int] = None) -> List[str]:
     """Send any reminder or call task that is due. Returns what was done, for the log and tests."""
     from trust import auto_text
+    from trust import deferred, holds
+    from trust.deferred import check_due, declined
     from trust.translate import repair_ok, split_yes
     from workflow.views import vehicle_label
 
@@ -63,8 +73,8 @@ def check(db, store_id: Optional[int] = None) -> List[str]:
     if store_id is not None:
         q = q.filter(RepairOrder.store_id == store_id)
     for ro in q.all():
-        if repair_ok(ro.id, db):
-            continue
+        if not holds.asking(ro, db):
+            continue  # nothing waiting for their answer: they said yes or "Not now", or nothing was found
         asked = _asking_message(ro.id, db)
         if asked is None:
             continue
@@ -74,14 +84,23 @@ def check(db, store_id: Optional[int] = None) -> List[str]:
         waited = now - asked.sent_at
         part = split_yes(asked.text)[2] or "part"
         if not st.get("nudged_at") and waited >= timedelta(minutes=settings.APPROVAL_NUDGE_MINUTES):
-            auto_text.send(db, ro, nudge_text(ro.customer_name, vehicle_label(ro, db), part), None,
-                           f"sent automatically: no answer {settings.APPROVAL_NUDGE_MINUTES} min after we asked",
-                           kind="nudge")
+            text = nudge_text(ro.customer_name, vehicle_label(ro, db), part, approve_link(ro.id, db))
+            auto_text.send(db, ro, text, None, "", kind="nudge", action="customer_nudged",
+                           reason=f"Reminded {ro.customer_name} to approve the {part}: no answer {settings.APPROVAL_NUDGE_MINUTES} "
+                                  f"minutes after the text, and the bay is waiting on it. Sent: \"{text}\"")
             st["nudged_at"] = now.isoformat()
-            audit(db, AGENT, "customer_nudged", {"ro_id": ro.id, "store_id": ro.store_id},
-                  f"Reminded {ro.customer_name} to approve the {part}: no answer {settings.APPROVAL_NUDGE_MINUTES} minutes after the text. The bay is waiting on it.")
             done.append(f"nudged {ro.id}")
-        if st.get("nudged_at") and not st.get("call_id") and waited >= timedelta(minutes=settings.APPROVAL_CALL_MINUTES):
+        if (st.get("call_id") and waited >= timedelta(minutes=settings.APPROVAL_RELEASE_MINUTES)
+                and holds.held_plan(ro.id, db) is not None):
+            # Still no answer: let the held part go, so another bay can use it
+            _save(ro.id, st, db)
+            deferred.decline(ro, db, AGENT, why="no_answer")
+            done.append(f"released {ro.id}")
+            continue
+        since_nudge = now - datetime.fromisoformat(st["nudged_at"]) if st.get("nudged_at") else timedelta(0)
+        # The call comes after the reminder has had its time, even if the clock jumped ahead at once
+        if (st.get("nudged_at") and not st.get("call_id") and waited >= timedelta(minutes=settings.APPROVAL_CALL_MINUTES)
+                and since_nudge >= timedelta(minutes=settings.APPROVAL_CALL_MINUTES - settings.APPROVAL_NUDGE_MINUTES)):
             esc = Escalation(ro_id=ro.id, store_id=ro.store_id, status="open", opened_at=now,
                              reason=f"Call {ro.customer_name}: no OK for the {part} {settings.APPROVAL_CALL_MINUTES} minutes after we asked, "
                                     "even after a reminder. The bay is waiting on it.")
@@ -93,6 +112,42 @@ def check(db, store_id: Optional[int] = None) -> List[str]:
             done.append(f"call task {ro.id}")
         _save(ro.id, st, db)
     db.commit()
+    from source.no_source import check_overdue
+
+    return done + check_due(db) + check_overdue(db) + unattended(db, store_id)
+
+
+def unattended(db, store_id: Optional[int] = None) -> List[str]:
+    """An open job still missing a part that nobody is working on (no request waiting on a person,
+    no manager sourcing it, no approved plan covering it) gets the agent run again."""
+    from models import ApprovalRequest, Plan, Stall
+    from source import no_source
+    from workflow import pipeline
+
+    done: List[str] = []
+    settling = datetime.utcnow() - timedelta(minutes=2)  # the agent's first run on a new stall may still be going
+    q = db.query(Stall).join(RepairOrder, RepairOrder.id == Stall.ro_id).filter(Stall.status == "open")
+    if store_id is not None:
+        q = q.filter(RepairOrder.store_id == store_id)
+    for stall in q.all():
+        if stall.created_at > settling or not stall.missing or no_source.state(stall.ro_id, db):
+            continue
+        if db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == stall.ro_id, ApprovalRequest.status == "pending",
+                                            ApprovalRequest.kind != "new_work").first():
+            continue
+        covered = set()
+        for plan in db.query(Plan).filter(Plan.ro_id == stall.ro_id, Plan.status == "approved",
+                                          Plan.created_at >= stall.created_at).all():
+            covered |= {o.get("part_no") for o in (plan.chosen_option or {}).get("options", [])}
+        if set(stall.missing) <= covered:
+            continue
+        try:
+            out = pipeline.run(stall.id, db)
+        except Exception:  # noqa: BLE001 - tried again on the next tick
+            db.rollback()
+            continue
+        if out.get("state") not in (None, "nothing_to_do"):
+            done.append(f"agent re-ran stall {stall.id}: {out['state']}")
     return done
 
 

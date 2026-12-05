@@ -1,16 +1,18 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
-import { api } from "../api.js";
+import { api, fmtInr } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { useT } from "./i18n.jsx";
 
 /**
- * The manager's reports: the last 30 days at this store. Hand-made SVG charts on the shared
- * palette (slots 1-3: blue, orange, aqua; validated for colour-blind separation in light and
- * dark). Every chart has a hover tooltip and a table view.
+ * The manager's reports: the last 7, 30 or 90 days at a store, against the period before.
+ * Hand-made SVG charts. Categories use one calm palette (shades of blue and a neutral grey);
+ * red, amber and green are kept for status elsewhere in the app. Every chart has a hover
+ * tooltip and a table view.
  */
 
 const SERIES = ["var(--viz-1)", "var(--viz-2)", "var(--viz-3)"];
+const NEUTRAL = "var(--viz-muted)";
 
 function useWidth() {
   const ref = useRef(null);
@@ -39,12 +41,22 @@ function niceMax(v) {
   return 10 * step;
 }
 
+/** Whole-number ticks from 0 that cover v: about four steps of 1, 2, 5, 10, 20, 25, 50… */
+function wholeTicks(v) {
+  const top = Math.max(1, Math.ceil(v));
+  const raw = top / 4;
+  const mag = Math.pow(10, Math.floor(Math.log10(Math.max(1, raw))));
+  const step = Math.max(1, [1, 2, 2.5, 5, 10].map((m) => m * mag).find((x) => x >= raw && Number.isInteger(x)) || 10 * mag);
+  const ticks = [];
+  for (let x = 0; x < top + step; x += step) ticks.push(x);
+  return ticks;
+}
+
 /** A rect with 4px rounded corners on the data end only (top for columns, right for bars). */
 function roundedEnd(x, y, w, h, side = "top") {
   const r = Math.min(4, side === "top" ? w / 2 : h / 2, side === "top" ? h : w);
   if (h <= 0 || w <= 0) return "";
-  if (side === "top")
-    return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+  if (side === "top") return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
   return `M${x},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h - r}Q${x + w},${y + h} ${x + w - r},${y + h}H${x}Z`;
 }
 
@@ -65,7 +77,7 @@ function Tooltip({ tip }) {
 }
 
 function Legend({ items }) {
-  if (items.length < 2) return null;
+  if (!items.length) return null;
   return (
     <div className="viz-legend">
       {items.map((it) => (
@@ -79,32 +91,42 @@ function Legend({ items }) {
 }
 
 /** Daily columns, stacked when there is more than one series. */
-function Columns({ data, series, dayLabel, height = 200 }) {
+function Columns({ data, series, dayLabel, height = 220, yLabel, line = false, fmt = (v) => v }) {
   const [ref, width] = useWidth();
   const [hover, setHover] = useState(null);
-  const pad = { l: 28, r: 6, t: 10, b: 24 };
+  const pad = { l: 44, r: 8, t: 12, b: 26 };
   const iw = width - pad.l - pad.r;
   const ih = height - pad.t - pad.b;
-  const max = niceMax(Math.max(1, ...data.map((d) => series.reduce((s, k) => s + d[k.key], 0))));
+  const ticks = wholeTicks(Math.max(...data.map((d) => series.reduce((s, k) => s + d[k.key], 0))));
+  const max = ticks[ticks.length - 1];
   const slot = iw / data.length;
-  const bw = Math.max(3, Math.min(18, slot - 3));
+  const bw = Math.max(2, Math.min(18, slot - (data.length > 40 ? 1 : 3)));
   const y = (v) => pad.t + ih - (v / max) * ih;
-  const ticks = [0, max / 2, max];
   const every = Math.ceil(data.length / Math.max(2, Math.floor(iw / 70)));
+  const linePath = line ? data.map((d, i) => `${i ? "L" : "M"}${pad.l + slot * i + slot / 2},${y(d[series[0].key])}`).join("") : "";
 
   const tip =
     hover != null
       ? {
-          x: Math.min(pad.l + slot * hover + slot / 2, width - 90),
+          x: Math.min(pad.l + slot * hover + slot / 2, width - 150),
           y: pad.t,
           title: dayLabel(data[hover]),
-          rows: series.map((s) => ({ label: s.label, value: data[hover][s.key], color: series.length > 1 ? s.color : null })),
+          rows: series.map((s) => ({
+            label: s.label,
+            value: fmt(data[hover][s.key]),
+            color: series.length > 1 ? s.color : null,
+          })),
         }
       : null;
 
   return (
     <div className="viz-wrap" ref={ref}>
       <svg width={width} height={height} role="img" aria-label={series.map((s) => s.label).join(", ")} onMouseLeave={() => setHover(null)}>
+        {yLabel && (
+          <text className="viz-axis viz-ylabel" transform={`translate(11 ${pad.t + ih / 2}) rotate(-90)`} textAnchor="middle">
+            {yLabel}
+          </text>
+        )}
         {ticks.map((tk) => (
           <g key={tk}>
             <line x1={pad.l} x2={width - pad.r} y1={y(tk)} y2={y(tk)} className={tk === 0 ? "viz-base" : "viz-gridline"} />
@@ -113,23 +135,26 @@ function Columns({ data, series, dayLabel, height = 200 }) {
             </text>
           </g>
         ))}
+        {line && <path d={linePath} fill="none" stroke={series[0].color} strokeWidth={2} strokeLinejoin="round" />}
         {data.map((d, i) => {
           const x = pad.l + slot * i + (slot - bw) / 2;
           let acc = 0;
           const segs = series.filter((s) => d[s.key] > 0);
           return (
             <g key={d.day} className={hover != null && hover !== i ? "viz-dim" : ""}>
-              {segs.map((s, j) => {
-                const v = d[s.key];
-                const top = y(acc + v);
-                const h = y(acc) - top - (j > 0 ? 2 : 0); // 2px surface gap between stacked segments
-                acc += v;
-                return j === segs.length - 1 ? (
-                  <path key={s.key} d={roundedEnd(x, top, bw, Math.max(0, h))} fill={s.color} />
-                ) : (
-                  <rect key={s.key} x={x} y={top} width={bw} height={Math.max(0, h)} fill={s.color} />
-                );
-              })}
+              {line
+                ? hover === i && <circle cx={pad.l + slot * i + slot / 2} cy={y(d[series[0].key])} r={4} fill={series[0].color} />
+                : segs.map((s, j) => {
+                    const v = d[s.key];
+                    const top = y(acc + v);
+                    const h = y(acc) - top - (j > 0 ? 2 : 0); // 2px surface gap between stacked segments
+                    acc += v;
+                    return j === segs.length - 1 ? (
+                      <path key={s.key} d={roundedEnd(x, top, bw, Math.max(0, h))} fill={s.color} />
+                    ) : (
+                      <rect key={s.key} x={x} y={top} width={bw} height={Math.max(0, h)} fill={s.color} />
+                    );
+                  })}
               {((i % every === 0 && data.length - 1 - i >= Math.ceil(every / 2)) || d.today) && (
                 <text
                   x={i === data.length - 1 ? x + bw : x + bw / 2}
@@ -173,7 +198,11 @@ function Bars({ rows, series, labelOf }) {
           x: Math.min(labelW + 20, width - 150),
           y: hover * per + per,
           title: labelOf(rows[hover]),
-          rows: series.map((s) => ({ label: s.label, value: rows[hover][s.key], color: series.length > 1 ? s.color : null })),
+          rows: series.map((s) => ({
+            label: s.label,
+            value: rows[hover][s.key],
+            color: series.length > 1 ? s.color : null,
+          })),
         }
       : null;
   return (
@@ -210,7 +239,7 @@ function Bars({ rows, series, labelOf }) {
   );
 }
 
-function Card({ title, sub, legend, table, children }) {
+function Card({ title, sub, legend, table, children, extra }) {
   const { t } = useT();
   const [asTable, setAsTable] = useState(false);
   return (
@@ -220,6 +249,7 @@ function Card({ title, sub, legend, table, children }) {
           <h3>{title}</h3>
           {sub && <p>{sub}</p>}
         </div>
+        {extra}
         <button className="btn btn-ghost btn-sm" onClick={() => setAsTable((v) => !v)} aria-pressed={asTable}>
           {asTable ? t("Chart") : t("Table")}
         </button>
@@ -255,20 +285,88 @@ function Card({ title, sub, legend, table, children }) {
   );
 }
 
-function Tile({ label, value, sub }) {
+/** "▲ 12% vs the previous 30 days": the arrow says which way it moved, not whether that is good. */
+function Change({ now, before, days, kind = "pct", unit = "" }) {
+  const { t } = useT();
+  if (before == null || now == null) return null;
+  let text;
+  if (kind === "pts") {
+    const d = Math.round((now - before) * 100);
+    text =
+      d === 0
+        ? t("same as the previous {n} days", { n: days })
+        : t("{arrow} {d} pts vs the previous {n} days", {
+            arrow: d > 0 ? "▲" : "▼",
+            d: Math.abs(d),
+            n: days,
+          });
+  } else if (kind === "abs") {
+    const d = Math.round((now - before) * 10) / 10;
+    text =
+      d === 0
+        ? t("same as the previous {n} days", { n: days })
+        : t("{arrow} {d}{unit} vs the previous {n} days", {
+            arrow: d > 0 ? "▲" : "▼",
+            d: Math.abs(d),
+            unit,
+            n: days,
+          });
+  } else {
+    if (!before) return null;
+    const d = Math.round(((now - before) / before) * 100);
+    text =
+      d === 0
+        ? t("same as the previous {n} days", { n: days })
+        : t("{arrow} {d}% vs the previous {n} days", {
+            arrow: d > 0 ? "▲" : "▼",
+            d: Math.abs(d),
+            n: days,
+          });
+  }
+  return <small className="viz-change">{text}</small>;
+}
+
+function Tile({ label, value, sub, change }) {
   return (
     <div className="viz-tile">
       <span>{label}</span>
       <strong>{value}</strong>
       {sub && <small>{sub}</small>}
+      {change}
     </div>
   );
 }
 
-export default function Reports({ user }) {
-  const { t, part, lang } = useT();
+function TopParts({ rows, onOpen, limit }) {
+  const { t, part } = useT();
+  const shown = limit ? rows.slice(0, limit) : rows;
+  const most = Math.max(1, ...rows.map((x) => x.count));
+  if (!rows.length) return <p className="subtle">{t("Nothing ran out in this period.")}</p>;
+  return (
+    <ol className="top-parts">
+      {shown.map((x) => (
+        <li key={x.category}>
+          <button className="top-part" onClick={() => onOpen?.(x.category)} disabled={!onOpen} title={onOpen ? t("Open in Parts") : undefined}>
+            <span className="top-name">{part(x.category)}</span>
+            <span className="top-bar" aria-hidden="true">
+              <i style={{ width: `${(x.count / most) * 100}%` }} />
+            </span>
+            <span className="top-n">{x.count === 1 ? t("1 stall") : t("{n} stalls", { n: x.count })}</span>
+            <span className="top-rs">{t("{rs} saved", { rs: fmtInr(x.rupees_saved) })}</span>
+          </button>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export default function Reports({ user, compact = false, onOpenPart }) {
+  const { t, lang } = useT();
   const [days, setDays] = useState(30);
-  const q = usePolling(() => api.reports(days), 15000, [days, user?.id]);
+  const [store, setStore] = useState(null);
+  const [view, setView] = useState("stalls");
+  const storeId = store || user?.store_id;
+  const q = usePolling(() => api.reports(days, storeId), 15000, [days, storeId, user?.id]);
   const r = q.data;
   if (!r) return <div className="skeleton" style={{ height: 420, borderRadius: 16 }} />;
 
@@ -278,84 +376,195 @@ export default function Reports({ user }) {
     const dt = new Date(`${d.day}T00:00:00`);
     return dt.toLocaleDateString(locale, short ? { day: "numeric", month: "short" } : { weekday: "short", day: "numeric", month: "short" });
   };
-  const tt = r.totals;
-  const sourced = tt.borrowed + tt.supplier_order;
+  const k = r.kpis;
+  const p = r.previous;
+  const own = storeId === user?.store_id;
+  const solvedBy = [
+    { key: "borrowed", label: t("Sister store"), color: SERIES[0] },
+    { key: "supplier_order", label: t("Supplier"), color: SERIES[1] },
+    { key: "open", label: t("Not solved yet"), color: NEUTRAL },
+  ];
   const approvals = [
     { key: "auto_approved", label: t("Agent, on its own"), color: SERIES[0] },
     { key: "manager_approved", label: t("Manager approved"), color: SERIES[1] },
-    { key: "rejected", label: t("Rejected"), color: SERIES[2] },
-  ];
-  const sources = [
-    { key: "borrowed", label: t("Sister store"), color: SERIES[0] },
-    { key: "supplier_order", label: t("Supplier"), color: SERIES[1] },
+    { key: "rejected", label: t("Rejected"), color: NEUTRAL },
   ];
   const partners = [
     { key: "borrowed", label: t("Borrowed from them"), color: SERIES[0] },
     { key: "lent", label: t("Lent to them"), color: SERIES[1] },
   ];
+  const hoursSeries = [
+    {
+      key: "idle_hours_saved",
+      label: t("Idle bay hours avoided"),
+      color: SERIES[0],
+    },
+  ];
+  const openPart = own ? onOpenPart : null;
+
+  const tiles = (
+    <div className="viz-tiles">
+      <Tile
+        label={t("Idle bay hours saved")}
+        value={Math.round(k.idle_hours_saved).toLocaleString("en-IN")}
+        change={p && <Change now={k.idle_hours_saved} before={p.idle_hours_saved} days={r.days} />}
+      />
+      <Tile
+        label={t("Promises kept")}
+        value={k.promises_kept == null ? "-" : `${Math.round(k.promises_kept * 100)}%`}
+        sub={t("cars ready by the time promised")}
+        change={p && <Change now={k.promises_kept} before={p.promises_kept} days={r.days} kind="pts" />}
+      />
+      <Tile label={t("Money saved")} value={fmtInr(k.rupees_saved)} change={p && <Change now={k.rupees_saved} before={p.rupees_saved} days={r.days} />} />
+      <Tile
+        label={t("Stalls resolved")}
+        value={k.resolved}
+        sub={t("of {n} stalls", { n: k.stalls })}
+        change={p && <Change now={k.resolved} before={p.resolved} days={r.days} />}
+      />
+      <Tile
+        label={t("Average time to a plan")}
+        value={k.avg_minutes_to_plan == null ? "-" : t("{n} min", { n: Math.round(k.avg_minutes_to_plan) })}
+        sub={t("from the technician's note")}
+        change={
+          p && (
+            <Change
+              now={Math.round(k.avg_minutes_to_plan ?? 0)}
+              before={Math.round(p.avg_minutes_to_plan ?? 0)}
+              days={r.days}
+              kind="abs"
+              unit={` ${t("min")}`}
+            />
+          )
+        }
+      />
+    </div>
+  );
+
+  const controls = (
+    <div className="reports-controls">
+      <div className="tabs" role="tablist" aria-label={t("Store")}>
+        {r.stores.map((s) => (
+          <button key={s.id} className={`tab ${storeId === s.id ? "active" : ""}`} onClick={() => setStore(s.id)}>
+            {s.name}
+          </button>
+        ))}
+      </div>
+      <div className="tabs" role="tablist" aria-label={t("Range")}>
+        {[7, 30, 90].map((n) => (
+          <button key={n} className={`tab ${days === n ? "active" : ""}`} onClick={() => setDays(n)}>
+            {t("{n} days", { n })}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  if (compact) {
+    return (
+      <div className="reports reports-compact">
+        <div className="section-head reports-head">
+          <h2 className="section-title">{t("Last {n} days", { n: r.days })}</h2>
+          <span className="subtle">{r.store}</span>
+        </div>
+        {tiles}
+        <Card
+          title={t("Stalls per day, by how they were solved")}
+          legend={solvedBy}
+          table={{ head: [t("Day"), ...solvedBy.map((a) => a.label)], rows: r.daily.map((d) => [dayLabel(d, d.today), ...solvedBy.map((a) => d[a.key])]) }}
+        >
+          <Columns data={r.daily} series={solvedBy} dayLabel={dayLabel} yLabel={t("stalls")} height={200} />
+        </Card>
+        <section className="viz-card">
+          <header>
+            <div>
+              <h3>{t("Parts behind the most stalls")}</h3>
+            </div>
+          </header>
+          <TopParts rows={r.top_out_of_stock} onOpen={openPart} limit={3} />
+        </section>
+        <p className="subtle reports-foot">{t("Expand for all the charts and the other stores.")}</p>
+      </div>
+    );
+  }
 
   return (
     <div className="reports">
       <div className="section-head reports-head">
         <div>
           <h2 className="section-title">{t("Reports")}</h2>
-          <span className="subtle">
-            {t("{store} · the last {n} days, today included. Today's numbers are live.", { store: r.store, n: r.days })}
-          </span>
+          <span className="subtle">{t("{store} · the last {n} days, today included. Today's numbers are live.", { store: r.store, n: r.days })}</span>
         </div>
-        <div className="tabs" role="tablist" aria-label={t("Range")}>
-          {[7, 14, 30].map((n) => (
-            <button key={n} className={`tab ${days === n ? "active" : ""}`} onClick={() => setDays(n)}>
-              {t("{n} days", { n })}
-            </button>
-          ))}
-        </div>
+        {controls}
       </div>
 
-      <div className="viz-tiles">
-        <Tile label={t("Parts that ran out")} value={tt.stockout} sub={t("{n} today", { n: r.daily[r.daily.length - 1].stockout })} />
-        <Tile label={t("Borrowed from sister stores")} value={tt.borrowed} sub={sourced ? t("{p}% of parts found", { p: Math.round((tt.borrowed / sourced) * 100) }) : null} />
-        <Tile label={t("Lent to sister stores")} value={tt.lent} />
-        <Tile label={t("Fixed by the agent alone")} value={r.auto_share == null ? "-" : `${Math.round(r.auto_share * 100)}%`} sub={t("the rest needed a manager")} />
-        <Tile label={t("Minutes to a confirmed part")} value={r.avg_minutes_to_part ?? "-"} sub={t("average, from the technician's note")} />
-        <Tile label={t("Customers who asked for a person")} value={tt.escalation} />
-      </div>
+      {tiles}
 
       <div className="viz-grid">
         <Card
-          title={t("Parts that ran out, per day")}
-          sub={t("Each one is a job that stopped because the part wasn't on the shelf.")}
-          table={{ head: [t("Day"), t("Parts that ran out")], rows: r.daily.map((d) => [dayLabel(d, d.today), d.stockout]) }}
+          title={view === "stalls" ? t("Stalls per day, by how they were solved") : t("Idle bay hours avoided per day")}
+          sub={view === "stalls" ? t("A stall is a job that stopped because a part wasn't on the shelf.") : t("Hours a bay would have stood empty the usual way, from the simulation.")}
+          legend={view === "stalls" ? solvedBy : hoursSeries}
+          extra={
+            <div className="tabs tabs-sm" role="tablist">
+              <button className={`tab ${view === "stalls" ? "active" : ""}`} onClick={() => setView("stalls")}>
+                {t("Stalls")}
+              </button>
+              <button className={`tab ${view === "hours" ? "active" : ""}`} onClick={() => setView("hours")}>
+                {t("Idle hours")}
+              </button>
+            </div>
+          }
+          table={
+            view === "stalls"
+              ? {
+                  head: [t("Day"), ...solvedBy.map((a) => a.label)],
+                  rows: r.daily.map((d) => [dayLabel(d, d.today), ...solvedBy.map((a) => d[a.key])]),
+                }
+              : {
+                  head: [t("Day"), t("Idle bay hours avoided")],
+                  rows: r.daily.map((d) => [dayLabel(d, d.today), d.idle_hours_saved]),
+                }
+          }
         >
-          <Columns data={r.daily} series={[{ key: "stockout", label: t("Parts that ran out"), color: SERIES[0] }]} dayLabel={dayLabel} />
+          {view === "stalls" ? (
+            <Columns data={r.daily} series={solvedBy} dayLabel={dayLabel} yLabel={t("stalls")} />
+          ) : (
+            <Columns data={r.daily} series={hoursSeries} dayLabel={dayLabel} yLabel={t("hours")} line fmt={(v) => t("{n} h", { n: v })} />
+          )}
+        </Card>
+
+        <Card
+          title={t("Parts behind the most stalls")}
+          sub={own ? t("Money saved on each, against the usual way. Tap one to see it in Parts.") : t("Money saved on each, against the usual way.")}
+          table={{
+            head: [t("Part"), t("Stalls"), t("Saved")],
+            rows: r.top_out_of_stock.map((x) => [x.category, x.count, fmtInr(x.rupees_saved)]),
+          }}
+        >
+          <TopParts rows={r.top_out_of_stock} onOpen={openPart} />
         </Card>
 
         <Card
           title={t("Who approved the fix")}
           sub={t("The agent acts alone only when no customer is affected and the cost is within the limit.")}
           legend={approvals}
-          table={{ head: [t("Day"), ...approvals.map((a) => a.label)], rows: r.daily.map((d) => [dayLabel(d, d.today), ...approvals.map((a) => d[a.key])]) }}
+          table={{
+            head: [t("Day"), ...approvals.map((a) => a.label)],
+            rows: r.daily.map((d) => [dayLabel(d, d.today), ...approvals.map((a) => d[a.key])]),
+          }}
         >
-          <Columns data={r.daily} series={approvals} dayLabel={dayLabel} />
-        </Card>
-
-        <Card
-          title={t("Parts that ran out most often")}
-          sub={t("Worth keeping more of these on the shelf.")}
-          table={{ head: [t("Part"), t("Times")], rows: r.top_out_of_stock.map((x) => [part(x.category), x.count]) }}
-        >
-          {r.top_out_of_stock.length ? (
-            <Bars rows={r.top_out_of_stock} series={[{ key: "count", label: t("Times"), color: SERIES[0] }]} labelOf={(x) => part(x.category)} />
-          ) : (
-            <p className="subtle">{t("Nothing ran out in this period.")}</p>
-          )}
+          <Columns data={r.daily} series={approvals} dayLabel={dayLabel} height={190} yLabel={t("fixes")} />
         </Card>
 
         <Card
           title={t("Borrowing between stores")}
           sub={t("A sister store's last unit is only sent when its manager agrees.")}
           legend={partners}
-          table={{ head: [t("Store"), ...partners.map((p) => p.label)], rows: r.borrowing.map((b) => [b.store, b.borrowed, b.lent]) }}
+          table={{
+            head: [t("Store"), ...partners.map((x) => x.label)],
+            rows: r.borrowing.map((b) => [b.store, b.borrowed, b.lent]),
+          }}
         >
           {r.borrowing.length ? (
             <Bars rows={r.borrowing} series={partners} labelOf={(b) => b.store} />
@@ -363,25 +572,10 @@ export default function Reports({ user }) {
             <p className="subtle">{t("No borrowing in this period.")}</p>
           )}
         </Card>
-
-        <Card
-          title={t("Where the missing parts came from")}
-          legend={sources}
-          table={{ head: [t("Day"), ...sources.map((s) => s.label)], rows: r.daily.map((d) => [dayLabel(d, d.today), d.borrowed, d.supplier_order]) }}
-        >
-          <Columns data={r.daily} series={sources} dayLabel={dayLabel} height={170} />
-        </Card>
-
-        <Card
-          title={t("Customers who asked for a person")}
-          sub={t("The assistant hands the chat to you when a customer is unhappy or asks for someone.")}
-          table={{ head: [t("Day"), t("Customers who asked for a person")], rows: r.daily.map((d) => [dayLabel(d, d.today), d.escalation]) }}
-        >
-          <Columns data={r.daily} series={[{ key: "escalation", label: t("Customers who asked for a person"), color: SERIES[0] }]} dayLabel={dayLabel} height={170} />
-        </Card>
       </div>
       <p className="subtle reports-foot">
-        <Icon.Chart width={14} height={14} /> {t("Days before today are sample history for the demo; today comes from what happened in the app.")}
+        <Icon.Chart width={14} height={14} /> {t("Days before today are sample history for the demo; today comes from what happened in the app.")}{" "}
+        {r.saving_basis}
       </p>
     </div>
   );

@@ -45,6 +45,8 @@ def bill(ro: RepairOrder, db: Session) -> Dict[str, Any]:
     booked = set(parts_for_job(ro.job_type, db=db))
     seen = set()
     for plan in db.query(Plan).filter(Plan.ro_id == ro.id, Plan.status == "approved").all():
+        if (plan.chosen_option or {}).get("held"):
+            continue  # offered, not agreed: it joins the bill when the customer approves
         for c in (plan.chosen_option or {}).get("options", []):
             part = db.query(Part).filter(Part.part_no == c.get("part_no")).first()
             cat = part.category if part else ""
@@ -53,6 +55,18 @@ def bill(ro: RepairOrder, db: Session) -> Dict[str, Any]:
             seen.add(cat)
             lines.append({"label": f"{_title(cat)} replacement (found during service)",
                           "amount": ADDED_REPAIR_PRICES.get(cat, DEFAULT_ADDED_PRICE), "kind": "added", "category": cat})
+    from models import Stall
+    from trust.holds import agreed, shelf_extras
+
+    stall = (db.query(Stall).filter(Stall.ro_id == ro.id, Stall.status.in_(("open", "sourced", "clear")))
+             .order_by(Stall.id.desc()).first())
+    yes = agreed(ro.id, db)
+    for part in db.query(Part).filter(Part.part_no.in_(shelf_extras(ro, stall, db))).all():
+        if part.category in yes and part.category not in seen:  # found work from our shelf, once she said yes
+            seen.add(part.category)
+            lines.append({"label": f"{_title(part.category)} replacement (found during service)",
+                          "amount": ADDED_REPAIR_PRICES.get(part.category, DEFAULT_ADDED_PRICE), "kind": "added",
+                          "category": part.category})
     adjustments = db.query(BillAdjustment).filter(BillAdjustment.ro_id == ro.id).order_by(BillAdjustment.id).all()
     for a in adjustments:
         lines.append({"label": a.reason, "amount": a.amount, "kind": "adjustment", "by": a.by,

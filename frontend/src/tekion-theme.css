@@ -20,11 +20,14 @@
   --teal-500: #00c3b4;                                   /* Tekion brand teal: use rarely      */
   --blue-600: #2563eb;                                   /* links and "Add" actions, like ARC  */
   --blue-100: #dbeafe;
-  --ai-gradient: linear-gradient(90deg, #087aff, #01b3ff);        /* Tekion AI blue gradient   */
-  --ai-sparkle:  linear-gradient(135deg, #5e35dd, #5b84f5);       /* purple-blue AI sparkle     */
-  --ai-card-bg:  linear-gradient(180deg, #f5f8ff 0%, #f8f6ff 100%);/* soft tint on AI cards     */
-  --ai-card-border: #dfe6fb;
-  --hero-bg: radial-gradient(1200px 600px at 70% 0%, #e6eeff 0%, #f5f7fa 45%, #ffffff 100%);
+  /* One accent: Tekion's AI blue, only where the AI acted or for the main action. No gradients. */
+  --mp-ai: #087aff;
+  --mp-ai-soft: #eef5ff;
+  --ai-gradient: var(--mp-ai);
+  --ai-sparkle:  var(--mp-ai);
+  --ai-card-bg:  var(--mp-ai-soft);
+  --ai-card-border: #d6e6ff;
+  --hero-bg: var(--gray-50);
 
   /* ---------- Light theme (default, like real ARC screens) ---------- */
   --mp-page: var(--gray-50);

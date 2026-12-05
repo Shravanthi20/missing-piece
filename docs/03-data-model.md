@@ -198,7 +198,7 @@ erDiagram
 | Suppliers | 3 | Supplier A, B (no delivery time) and C, across 4 price rows |
 | Repair orders | 21 | RO #4521 is Sarah's SUV in Bay 3 (brake job, promised 1 PM) |
 
-**The demo hinge:** Store A has **0** water pumps `TOY-WP-2021` but 4 pads and 4 rotors. The sister store has 2 water pumps. Store C has none, so Source ranks the sister store ($335) first and Supplier A ($730) second, with Supplier B (no delivery time) last.
+**The demo hinge:** Store A has **0** water pumps `TOY-WP-2021` but 4 pads and 4 rotors. The sister store has 2 water pumps. Store C has none, so Source ranks the sister store (₹8,375) first and Supplier A (₹18,250) second, with Supplier B (no delivery time) last.
 
 Run `python seed.py` (inside `backend/`) to drop and reload everything, or use **Reset demo data** in the app.
 

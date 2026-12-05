@@ -36,6 +36,27 @@ def _out(m: Message, ro: RepairOrder) -> MessageOut:
     return MessageOut(id=m.id, ro_id=m.ro_id, customer_name=ro.customer_name, text=m.text, sent_at=m.sent_at)
 
 
+def _what_was_told(ro: RepairOrder, text: str, told: Optional[str], db: Session) -> str:
+    """The log line says what the customer was told, never just "about the car"."""
+    import re
+
+    from source.no_source import skipped
+
+    name = ro.customer_name
+    skip = skipped(ro.id, db)
+    if skip and "not fitting" in text and any(p in text for p in skip["parts"]):
+        what = " and ".join(skip["parts"])
+        when = (datetime.fromisoformat(skip["remind_at"]).strftime("%b %d").replace(" 0", " ")
+                if skip.get("remind_at") else None)
+        return (f"Told {name} the {what} won't be fitted today (saved as recommended work"
+                + (f", reminder {when})" if when else ")"))
+    if told and told != "not today":
+        return f"Told {name} the car will be ready " + ("" if told.startswith("tomorrow") else "at ") + told
+    body = re.sub(r"^(hi|hello|dear)\s+[^,]+,\s*", "", text, flags=re.I)
+    first = re.split(r"(?<=[.!?])\s", body, maxsplit=1)[0]
+    return f"Told {name}: \"{first if len(first) <= 140 else first[:137].rstrip() + '...'}\""
+
+
 @router.post("/messages", response_model=MessageOut)
 def send_message(payload: MessageIn, db: Session = Depends(get_db)):
     """Send (simulated) a text to the repair order's customer."""
@@ -61,8 +82,7 @@ def send_message(payload: MessageIn, db: Session = Depends(get_db)):
     drafted = {"AI": "drafted by AI", "template": "drafted from the template"}.get(payload.drafted_by or "", "written by the manager")
     audit(db, MANAGER, "customer_texted",
           {"ro_id": ro.id, "store_id": ro.store_id, "text": text, "drafted_by": payload.drafted_by or "manager"},
-          (f"Told {ro.customer_name} {'the car will be ready ' + ('' if told.startswith('tomorrow') else 'at ') + told if told and told != 'not today' else 'about the car'}"
-           f" ({drafted}, read and sent by the manager; demo, not sent by SMS)"))
+          f"{_what_was_told(ro, text, told, db)} ({drafted}, read and sent by the manager; demo, not sent by SMS)")
     db.commit()
     db.refresh(m)
     return _out(m, ro)

@@ -114,6 +114,8 @@ def _walk_in(ev: EventIn, db: Session) -> tuple:
 
 def _part_late(ev: EventIn, db: Session) -> tuple:
     plan = db.query(Plan).filter(Plan.id == ev.plan_id).first() if ev.plan_id else None
+    if plan and plan.status == "declined":
+        raise HTTPException(status_code=409, detail="Nothing is on its way for this job: the customer declined the part")
     if not plan or plan.status != "approved":
         raise HTTPException(status_code=404, detail="Approved plan not found")
     hours = ev.delay_hours if ev.delay_hours is not None else ev.new_eta_hours
@@ -138,8 +140,14 @@ def _part_late(ev: EventIn, db: Session) -> tuple:
 
 def _approved_plan(ev: EventIn, db: Session) -> Plan:
     plan = db.query(Plan).filter(Plan.id == ev.plan_id).first() if ev.plan_id else None
+    if plan and plan.status == "declined":
+        raise HTTPException(status_code=409, detail="Nothing is on its way for this job: the customer declined the part")
     if not plan or plan.status != "approved":
         raise HTTPException(status_code=404, detail="Approved plan not found")
+    if (plan.chosen_option or {}).get("held"):
+        raise HTTPException(status_code=409, detail="That part is only held, not shipped: it waits for the customer's approval")
+    if not (plan.chosen_option or {}).get("options"):
+        raise HTTPException(status_code=409, detail="Nothing is on its way for this job: the customer declined the part")
     return plan
 
 
@@ -153,7 +161,7 @@ def _part_words(plan: Plan, db: Session) -> str:
 
 def _part_arrived(ev: EventIn, db: Session) -> tuple:
     """The part is checked in at the store and taken to the car's bay: the job can go on now."""
-    from models import Reservation
+    from models import Reservation, Stock
 
     plan = _approved_plan(ev, db)
     ro = db.query(RepairOrder).filter(RepairOrder.id == plan.ro_id).first()
@@ -170,6 +178,12 @@ def _part_arrived(ev: EventIn, db: Session) -> tuple:
             res = db.query(Reservation).filter(Reservation.order_key == c.get("order_key")).first()
             if res:
                 res.status = "received"
+            if c.get("source_type") == "sister_store":
+                # The unit has left the sister store: off its shelf and its reserved count
+                stock = db.query(Stock).filter(Stock.store_id == c["source_id"], Stock.part_no == c["part_no"]).first()
+                if stock:
+                    stock.qty = max(0, stock.qty - 1)
+                    stock.reserved = max(0, stock.reserved - 1)
         options.append(c)
     decision["options"] = options
     plan.chosen_option = decision  # reassign so the JSON change is saved
@@ -196,17 +210,27 @@ def _part_wrong(ev: EventIn, db: Session) -> tuple:
             res.status = "returned" if problem == "wrong" else "written_off"
         if c.get("source_type") == "sister_store":
             stock = db.query(Stock).filter(Stock.store_id == c["source_id"], Stock.part_no == c["part_no"]).first()
-            if stock:
+            if stock and c.get("arrived_at"):
+                # Already checked in (it left their shelf then): a wrong part goes back to them
+                if problem == "wrong":
+                    stock.qty += 1
+            elif stock:
                 stock.reserved = max(0, stock.reserved - 1)
                 if problem == "damaged":
                     stock.qty = max(0, stock.qty - 1)  # the damaged unit can't go back on the shelf
     plan.status = "returned"
-    stall = db.query(Stall).filter(Stall.ro_id == ro.id).order_by(Stall.id.desc()).first()
+    # The stall that was waiting for this part (not just the newest one: a later note may have
+    # opened another) is stuck again until another part is found.
+    parts = [c["part_no"] for c in (plan.chosen_option or {}).get("options", [])]
+    stalls = (db.query(Stall).filter(Stall.ro_id == ro.id, Stall.status.in_(("sourced", "open", "clear")))
+              .order_by(Stall.id.desc()).all())
+    stall = next((st for st in stalls if set(st.missing or []) & set(parts)), None) or (stalls[0] if stalls else None)
     if stall is not None:
-        stall.status = "open"  # stuck again until another part is found
+        stall.status = "open"
+        stall.missing = list(dict.fromkeys(list(stall.missing or []) + parts))
     what = "the wrong part" if problem == "wrong" else "damaged"
     came = f"{part} from {', '.join(sources)}" if sources else part
-    found = f" {ev.reported_by} found it in the bay." if ev.reported_by else ""
+    found = f" {ev.reported_by} found it in the bay." if ev.reported_by else " Reported at the parts counter."
     return ro.store_id, f"The {came} for {ro.customer_name}'s car arrived {what}.{found} Missing Piece is finding another one.", ro.id
 
 
@@ -220,16 +244,23 @@ def apply_event(ev: EventIn, background: BackgroundTasks, db: Session, actor: st
     handler = {"no_show": _no_show, "walk_in": _walk_in, "part_late": _part_late,
                "part_arrived": _part_arrived, "part_wrong": _part_wrong}[ev.type]
     store_id, message, ro_id = handler(ev, db)
+    if ev.type == "part_wrong":
+        part = _part_words(db.query(Plan).filter(Plan.id == ev.plan_id).first(), db)
+        why = f"the {part} arrived {'damaged' if ev.problem == 'damaged' else 'wrong'}"
+    else:
+        why = {"no_show": "a no-show", "walk_in": "a walk-in", "part_late": "a late part",
+               "part_arrived": "a part arrived"}[ev.type]
     schedule = service.replan(store_id, ev.type, db, commit=False, note=message, focus_ro=ro_id)
     audit(db, actor, ev.type, {"ro_id": ro_id, "store_id": store_id, **ev.model_dump(exclude_none=True)}, message)
     audit(db, AGENT, "bays_replanned", {"ro_id": ro_id, "store_id": store_id, "changes": schedule["changes"][:6]},
-          schedule["changes"][1] if len(schedule["changes"]) > 1 else "No other change to the day's plan")
+          f"Re-planned after {why}: "
+          + (schedule["changes"][1] if len(schedule["changes"]) > 1 else "no other change to the day's plan"))
     db.commit()
     if ev.type == "part_wrong":
         from models import Stall
         from workflow.pipeline import run_in_background
 
-        stall = db.query(Stall).filter(Stall.ro_id == ro_id).order_by(Stall.id.desc()).first()
+        stall = db.query(Stall).filter(Stall.ro_id == ro_id, Stall.status == "open").order_by(Stall.id.desc()).first()
         if stall is not None:
             background.add_task(run_in_background, stall.id)  # the agent finds another, under the usual rules
     return {"event": ev.type, "message": message, "schedule": schedule}

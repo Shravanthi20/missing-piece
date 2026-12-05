@@ -14,7 +14,9 @@ Goal, in order of weight:
   1. schedule every job that can fit today
   2. fewest slots late against the promised pickup times
   3. earliest starts, so waiting work is pulled forward and bays don't sit idle
-  4. tie-breakers: keep the stuck bay's crew working; keep jobs in their booked bay and with their booked technician
+  4. stability: a job keeps the bay and technician the last plan gave it, unless moving gains a lot
+     (more than about 2.5 hours sooner); an event elsewhere doesn't reshuffle unrelated cars
+  5. tie-breakers: keep the stuck bay's crew working; keep jobs in their booked bay and with their booked technician
 """
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
@@ -28,6 +30,8 @@ W_START = 10
 W_CREW = 5
 W_BAY_CHANGE = 2
 W_TECH_CHANGE = 1
+W_PREV_BAY = 100  # moving off the bay the last plan gave the job (worth 10 slots of starting sooner)
+W_PREV_TECH = 40  # moving off the technician the last plan gave the job
 W_AWAY_FROM_HOME = 1  # a technician working outside their own bay
 
 
@@ -53,6 +57,8 @@ class Job:
     told: bool = False  # the customer has already been texted a pickup time
     after: Optional[int] = None  # key of a job on the same car that must finish first
     overtime: int = 0  # slots this job may run past the technician's shift end (manager-approved)
+    prev_bay: Optional[int] = None  # where the last plan had it
+    prev_tech: Optional[int] = None
 
 
 @dataclass
@@ -142,6 +148,10 @@ def solve(
             cost.append(W_BAY_CHANGE * (done - xb[j.booked_bay]))
         if j.booked_tech in yt:
             cost.append(W_TECH_CHANGE * (done - yt[j.booked_tech]))
+        if j.prev_bay in xb:
+            cost.append(W_PREV_BAY * (done - xb[j.prev_bay]))
+        if j.prev_tech in yt:
+            cost.append(W_PREV_TECH * (done - yt[j.prev_tech]))
         for t in crew:
             if t.home_bay in xb:
                 away = m.NewBoolVar(f"away_{j.key}_{t.id}")
