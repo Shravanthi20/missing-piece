@@ -26,10 +26,11 @@ from sqlalchemy.orm import Session
 
 import clock
 from database import SessionLocal
-from models import ApprovalRequest, Message, Part, Plan, RepairOrder, Stall, Stock, Store
+from models import ApprovalRequest, AuditLog, Message, Part, Plan, RepairOrder, Stall, Stock, Store
 from schemas import ApprovePlanIn
 from trust.audit import AGENT, audit
 from workflow.people import manager_of, store_label
+from money import inr
 
 AUTO_ACTOR = "Missing Piece (auto)"
 
@@ -109,8 +110,14 @@ def run(stall_id: int, db: Session) -> Dict[str, Any]:
             audit(db, AGENT, "approval_withdrawn", {"ro_id": ro.id, "store_id": ro.store_id, "request_id": r.id},
                   f"Withdrew request #{r.id}: {ro.customer_name}'s job now needs another part, so the fix is re-checked as a whole.")
     db.commit()
-    if _requests(db, ro.id, since, status="pending"):
+    # Waiting on a person about this part. (An "ask the customer" card for work already on our
+    # shelf, or a request on another of the car's stalls, doesn't stop the search for this part.)
+    if [r for r in _requests(db, ro.id, since, status="pending") if r.kind != "new_work" and r.stall_id in (None, stall.id)]:
         return {"state": "waiting"}
+    from source import no_source
+
+    if (no_source.state(ro.id, db) or {}).get("choice") == "self":
+        return {"state": "manager_sourcing"}  # the manager rejected the fix and is getting the part
 
     options = get_options(stall.id, db)  # ranks and saves the proposed plan (commits)
     plan = db.query(Plan).filter(Plan.id == options.plan_id).first() if options.plan_id else None
@@ -122,11 +129,27 @@ def run(stall_id: int, db: Session) -> Dict[str, Any]:
 
     picks: List[Dict[str, Any]] = []
     missing = set(stall.missing or [])
+    nowhere = [g["part_no"] for g in (plan.options or []) if g.get("part_no") in missing and not g["options"]]
+    if nowhere:
+        from source import no_source
+
+        if no_source.state(ro.id, db):
+            return {"state": "no_source_follow_up"}  # the manager already chose; the follow-up task is open
+        req = no_source.raise_card(db, ro, stall, plan.id, nowhere)
+        db.commit()
+        return {"state": "no_source", "request": req.id}
+    switched: List[str] = []
     for group in [g for g in (plan.options or []) if g.get("part_no") in missing]:
         usable = [o for o in group["options"]
                   if not (o["source_type"] == "sister_store" and (o["part_no"], o["source_id"]) in declined)]
         if usable:
             picks.append(usable[0])
+            kept = [o for o in group["options"][:group["options"].index(usable[0])] if o["source_type"] == "sister_store"]
+            if kept:
+                o, what = usable[0], (group.get("category") or group.get("part_name") or "part").lower()
+                when = f"arrives {_fmt(datetime.fromisoformat(o['arrives_at']))}" if o.get("arrives_at") else "delivery time to confirm"
+                switched.append(f"{' and '.join(k['source'] for k in kept)} kept {'its' if len(kept) == 1 else 'their'} last "
+                                f"{what}, so the plan now uses {o['source']} ({inr(o['total'])}, {when}).")
         elif group["options"]:
             return _ask_manager(db, ro, stall, plan, [], [f"Every source for the {group['category'] or group['part_name']} was declined. Choose how to get it."], None)
 
@@ -148,6 +171,12 @@ def run(stall_id: int, db: Session) -> Dict[str, Any]:
     arrival = _picked_arrival([{"arrives_at": o.get("arrives_at")} for o in picks])
     impact = knock_on(ro.store_id, ro.id, arrival, db)
     db.rollback()
+    # Say why the source changed before anything else happens with it (once per change)
+    logged = {r.reason for r in db.query(AuditLog).filter(AuditLog.action == "source_switched").all()
+              if (r.input or {}).get("ro_id") == ro.id}
+    for line in switched:
+        if line not in logged:
+            audit(db, AGENT, "source_switched", {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id}, line)
     reasons = []
     pickup = datetime.fromisoformat(impact["pickup_at"]) if impact.get("pickup_at") else None
     if impact.get("not_today"):
@@ -160,14 +189,16 @@ def run(stall_id: int, db: Session) -> Dict[str, Any]:
     from trust.translate import repair_ok
 
     extra = outside_booked_job(ro, picks, db)
-    customer_agreed = bool(repair_ok(ro.id, db))
+    from trust.holds import agreed
+
+    customer_agreed = set(extra) <= agreed(ro.id, db)
     if extra and not customer_agreed:
         reasons.append(f"New work on top of the {ro.job_type}: {ro.customer_name} hasn't agreed to the {' and '.join(extra)} yet.")
     if any(o.get("arrives_at") is None for o in picks):
         reasons.append("No confirmed delivery time for " + ", ".join(o["source"] for o in picks if o.get("arrives_at") is None) + ".")
     total = sum(o["total"] for o in picks)
     if reasons:
-        return _ask_manager(db, ro, stall, plan, picks, reasons, {**impact, "promised_at": ro.promised_at.isoformat()})
+        return _ask_manager(db, ro, stall, plan, picks, switched + reasons, {**impact, "promised_at": ro.promised_at.isoformat()})
 
     # Within the rules: the agent approves it, exactly as a manager's tap would.
     out = approve_plan(plan.id, ApprovePlanIn(manager_id=AUTO_ACTOR, options=[pick_key(o) for o in picks]), db)
@@ -177,7 +208,7 @@ def run(stall_id: int, db: Session) -> Dict[str, Any]:
                     for e in shuffled)
     audit(db, AGENT, "auto_approved",
           {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id, "total": total},
-          f"Auto-approved: {agreed_how}, {ro.customer_name}'s car is ready on time ({_fmt(ro.promised_at)}), "
+          f"Auto-approved: {agreed_how}, {ro.customer_name}'s car is ready {_fmt(out.pickup_at or pickup)}, promised {_fmt(ro.promised_at)}, "
           "no other customer is later than promised and the delivery time is confirmed. The customer is texted "
           "automatically: the car is still on time." + moved)
     if out.pickup_at:
@@ -214,6 +245,12 @@ def ask_store(db: Session, ro: RepairOrder, stall: Stall, plan: Plan, part_no: s
 
 
 def _ask_store(db: Session, ro: RepairOrder, stall: Stall, plan: Plan, o: Dict[str, Any]) -> ApprovalRequest:
+    waiting = (db.query(ApprovalRequest)
+               .filter(ApprovalRequest.kind == "last_unit", ApprovalRequest.status == "pending", ApprovalRequest.ro_id == ro.id,
+                       ApprovalRequest.part_no == o["part_no"], ApprovalRequest.source_store_id == o["source_id"])
+               .first())
+    if waiting:  # that manager is already asked: one request, not two
+        return waiting
     asking = db.query(Store).filter(Store.id == ro.store_id).first()
     part = db.query(Part).filter(Part.part_no == o["part_no"]).first()
     name = part.category if part else o["part_no"]
@@ -262,6 +299,44 @@ def send_text(db: Session, ro: RepairOrder, text: str, actor: str, pickup_at: Op
           f"Told {ro.customer_name}: {text[:120]}" + (f" ({how})" if how else ""))
     db.commit()
     return m
+
+
+def ask_about_shelf(ro: RepairOrder, stall: Stall, db: Session) -> Optional[ApprovalRequest]:
+    """
+    New work whose part is on our own shelf: nothing to order, but it's still the customer's money
+    and time, so the manager asks her first (the job is tentative on the plan until she says yes).
+    """
+    from replan.service import current, replan
+    from trust.customer_text import pickup_job
+    from trust.holds import shelf_waiting
+
+    waiting = shelf_waiting(ro, stall, db)
+    if not waiting:
+        return None
+    open_req = (db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == ro.id, ApprovalRequest.kind == "new_work",
+                                                 ApprovalRequest.status.in_(("pending", "approved")),
+                                                 ApprovalRequest.stall_id == stall.id).first())
+    if open_req:
+        return open_req
+    cats = sorted({p.category for p in db.query(Part).filter(Part.part_no.in_(waiting)).all()})
+    what = " and ".join(cats)
+    schedule = replan(ro.store_id, "new work found", db, commit=False,
+                      note=f"{ro.customer_name}'s {what} is on the shelf: planned, waiting for her yes.", focus_ro=ro.id)
+    job = pickup_job(schedule, ro.id)
+    reasons = [f"New work on top of the {ro.job_type}: {ro.customer_name} hasn't agreed to the {what} yet.",
+               f"One is on our shelf, so nothing needs ordering."]
+    if job and ro.promised_at and datetime.fromisoformat(job["pickup_at"]) > ro.promised_at:
+        reasons.append(f"With it, {ro.customer_name}'s car would be ready {_fmt(datetime.fromisoformat(job['pickup_at']))}, "
+                       f"promised {_fmt(ro.promised_at)}.")
+    req = ApprovalRequest(kind="new_work", status="pending", store_id=ro.store_id, ro_id=ro.id, stall_id=stall.id,
+                          part_no=waiting[0], picks=[], reasons=reasons,
+                          impact={"pickup_at": job["pickup_at"] if job else None, "promised_at": ro.promised_at.isoformat()})
+    db.add(req)
+    db.flush()
+    audit(db, AGENT, "approval_requested", {"ro_id": ro.id, "store_id": ro.store_id, "request_id": req.id, "kind": "new_work"},
+          f"Needs {ro.customer_name}'s yes for the {what} (on our shelf). Asked the manager to check with her.")
+    db.commit()
+    return req
 
 
 def run_in_background(stall_id: int) -> None:

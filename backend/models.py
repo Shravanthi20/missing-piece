@@ -237,8 +237,9 @@ class User(Base):
 
 class ApprovalRequest(Base):
     """
-    Something the agent may not do on its own. kind "plan": the fix moves a customer's pickup,
-    needs compensation or costs more than the limit, so the car's own store manager decides.
+    Something the agent may not do on its own. kind "plan": the fix makes a customer late or later
+    than promised, is new work they haven't agreed to, or has an unknown delivery time, so the
+    car's own store manager decides.
     kind "last_unit": the best source is another store's last unit, so that store's manager decides.
     """
 

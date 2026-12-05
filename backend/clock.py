@@ -1,10 +1,11 @@
 """
 The demo clock: the shop's "now".
 
-During working hours (8 AM-6 PM) it is simply the real time. A demo reset outside those
-hours (or with DEMO_CLOCK set) starts the shop day at a fixed time instead, 10:15 AM by
-default, and the clock ticks on from there. That way an evening rehearsal or a backup video
-still shows a normal working day, and every screen agrees on the time.
+A demo reset starts the shop day at 10:15 AM (or DEMO_CLOCK), whatever the real time, and the
+clock ticks on from there. The seeded day (bookings, shifts) is laid out around that time, so
+shifts stay 8 AM-5 PM and a pickup is never shown at 11 PM: a car that can't be done by closing
+is "not today". An afternoon or evening rehearsal shows the same normal working day, and every
+screen agrees on the time.
 
 The offset (shop time minus real time) is saved in the app_state table so it survives a restart.
 """
@@ -13,8 +14,6 @@ from typing import Optional
 
 from config import settings
 
-WORKDAY_START = time(8, 0)
-WORKDAY_END = time(18, 0)
 OFF_HOURS_START = time(10, 15)
 _KEY = "clock_offset_seconds"
 
@@ -30,16 +29,14 @@ def _real_now() -> datetime:
 def start_day(real_now: Optional[datetime] = None, db=None) -> datetime:
     """
     Choose the shop's "now" for a fresh demo day and set the clock to it.
-    DEMO_CLOCK wins; outside 8 AM-6 PM it is 10:15 AM; otherwise it is the real time.
+    DEMO_CLOCK wins; otherwise 10:15 AM.
     """
     real = (real_now or _real_now()).replace(second=0, microsecond=0)
     if settings.DEMO_CLOCK:
         h, m = (int(x) for x in settings.DEMO_CLOCK.split(":"))
         shop = datetime.combine(real.date(), time(h, m))
-    elif not (WORKDAY_START <= real.time() < WORKDAY_END):
-        shop = datetime.combine(real.date(), OFF_HOURS_START)
     else:
-        shop = real
+        shop = datetime.combine(real.date(), OFF_HOURS_START)
     set_offset((shop - real).total_seconds(), db=db)
     return shop
 
