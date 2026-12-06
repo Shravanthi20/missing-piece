@@ -1,4 +1,5 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { animate, useReducedMotion } from "motion/react";
 import { api, fmtInr } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
@@ -338,6 +339,57 @@ function Tile({ label, value, sub, change }) {
   );
 }
 
+/** A number that counts up to its value when it first shows or changes. */
+function CountUp({ value, format }) {
+  const reduced = useReducedMotion();
+  const [shown, setShown] = useState(reduced ? value : 0);
+  const from = useRef(0);
+  useEffect(() => {
+    if (value == null) return undefined;
+    if (reduced) {
+      setShown(value);
+      return undefined;
+    }
+    const c = animate(from.current, value, { duration: 0.9, ease: [0.16, 1, 0.3, 1], onUpdate: setShown });
+    from.current = value;
+    return () => c.stop();
+  }, [value, reduced]);
+  return <>{value == null ? "-" : format(shown)}</>;
+}
+
+/** The shape of a value over the days shown: a small line with the last day marked. */
+function Sparkline({ values, floor = null }) {
+  const pts = values.map((v, i) => [i, v]).filter(([, v]) => v != null);
+  if (pts.length < 2) return null;
+  const max = Math.max(...pts.map(([, v]) => v));
+  const min = Math.min(floor ?? Infinity, ...pts.map(([, v]) => v));
+  const W = 120;
+  const H = 30;
+  const x = (i) => (i / (values.length - 1)) * W;
+  const y = (v) => H - 3 - (max === min ? 0.5 : (v - min) / (max - min)) * (H - 6);
+  const line = pts.map(([i, v]) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+  const [li, lv] = pts[pts.length - 1];
+  return (
+    <svg className="spark" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
+      <polygon className="spark-area" points={`${x(pts[0][0])},${H} ${line} ${x(li)},${H}`} />
+      <polyline className="spark-line" points={line} vectorEffect="non-scaling-stroke" />
+      <circle className="spark-dot" cx={x(li)} cy={y(lv)} r="2.5" />
+    </svg>
+  );
+}
+
+function HeroTile({ label, value, format, sub, change, spark, floor }) {
+  return (
+    <div className="viz-tile hero-tile">
+      <span>{label}</span>
+      <strong><CountUp value={value} format={format} /></strong>
+      {sub && <small>{sub}</small>}
+      {change}
+      <Sparkline values={spark} floor={floor} />
+    </div>
+  );
+}
+
 function TopParts({ rows, onOpen, limit }) {
   const { t, part } = useT();
   const shown = limit ? rows.slice(0, limit) : rows;
@@ -440,20 +492,35 @@ export default function Reports({ user, compact = false, onOpenPart }) {
   ];
   const openPart = own ? onOpenPart : null;
 
+  const kept = (d) => (d.promise_kept + d.promise_missed ? d.promise_kept / (d.promise_kept + d.promise_missed) : null);
   const tiles = (
-    <div className="viz-tiles">
-      <Tile
+    <>
+    <div className="viz-tiles hero-tiles">
+      <HeroTile
         label={t("Idle bay hours saved")}
-        value={Math.round(k.idle_hours_saved).toLocaleString("en-IN")}
+        value={k.idle_hours_saved}
+        format={(v) => Math.round(v).toLocaleString("en-IN")}
         change={p && <Change now={k.idle_hours_saved} before={p.idle_hours_saved} days={r.days} />}
+        spark={r.daily.map((d) => d.idle_hours_saved)}
       />
-      <Tile
+      <HeroTile
         label={t("Promises kept")}
-        value={k.promises_kept == null ? "-" : `${Math.round(k.promises_kept * 100)}%`}
+        value={k.promises_kept == null ? null : k.promises_kept * 100}
+        format={(v) => `${Math.round(v)}%`}
         sub={t("cars ready by the time promised")}
         change={p && <Change now={k.promises_kept} before={p.promises_kept} days={r.days} kind="pts" />}
+        spark={r.daily.map(kept)}
+        floor={0}
       />
-      <Tile label={t("Money saved")} value={fmtInr(k.rupees_saved)} change={p && <Change now={k.rupees_saved} before={p.rupees_saved} days={r.days} />} />
+      <HeroTile
+        label={t("Money saved")}
+        value={k.rupees_saved}
+        format={(v) => fmtInr(Math.round(v))}
+        change={p && <Change now={k.rupees_saved} before={p.rupees_saved} days={r.days} />}
+        spark={r.daily.map((d) => d.rupees_saved ?? null)}
+      />
+    </div>
+    <div className="viz-tiles">
       <Tile
         label={t("Stalls resolved")}
         value={k.resolved}
@@ -477,6 +544,7 @@ export default function Reports({ user, compact = false, onOpenPart }) {
         }
       />
     </div>
+    </>
   );
 
   const controls = (

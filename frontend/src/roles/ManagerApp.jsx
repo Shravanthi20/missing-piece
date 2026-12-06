@@ -1,17 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { actionLabel } from "../actions.js";
 import { api, fmtInr, fmtRupees, fmtTime } from "../api.js";
-import { useNow, usePolling } from "../hooks.js";
+import { usePolling } from "../hooks.js";
+import { useShopClock } from "../shopClock.js";
 import { Icon } from "../components/Icons.jsx";
 import TextSheet from "../components/TextSheet.jsx";
-import { chime } from "../components/sound.js";
 import NoSourceChoices from "../components/NoSourceChoices.jsx";
+import Barcode from "../components/Barcode.jsx";
+import { CarSilhouette, PartDrawing } from "../components/PartArt.jsx";
 import { NightCheck } from "../screens/StuckScreen.jsx";
 import MovingScreen from "../screens/MovingScreen.jsx";
 import { Proof } from "../screens/TrustScreen.jsx";
-import { RoleBar, SignInError, useSignedIn, useToast } from "./shell.jsx";
+import { SignInError, useSignedIn, useToast } from "./shell.jsx";
 import { billLabel, useT } from "./i18n.jsx";
 import Reports from "./Reports.jsx";
+import { CompactBar, Rail, Ticker, Toasts, TopBar, useFeed } from "./ManagerChrome.jsx";
+import { opCode, slack } from "../screens/shopTerms.js";
 
 const money = (n) => fmtInr(n);
 
@@ -240,7 +244,7 @@ function RequestCard({ r, onDone, notify, manager }) {
           {r.lend_risk && (
             <p className={r.lend_risk.unsafe ? "areq-warn" : "areq-sub"} title={r.lend_risk.text}>
               {r.lend_risk.unsafe && <Icon.Alert width={14} height={14} />}{" "}
-              {t("If you send it: {p}% chance you run short before your next delivery in {d} days (it happened in {n} of {m} past spells).", {
+              {t("If you send it: model {p}% chance you run short before your next delivery in {d} days. Last year: {n} of {m} spells ran short.", {
                 p: Math.round(r.lend_risk.p * 100),
                 d: r.lend_risk.days,
                 n: r.lend_risk.past_short,
@@ -260,10 +264,11 @@ function RequestCard({ r, onDone, notify, manager }) {
             {ro.customer} · {part(r.category || r.part_name || "part")}:{" "}
             {r.kind === "new_work" ? t("on our shelf") : firstPick ? firstPick.source : t("choose a source")}
           </h3>
-          <p className="areq-sub">
-            {ro.bay} · {ro.vehicle} · RO #{ro.ro_id}
-            {r.note ? ` · “${r.note}”` : ""}
+          <p className="areq-op tnum">
+            RO {ro.ro_id} · {opCode(ro.job_type)} · {ro.bay}
+            {ro.tech ? ` · ${ro.tech}` : ""} · {ro.vehicle}
           </p>
+          {r.note && <p className="areq-voice">“{r.note}”</p>}
         </>
       )}
 
@@ -379,11 +384,34 @@ function RequestCard({ r, onDone, notify, manager }) {
   );
 }
 
+/** When nothing needs a decision, still say something useful: who is working, and the next pickup at risk or due. */
+/** A car is in its bay now: its job has started (or is booked for this moment) and isn't finished. Same as the floor. */
+const inBayNow = (j, now) => {
+  if (j.done_at || !j.bay_id) return false;
+  const start = new Date(j.start).getTime();
+  const end = new Date(j.end).getTime();
+  return end > now && (j.state === "fixed" || start <= now);
+};
+
+function quietLine(plan, t, pending = 0) {
+  const head = pending ? (pending === 1 ? t("1 decision waiting") : t("{n} decisions waiting", { n: pending })) : t("No decisions waiting");
+  if (!plan) return pending ? head : t("Nothing needs you right now");
+  const now = new Date(plan.now).getTime();
+  const working = new Set(plan.jobs.filter((j) => inBayNow(j, now)).map((j) => j.bay_id));
+  const lasts = plan.jobs.filter((j) => j.last && !j.done_at).sort((a, b) => new Date(a.pickup_at) - new Date(b.pickup_at));
+  const risk = lasts.find((j) => j.late_minutes > 0);
+  const next = lasts.find((j) => new Date(j.pickup_at).getTime() >= now);
+  const calm = !pending && !(plan.waiting || []).length && !(plan.unscheduled || []).length && !risk;
+  const parts = [calm ? t("Nothing needs you right now") : head, t("{n} of {m} bays working", { n: working.size, m: plan.bays.length })];
+  if (risk) parts.push(t("next risk: {name} {time}, promised {promised}", { name: risk.customer, time: fmtTime(risk.pickup_at), promised: fmtTime(risk.promised_at) }));
+  else if (next) parts.push(t("next out: {name} {time}", { name: next.customer, time: fmtTime(next.pickup_at) }));
+  return parts.join(" · ");
+}
+
 function NeedsYou({ inboxQ, notify, manager }) {
   const { t, part } = useT();
   const [sheet, setSheet] = useState(null);
   const pending = inboxQ.data?.pending || [];
-  const decided = inboxQ.data?.decided || [];
 
   function done(res) {
     inboxQ.refresh();
@@ -435,6 +463,7 @@ function NeedsYou({ inboxQ, notify, manager }) {
     }
   }
 
+  if (!pending.length && !sheet && !(inboxQ.loading && !inboxQ.data)) return null;
   return (
     <section className="needs-you">
       <div className="section-head">
@@ -444,11 +473,26 @@ function NeedsYou({ inboxQ, notify, manager }) {
         </h2>
       </div>
       {inboxQ.loading && !inboxQ.data && <div className="skeleton" style={{ height: 160, borderRadius: 10 }} />}
-      {!inboxQ.loading && pending.length === 0 && <p className="empty-line">{t("Nothing needs you right now")}</p>}
       <div className="areqs">
         {pending.map((r) => (
           <RequestCard key={r.id} r={r} onDone={done} notify={notify} manager={manager} />
         ))}
+      </div>
+      {sheet && <TextSheet job={sheet.job} draft={sheet.draft} onClose={() => setSheet(null)} onSent={() => {}} notify={notify} />}
+    </section>
+  );
+}
+
+/** Beside the board: how the shop stands, plan changes not seen, hand-overs, and what was decided today. */
+function TodaySide({ inboxQ, plan }) {
+  const { t, part } = useT();
+  const pending = inboxQ.data?.pending || [];
+  const decided = inboxQ.data?.decided || [];
+  return (
+    <aside className="today-side" aria-label={t("Shop status")}>
+      <div className="side-block">
+        <span className="side-label">{t("Shop status")}</span>
+        <p className="side-status">{quietLine(plan, t, pending.length)}</p>
       </div>
       <Handovers h={inboxQ.data?.handovers} />
       <PlanReach r={inboxQ.data?.plan_reach} />
@@ -482,8 +526,7 @@ function NeedsYou({ inboxQ, notify, manager }) {
           </ul>
         </details>
       )}
-      {sheet && <TextSheet job={sheet.job} draft={sheet.draft} onClose={() => setSheet(null)} onSent={() => {}} notify={notify} />}
-    </section>
+    </aside>
   );
 }
 
@@ -545,9 +588,20 @@ function PlanReach({ r }) {
   r.unseen.forEach((n) => (byTech[n.tech] = byTech[n.tech] || []).push(n));
   const where = (bay, at) => (bay ? `${bay} ${fmtTime(at)}` : t("off their list"));
   return (
-    <details className="decided-box handovers-box" open={r.unseen.length > 0}>
+    <details className="decided-box handovers-box reach-box">
       <summary>
-        {t("Plan changes not seen yet ({n})", { n: r.unseen.length })}
+        {r.unseen.length > 0 && (
+          <span className="avatars" aria-hidden="true">
+            {Object.keys(byTech).map((tech) => (
+              <i key={tech} title={tech}>
+                {tech.slice(0, 1)}
+              </i>
+            ))}
+          </span>
+        )}
+        {r.unseen.length > 0
+          ? t("{n} plan changes not seen by {who}", { n: r.unseen.length, who: Object.keys(byTech).join(", ") })
+          : t("Plan changes not seen yet ({n})", { n: 0 })}
         {r.seen_today > 0 && <span className="pill pill-ok">{t("{n} seen today", { n: r.seen_today })}</span>}
       </summary>
       {r.unseen.length === 0 && <p className="subtle">{t("Every technician has seen their changes.")}</p>}
@@ -672,7 +726,7 @@ function CustomerPanel({ roId, notify, onChanged, onClose }) {
           <div>
             <h3>{c.customer}</h3>
             <small>
-              {c.vehicle} · {c.plate}
+              <span className="plate">{c.plate}</span> {c.vehicle}
             </small>
             <small>
               RO #{c.ro_id} · {job(c.job_type)} · {c.bay} · {c.tech || t("No tech yet")} · {c.phone}
@@ -681,6 +735,7 @@ function CustomerPanel({ roId, notify, onChanged, onClose }) {
               {t("ready {time}", { time: fmtTime(c.pickup_at) })}
               {c.delayed && ` · ${t("promised {time}", { time: fmtTime(c.promised_at) })}`}
             </small>
+            <Barcode value={`RO ${c.ro_id}`} height={26} module={1.1} className="cpanel-code" />
           </div>
         ) : (
           <div className="skeleton" style={{ height: 60, flex: 1 }} />
@@ -892,12 +947,204 @@ const norm = (s) =>
     .toLowerCase()
     .replace(/[\s#-]/g, "");
 
-function Customers({ custQ, notify }) {
+/** The promise board's groups, most urgent first. */
+const GROUPS = [
+  { id: "act", label: "Act now", tone: "bad" },
+  { id: "work", label: "In progress", tone: "info" },
+  { id: "ready", label: "Ready for pickup", tone: "ok" },
+  { id: "done", label: "Done", tone: "muted" },
+];
+
+function groupOf(c) {
+  if (c.paid) return "done";
+  if (c.escalation || c.flags?.includes("needs_ok") || c.flags?.includes("late") || c.state === "late") return "act";
+  if (c.state === "ready") return "ready";
+  return "work";
+}
+
+/** "6 cars · ₹52,214 open · next out 11:15 AM" for a group on the promise board. */
+function groupTotals(rows, now, t) {
+  const open = rows.filter((c) => !c.paid).reduce((a, c) => a + (c.bill_due ?? c.bill_total ?? 0), 0);
+  const next = rows
+    .filter((c) => c.state !== "ready" && !c.paid && c.pickup_at && new Date(c.pickup_at).getTime() >= now)
+    .sort((a, b) => new Date(a.pickup_at) - new Date(b.pickup_at))[0];
+  return [
+    rows.length === 1 ? t("1 car") : t("{n} cars", { n: rows.length }),
+    open ? t("{amount} open", { amount: fmtInr(open) }) : null,
+    next ? t("next out {time}", { time: fmtTime(next.pickup_at) }) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+const STAGES = ["Booked", "In bay", "Parts", "Approval", "Ready", "Paid"];
+
+/** Six segments, Booked to Paid: done ones filled, the current one marked, a blocked one in its status colour. */
+function Stages({ c, t }) {
+  const blocked = c.state === "waiting_part" ? 2 : c.state === "needs_ok" || c.state === "waiting_customer" ? 3 : -1;
+  const at = c.paid ? 6 : c.state === "ready" ? 5 : blocked >= 0 ? blocked : c.state === "booked" ? 0 : 1;
+  return (
+    <span className="stages" role="img" aria-label={t(STAGES[Math.min(at, 5)])}>
+      {STAGES.map((s, i) => (
+        <i
+          key={s}
+          title={t(s)}
+          className={i < at ? "done" : i === at ? (i === blocked ? "blocked" : c.state === "late" ? "late" : "now") : ""}
+        />
+      ))}
+    </span>
+  );
+}
+
+const HOUR_MS = 3_600_000;
+
+/**
+ * The day at a glance: each car's plate at its promise time, coloured by where it stands, with a
+ * now line. Cars promised close together stack, so a pickup rush shows as a tall pile.
+ */
+function PromiseRibbon({ list, now, onPick }) {
+  const { t } = useT();
+  const cars = list.filter((c) => c.promised_at).sort((a, b) => new Date(a.promised_at) - new Date(b.promised_at));
+  if (!cars.length) return null;
+  const day = new Date(cars[0].promised_at);
+  const from = new Date(day).setHours(8, 0, 0, 0);
+  const lastPromise = Math.max(...cars.map((c) => new Date(c.promised_at).getTime()));
+  const to = Math.max(new Date(day).setHours(18, 0, 0, 0), new Date(lastPromise).setMinutes(0, 0, 0) + HOUR_MS);
+  const pct = (ms) => Math.min(100, Math.max(0, ((ms - from) / (to - from)) * 100));
+  const CHIP = 8.5; // a chip's width, in % of the ribbon: closer than this and they stack
+  const lanes = [];
+  const placed = cars.map((c) => {
+    const x = pct(new Date(c.promised_at).getTime());
+    let lane = lanes.findIndex((end) => end <= x - CHIP / 2);
+    if (lane < 0) lane = lanes.length;
+    lanes[lane] = x + CHIP / 2;
+    return { c, x, lane };
+  });
+  const hours = [];
+  for (let h = from; h <= to; h += HOUR_MS) hours.push(h);
+  const tone = (c) => (c.paid ? "muted" : groupOf(c) === "act" ? "bad" : c.state === "ready" ? "ok" : c.state === "waiting_part" ? "wait" : "info");
+  return (
+    <div className="ribbon" style={{ height: 34 + Math.max(1, lanes.length) * 24 }} aria-label={t("Promise times today")}>
+      {hours.map((h) => (
+        <span key={h} className="ribbon-hour" style={{ left: `${pct(h)}%` }}>
+          <em>{fmtTime(new Date(h)).replace(":00", "")}</em>
+        </span>
+      ))}
+      {now >= from && now <= to && <span className="ribbon-now" style={{ left: `${pct(now)}%` }} />}
+      {placed.map(({ c, x, lane }) => (
+        <button
+          key={c.ro_id}
+          className={`ribbon-chip rc-${tone(c)}`}
+          style={{ left: `${x}%`, top: 24 + lane * 24 }}
+          onClick={() => onPick(c.ro_id)}
+          title={`${c.customer} · ${t("promised {time}", { time: fmtTime(c.promised_at) })} · ${t("ready {time}", { time: fmtTime(c.pickup_at) })}`}
+        >
+          {c.plate || `RO ${c.ro_id}`}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Early or late against the promise as a small bar from the centre: green to the left, red to the right. */
+function SlackBar({ minutes }) {
+  const w = Math.min(50, (Math.abs(minutes) / 180) * 50);
+  return (
+    <span className="slackbar" aria-hidden="true">
+      <i className="mid" />
+      {minutes < 0 && <b className="early" style={{ right: "50%", width: `${w}%` }} />}
+      {minutes > 0 && <b className="late" style={{ left: "50%", width: `${w}%` }} />}
+    </span>
+  );
+}
+
+/** A row opened in place: the RO's op lines with labour hours, its parts and the last message. */
+function RowDetail({ c, onOpen }) {
+  const { t, part, job } = useT();
+  const q = usePolling(() => api.managerRo(c.ro_id), 5000, [c.ro_id]);
+  const planQ = usePolling(() => api.schedule(c.store_id || 1), 15000, [c.store_id]);
+  const d = q.data;
+  const jobs = (planQ.data?.jobs || []).filter((j) => j.ro_id === c.ro_id).sort((a, b) => a.idx - b.idx);
+  const bill = (d?.bill?.lines || []).filter((l) => l.kind === "job" || l.kind === "part" || !l.kind);
+  const amountFor = (label) => bill.find((l) => String(l.job_type || l.label).toLowerCase() === String(label).toLowerCase())?.amount;
+  const lines = jobs.length
+    ? jobs.map((j) => ({ key: j.job_id, code: opCode(j.label), label: j.label, hours: j.minutes / 60, tech: j.tech, when: j.done_at ? t("finished {time}", { time: fmtTime(j.done_at) }) : `${fmtTime(j.start)}–${fmtTime(j.end)}`, amount: amountFor(j.label) }))
+    : bill.map((l, i) => ({ key: i, code: opCode(l.job_type || l.label), label: l.label, hours: null, tech: "", when: "", amount: l.amount }));
+  const last = (d?.chat || []).slice(-1)[0];
+  return (
+    <div className="pb-detail">
+      {!d ? (
+        <div className="skeleton" style={{ height: 70 }} />
+      ) : (
+        <>
+          <div className="pbd-col">
+            <span className="side-label">{t("Op lines")}</span>
+            <table className="pbd-ops">
+              <tbody>
+                {lines.map((l) => (
+                  <tr key={l.key}>
+                    <td className="tnum"><strong>{l.code}</strong></td>
+                    <td>{job(String(l.label).toLowerCase()) || l.label}</td>
+                    <td className="num tnum">{l.hours != null ? `${l.hours.toFixed(1)} h` : ""}</td>
+                    <td>{l.tech}</td>
+                    <td className="tnum subtle">{l.when}</td>
+                    <td className="num tnum">{l.amount != null ? fmtInr(l.amount) : ""}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="pbd-col">
+            <span className="side-label">{t("Parts")}</span>
+            {(d.parts || []).length ? (
+              <ul className="pbd-parts">
+                {d.parts.map((p) => (
+                  <li key={p.part_no}>
+                    <PartDrawing part={p.name || p.part_no} size={22} />
+                    <span>
+                      {part(p.name)} <small className="mono">{p.part_no}</small>
+                    </span>
+                    <span className={`pbd-state ${p.state === "delivered" || p.state === "on_shelf" ? "ok" : "wait"}`}>
+                      <i className={`sq ${p.state === "delivered" || p.state === "on_shelf" ? "sq-ok" : "sq-wait"}`} /> {t(PART_STATE[p.state] || p.state)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="subtle">{t("Nothing missing: every part was on the shelf.")}</p>
+            )}
+          </div>
+          <div className="pbd-col">
+            <span className="side-label">{t("Last message")}</span>
+            {last ? (
+              <p className="pbd-msg">
+                <small>
+                  {last.sender === "customer" ? last.author || c.customer : last.author || last.sender} · {fmtTime(last.at)}
+                </small>
+                {last.text}
+              </p>
+            ) : (
+              <p className="subtle">{t("No messages yet.")}</p>
+            )}
+            <button className="btn btn-secondary btn-sm" onClick={onOpen}>
+              {t("Open full record")}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Customers({ custQ, notify, openRo, now = Date.now() }) {
   const { t, job } = useT();
   const list = custQ.data || [];
   const [query, setQuery] = useState("");
   const [chip, setChip] = useState("all");
-  const [sel, setSel] = useState(null);
+  const [sel, setSel] = useState(openRo?.ro || null);
+  useEffect(() => {
+    if (openRo?.ro) setSel(openRo.ro);
+  }, [openRo]);
   const close = React.useCallback(() => setSel(null), []);
   const count = (id) => (id === "all" ? list.length : list.filter((c) => c.flags?.includes(id)).length);
   const needle = norm(query);
@@ -906,13 +1153,58 @@ function Customers({ custQ, notify }) {
       (chip === "all" || c.flags?.includes(chip)) &&
       (!needle || [c.customer, c.phone, c.ro_id, `ro${c.ro_id}`, c.plate, c.vin, c.vehicle].some((v) => norm(v).includes(needle))),
   );
+  // Rows in the order they appear (group by group), for J/K
+  const order = GROUPS.flatMap((g) => shown.filter((c) => groupOf(c) === g.id).map((c) => c.ro_id));
+  const [cursor, setCursor] = useState(-1);
+  const [expanded, setExpanded] = useState(null);
+  const searchRef = useRef(null);
+  // Promise or ready time that changed since the last look flashes for a moment
+  const lastTimes = useRef(null);
+  const [changed, setChanged] = useState(new Set());
+  useEffect(() => {
+    const cur = Object.fromEntries(list.map((c) => [c.ro_id, `${c.pickup_at}|${c.promised_at}`]));
+    const before = lastTimes.current;
+    lastTimes.current = cur;
+    if (!before) return undefined;
+    const ids = new Set(Object.keys(cur).filter((k) => before[k] && before[k] !== cur[k]).map(Number));
+    if (!ids.size) return undefined;
+    setChanged(ids);
+    const timer = setTimeout(() => setChanged(new Set()), 1600);
+    return () => clearTimeout(timer);
+  }, [list.map((c) => `${c.ro_id}:${c.pickup_at}`).join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pick = (roId) => {
+    setExpanded(roId);
+    setCursor(order.indexOf(roId));
+    setTimeout(() => document.getElementById(`ro-row-${roId}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 30);
+  };
+  useEffect(() => {
+    const onKey = (e) => {
+      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable;
+      if (e.key === "/" && !typing) {
+        e.preventDefault();
+        searchRef.current?.focus();
+        return;
+      }
+      if (typing || e.metaKey || e.ctrlKey || e.altKey || !order.length) return;
+      if (e.key === "j" || e.key === "k") {
+        e.preventDefault();
+        setCursor((c) => Math.max(0, Math.min(order.length - 1, c + (e.key === "j" ? 1 : -1))));
+      } else if (e.key === "Enter" && cursor >= 0 && order[cursor]) {
+        setExpanded((x) => (x === order[cursor] ? null : order[cursor]));
+      } else if ((e.key === "o" || e.key === "O") && cursor >= 0 && order[cursor]) {
+        setSel(order[cursor]);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [order.join(","), cursor, expanded]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className={`cust-page ${sel ? "has-panel" : ""}`}>
       <div className="cust-main">
         <div className="cust-tools">
           <label className="search-field">
             <Icon.Search width={18} height={18} />
-            <input type="search" placeholder={t("Search name, phone, RO, plate or car")} value={query} onChange={(e) => setQuery(e.target.value)} />
+            <input ref={searchRef} data-local-search type="search" placeholder={t("Search name, phone, RO, plate or car")} value={query} onChange={(e) => setQuery(e.target.value)} />
           </label>
           <div className="chips" role="tablist">
             {CHIPS.map((x) => (
@@ -922,40 +1214,93 @@ function Customers({ custQ, notify }) {
             ))}
           </div>
         </div>
-        <ul className="cust-rows">
-          {shown.map((c) => {
-            const st = CAR_STATE[c.state] || CAR_STATE.booked;
+        <PromiseRibbon list={list} now={now} onPick={pick} />
+        <div className="pboard" role="table" aria-label={t("Promise board")}>
+          <div className="pb-head" role="row">
+            <span>{t("RO")}</span>
+            <span>{t("Customer · plate")}</span>
+            <span>{t("Op · tech")}</span>
+            <span>{t("Stage")}</span>
+            <span className="num">{t("Promise")}</span>
+            <span className="num">{t("Slack")}</span>
+            <span className="num">{t("Balance")}</span>
+          </div>
+          {GROUPS.map((g) => {
+            const rows = shown.filter((c) => groupOf(c) === g.id);
+            if (!rows.length) return null;
             return (
-              <li key={c.ro_id}>
-                <button className={`cust-row ${sel === c.ro_id ? "on" : ""}`} onClick={() => setSel(c.ro_id)}>
-                  <span className="cust-who">
-                    <strong>
-                      {c.customer}
-                      {c.escalation && <span className="dot-bad" title={t("Wants a person")} />}
-                    </strong>
-                    <small>
-                      {c.vehicle} · {c.plate}
-                    </small>
-                  </span>
-                  <span className={`state state-${st.tone}`}>{t(st.label)}</span>
-                  <span className="cust-when">
-                    <strong className={c.delayed && c.state !== "ready" ? "late" : ""}>
-                      {c.state === "ready" ? t("Ready now") : t("Ready {time}", { time: fmtTime(c.pickup_at) })}
-                    </strong>
-                    <small>
-                      {job(c.job_type)} · {c.tech || t("No tech yet")}
-                    </small>
-                  </span>
-                  <span className="cust-bill">
-                    <strong>{fmtInr(c.bill_total)}</strong>
-                    <small>{c.paid ? t("Paid") : t("To pay")}</small>
-                  </span>
-                </button>
-              </li>
+              <div key={g.id} className={`pb-group pb-${g.id}`} role="rowgroup">
+                <div className="pb-group-head">
+                  <i className={`sq sq-${g.tone}`} /> {t(g.label)}
+                  <span className="tnum">{groupTotals(rows, now, t)}</span>
+                </div>
+                <ul className="cust-rows">
+                  {rows.map((c) => {
+                    const st = CAR_STATE[c.state] || CAR_STATE.booked;
+                    const sl = c.state === "ready" ? { text: "", tone: "" } : slack(c.pickup_at, c.promised_at);
+                    const i = order.indexOf(c.ro_id);
+                    return (
+                      <li key={c.ro_id} id={`ro-row-${c.ro_id}`} className={expanded === c.ro_id ? "is-open" : ""}>
+                        <button
+                          className={`cust-row ${sel === c.ro_id ? "on" : ""} ${cursor === i ? "is-cursor" : ""} ${changed.has(c.ro_id) ? "is-changed" : ""}`}
+                          aria-expanded={expanded === c.ro_id}
+                          onClick={() => {
+                            setCursor(i);
+                            setExpanded((x) => (x === c.ro_id ? null : c.ro_id));
+                          }}
+                        >
+                          <span className="pb-ro tnum">{c.ro_id}</span>
+                          <span className="cust-who">
+                            <strong>
+                              {c.customer}
+                              {c.escalation && <span className="dot-bad" title={t("Wants a person")} />}
+                            </strong>
+                            <small>
+                              <CarSilhouette vehicle={c.vehicle} width={30} />
+                              <span className="plate">{c.plate}</span> {c.vehicle}
+                            </small>
+                          </span>
+                          <span className="pb-op">
+                            <strong className="tnum">{opCode(c.job_type)}</strong> {job(c.job_type)}
+                            <small>
+                              {c.tech || t("No tech yet")}
+                              {c.bay ? ` · ${c.bay}` : ""}
+                            </small>
+                          </span>
+                          <span className="pb-stage">
+                            <Stages c={c} t={t} />
+                            <small className={`state state-${st.tone}`}>
+                              <i className={`sq sq-${st.tone}`} /> {t(st.label)}
+                            </small>
+                          </span>
+                          <span className="num tnum pb-promise">
+                            {fmtTime(c.promised_at)}
+                            <small className={c.delayed && c.state !== "ready" ? "late" : ""}>
+                              {c.state === "ready" ? t("Ready now") : t("ready {time}", { time: fmtTime(c.pickup_at) })}
+                            </small>
+                          </span>
+                          <span className={`num tnum pb-slack slack-${sl.tone}`}>
+                            {sl.text ? t(sl.text) : "—"}
+                            {sl.text && <SlackBar minutes={sl.minutes} />}
+                          </span>
+                          <span className="num tnum cust-bill">
+                            <strong>{c.paid ? t("Paid") : fmtInr(c.bill_due ?? c.bill_total)}</strong>
+                            <small>{c.paid ? fmtInr(c.bill_total) : t("To pay")}</small>
+                          </span>
+                        </button>
+                        {expanded === c.ro_id && <RowDetail c={c} onOpen={() => setSel(c.ro_id)} />}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
             );
           })}
           {!shown.length && <p className="empty-line">{list.length ? t("No customer matches") : t("No customers today.")}</p>}
-        </ul>
+        </div>
+        <p className="kbd-hint">
+          <kbd>J</kbd> <kbd>K</kbd> {t("move")} · <kbd>Enter</kbd> {t("expand")} · <kbd>O</kbd> {t("full record")} · <kbd>/</kbd> {t("search")} · <kbd>Esc</kbd> {t("close")}
+        </p>
       </div>
       {sel && <div className="cpanel-scrim" onClick={close} aria-hidden="true" />}
       {sel && <CustomerPanel roId={sel} notify={notify} onChanged={custQ.refresh} onClose={close} />}
@@ -1058,7 +1403,9 @@ function Stock({ focus = "", onClear }) {
   const { t } = useT();
   const q = usePolling(api.stock, 8000);
   const needle = focus.trim().toLowerCase();
-  const rows = (q.data || []).filter((s) => !needle || [s.name, s.category, s.part_no].some((v) => String(v || "").toLowerCase().includes(needle)));
+  const rows = (q.data || [])
+    .filter((s) => !needle || [s.name, s.category, s.part_no].some((v) => String(v || "").toLowerCase().includes(needle)))
+    .sort((a, b) => (b.available === 0) - (a.available === 0)); // out of stock first, otherwise as listed
   return (
     <section>
       <div className="section-head">
@@ -1074,20 +1421,25 @@ function Stock({ focus = "", onClear }) {
           <tr>
             <th>{t("Part")}</th>
             <th>{t("Part no.")}</th>
-            <th>{t("On shelf")}</th>
-            <th>{t("Set aside")}</th>
-            <th>{t("Free")}</th>
+            <th className="num">{t("On shelf")}</th>
+            <th className="num">{t("Set aside")}</th>
+            <th className="num">{t("Free")}</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((s) => (
             <tr key={s.part_no} className={s.available === 0 ? "out" : s.available === 1 ? "low" : ""}>
-              <td>{s.name}</td>
-              <td className="mono">{s.part_no}</td>
-              <td>{s.qty}</td>
-              <td>{s.reserved}</td>
               <td>
-                <strong>{s.available}</strong>
+                <span className="part-cell">
+                  <PartDrawing part={s.category || s.name} size={22} />
+                  {s.name}
+                </span>
+              </td>
+              <td className="mono">{s.part_no}</td>
+              <td className="num tnum">{s.qty}</td>
+              <td className="num tnum">{s.reserved}</td>
+              <td className="num tnum">
+                <i className={`sq ${s.available === 0 ? "sq-bad" : s.available === 1 ? "sq-wait" : "sq-ok"}`} /> <strong>{s.available}</strong>
                 {s.available === 1 && <span className="pill pill-wait">{t("last one")}</span>}
               </td>
             </tr>
@@ -1130,6 +1482,134 @@ function DotStrip({ days, label }) {
   );
 }
 
+/** The whole argument in one bar: 30 days of idle-bay cost split by part, beside what stocking them costs once. */
+function IdleBar({ tips, fix }) {
+  const { t, part } = useT();
+  const lost = tips.reduce((a, x) => a + x.idle_cost, 0);
+  if (!lost) return null;
+  const shown = tips.filter((x) => x.idle_cost > 0);
+  const shade = (i) => 1 - i * (0.55 / Math.max(1, shown.length - 1));
+  return (
+    <div className="idlebar">
+      <div className="idlebar-main">
+        <span className="side-label">{t("Lost in idle bays, last 30 days")}</span>
+        <strong className="tnum">{fmtInr(lost)}</strong>
+        <span className="idlebar-track">
+          {shown.map((x, i) => (
+            <b key={x.part_no} style={{ width: `${(x.idle_cost / lost) * 100}%`, opacity: shade(i) }} title={`${part(x.category)} · ${x.part_no} · ${fmtInr(x.idle_cost)}`} />
+          ))}
+        </span>
+        <span className="idlebar-keys">
+          {shown.map((x, i) => (
+            <span key={x.part_no}>
+              <i style={{ opacity: shade(i) }} /> {part(x.category)} <small className="mono">{x.part_no}</small> <span className="tnum">{fmtInr(x.idle_cost)}</span>
+            </span>
+          ))}
+        </span>
+      </div>
+      {fix > 0 && (
+        <div className="idlebar-fix">
+          <span className="side-label">{t("Stocking the ticked lines costs, once")}</span>
+          <strong className="tnum">{fmtInr(fix)}</strong>
+          <small>{t("about {x}× less than a month of idle bays", { x: Math.max(1, Math.round(lost / fix)) })}</small>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The order as a document before it goes: store letterhead, the lines, the total and a barcode.
+ * Each line goes to the cheapest source when Send is pressed; the source then fills in.
+ */
+function PurchaseRequest({ user, lines, onSend, onClose, results }) {
+  const { t, part } = useT();
+  const [sending, setSending] = useState(false);
+  const total = lines.reduce((a, x) => a + x.stock_cost, 0);
+  const no = `PR-${user?.store_id || 1}-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}`;
+  const sent = Object.keys(results).length > 0;
+  return (
+    <div className="slip-scrim" onClick={onClose}>
+      <div className="slip preq" role="dialog" aria-label={t("Purchase request")} onClick={(e) => e.stopPropagation()}>
+        <header>
+          <span>
+            <strong>{t("Purchase request")}</strong>
+            <small>
+              {user?.title?.split(" · ").slice(-1)[0]} · {user?.name}
+            </small>
+          </span>
+          <Barcode value={no} height={28} module={1} />
+        </header>
+        <table className="preq-lines">
+          <thead>
+            <tr>
+              <th>{t("Part")}</th>
+              <th className="num">{t("Qty")}</th>
+              <th className="num">{t("Unit")}</th>
+              <th className="num">{t("Amount")}</th>
+              <th>{t("Source")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((x) => {
+              const r = results[x.part_no];
+              return (
+                <tr key={x.part_no}>
+                  <td>
+                    {part(x.category)} <small className="mono">{x.part_no}</small>
+                  </td>
+                  <td className="num tnum">{x.keep_more}</td>
+                  <td className="num tnum">{fmtInr(x.unit_price)}</td>
+                  <td className="num tnum">{fmtInr(x.stock_cost)}</td>
+                  <td>
+                    {r?.error ? (
+                      <span className="late">{r.error}</span>
+                    ) : r ? (
+                      <span>
+                        <i className="sq sq-ok" /> {r.how === "transfer" ? t("Transfer from {source}", { source: r.source }) : t("Order from {source}", { source: r.source })}
+                      </span>
+                    ) : (
+                      <span className="subtle">{t("Cheapest source, chosen on send")}</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colSpan={3}>{t("Total")}</td>
+              <td className="num tnum">
+                <strong>{fmtInr(total)}</strong>
+              </td>
+              <td />
+            </tr>
+          </tfoot>
+        </table>
+        <footer>
+          <button className="btn btn-ghost" onClick={onClose}>
+            {sent ? t("Close") : t("Cancel")}
+          </button>
+          {!sent && (
+            <button
+              className="btn btn-primary"
+              disabled={sending}
+              onClick={async () => {
+                setSending(true);
+                await onSend();
+                setSending(false);
+              }}
+            >
+              {sending && <span className="spinner" />}
+              {lines.length === 1 ? t("Send 1 line") : t("Send {n} lines", { n: lines.length })}
+            </button>
+          )}
+        </footer>
+      </div>
+    </div>
+  );
+}
+
 function StockingTips({ user, notify, compact = false, initialQuery = "" }) {
   const { t, part, lang } = useT();
   const q = usePolling(() => (user ? api.stocking(user.store_id, compact ? 3 : 20) : null), 8000, [user?.store_id, compact]);
@@ -1137,11 +1617,13 @@ function StockingTips({ user, notify, compact = false, initialQuery = "" }) {
   const [query, setQuery] = useState(initialQuery);
   const [brand, setBrand] = useState("");
   const [why, setWhy] = useState(null);
+  const [skip, setSkip] = useState(() => new Set());
   useEffect(() => setQuery(initialQuery), [initialQuery]);
   async function order(tip) {
     setBusy(tip.part_no);
+    let out = null;
     try {
-      const out = await api.restock({
+      out = await api.restock({
         store_id: user.store_id,
         part_no: tip.part_no,
         qty: tip.keep_more,
@@ -1159,9 +1641,11 @@ function StockingTips({ user, notify, compact = false, initialQuery = "" }) {
       q.refresh();
     } catch (err) {
       notify(err.message, "error");
+      out = { error: err.message };
     } finally {
       setBusy(null);
     }
+    return out;
   }
   const tips = q.data || [];
   const brands = [...new Set(tips.map((x) => x.make).filter(Boolean))].sort();
@@ -1177,6 +1661,18 @@ function StockingTips({ user, notify, compact = false, initialQuery = "" }) {
         )),
   );
   const lostTotal = shown.reduce((s, x) => s + x.idle_cost, 0);
+  // The order sheet: every line not ordered yet is ticked unless the manager unticks it
+  const open = shown.filter((x) => !(x.ordered && x.ordered.qty >= x.keep_more));
+  const picked = open.filter((x) => !skip.has(x.part_no));
+  const [request, setRequest] = useState(null); // { lines, results } while the purchase request is open
+  async function sendRequest() {
+    const results = {};
+    for (const tip of request.lines) {
+      // one at a time: each reserves stock the next may need
+      results[tip.part_no] = (await order(tip)) || {};
+      setRequest((r) => r && { ...r, results: { ...results } });
+    }
+  }
   const costTotal = shown.filter((x) => !x.ordered).reduce((s, x) => s + x.stock_cost, 0);
   return (
     <section>
@@ -1206,113 +1702,270 @@ function StockingTips({ user, notify, compact = false, initialQuery = "" }) {
           </select>
         </div>
       )}
+      {!compact && <IdleBar tips={shown} fix={picked.reduce((a, x) => a + x.stock_cost, 0)} />}
+      {request && <PurchaseRequest user={user} lines={request.lines} results={request.results} onSend={sendRequest} onClose={() => setRequest(null)} />}
+      {compact ? (
       <ul className="shelf-list">
-        {shown.map((tip) => {
-          const done = tip.ordered && tip.ordered.qty >= tip.keep_more;
-          return (
-            <li key={tip.part_no} className="shelf-row">
-              <div className="shelf-part">
-                <strong>{part(tip.category)}</strong>
-                <small>
-                  <span className="mono">{tip.part_no}</span> · {tip.fits}
-                </small>
-              </div>
-              <div
-                className="shelf-qty"
-                aria-label={t("{a} on the shelf, keep {b}", {
-                  a: tip.on_shelf,
-                  b: tip.suggested,
-                })}
-              >
-                <span>
-                  <b>{tip.on_shelf}</b>
-                  <small>{t("on shelf")}</small>
-                </span>
-                <span className="arrow">→</span>
-                <span>
-                  <b>{tip.suggested}</b>
+          {shown.map((tip) => {
+            const done = tip.ordered && tip.ordered.qty >= tip.keep_more;
+            return (
+              <li key={tip.part_no} className="shelf-row">
+                <div className="shelf-part">
+                  <strong>{part(tip.category)}</strong>
                   <small>
-                    {t("keep")} (+{tip.keep_more})
-                  </small>
-                </span>
-              </div>
-              {!compact && (
-                <div className="shelf-strip">
-                  <DotStrip
-                    days={tip.days}
-                    label={t("{n} stalls in the last 30 days", {
-                      n: tip.stalls,
-                    })}
-                  />
-                  <small>
-                    {tip.stalls === 1 ? t("1 stall in 30 days") : t("{n} stalls in 30 days", { n: tip.stalls })}
-                    {tip.today ? ` · ${t("{n} today", { n: tip.today })}` : ""}
+                    <span className="mono">{tip.part_no}</span> · {tip.fits}
                   </small>
                 </div>
-              )}
-              <p className="shelf-money">
-                {t("Stocking {n} costs {cost}. These stalls cost {lost} in idle bays.", {
-                  n: tip.keep_more,
-                  cost: fmtInr(tip.stock_cost),
-                  lost: fmtInr(tip.idle_cost),
-                })}
-                {!compact && (
-                  <>
-                    {" "}
-                    <span className="subtle">{coverLabel(tip.covers_days, t)}.</span>{" "}
-                    <button className="link-btn" onClick={() => setWhy(why === tip.part_no ? null : tip.part_no)} aria-expanded={why === tip.part_no}>
-                      {t("Why {n}?", { n: tip.keep_more })}
-                    </button>
-                  </>
-                )}
-              </p>
-              {why === tip.part_no && (
-                <div className="shelf-why">
-                  <span>{tip.formula}.</span>
-                  <span>{tip.cost_formula}.</span>
+                <div
+                  className="shelf-qty"
+                  aria-label={t("{a} on the shelf, keep {b}", {
+                    a: tip.on_shelf,
+                    b: tip.suggested,
+                  })}
+                >
                   <span>
-                    {tip.today
-                      ? t("From {n} stalls since {date}: {h} demo history, {d} today", {
-                          n: tip.stalls,
-                          date: shortDate(tip.since, lang),
-                          h: tip.history,
-                          d: tip.today,
-                        })
-                      : t("From {n} stalls since {date} (demo history)", {
-                          n: tip.stalls,
-                          date: shortDate(tip.since, lang),
-                        })}
+                    <b>{tip.on_shelf}</b>
+                    <small>{t("on shelf")}</small>
+                  </span>
+                  <span className="arrow">→</span>
+                  <span>
+                    <b>{tip.suggested}</b>
+                    <small>
+                      {t("keep")} (+{tip.keep_more})
+                    </small>
                   </span>
                 </div>
-              )}
-              <div className="shelf-act">
-                {done ? (
-                  <span className="tip-done">
-                    {tip.ordered.how === "transfer"
-                      ? t("{n} coming from {source}", {
-                          n: tip.ordered.qty,
-                          source: tip.ordered.source,
-                        })
-                      : t("{n} ordered from {source}", {
-                          n: tip.ordered.qty,
-                          source: tip.ordered.source,
-                        })}
-                    <br />
-                    {arrivalLabel(tip.ordered.arrives_at, t, lang)}
-                  </span>
-                ) : (
-                  <button className="btn btn-secondary" onClick={() => order(tip)} disabled={busy === tip.part_no}>
-                    {busy === tip.part_no && <span className="spinner" />}
-                    {t("Order {n}", { n: tip.keep_more })}
-                  </button>
+                {!compact && (
+                  <div className="shelf-strip">
+                    <DotStrip
+                      days={tip.days}
+                      label={t("{n} stalls in the last 30 days", {
+                        n: tip.stalls,
+                      })}
+                    />
+                    <small>
+                      {tip.stalls === 1 ? t("1 stall in 30 days") : t("{n} stalls in 30 days", { n: tip.stalls })}
+                      {tip.today ? ` · ${t("{n} today", { n: tip.today })}` : ""}
+                    </small>
+                  </div>
                 )}
-              </div>
-            </li>
-          );
-        })}
-        {!q.loading && !shown.length && <p className="empty-line">{tips.length ? t("No stocking tip matches “{q}” at this store", { q: query }) : t("No stalls in the last 30 days.")}</p>}
-      </ul>
-      {!compact && !!costTotal && (
+                <p className="shelf-money">
+                  {t("Stocking {n} costs {cost}. These stalls cost {lost} in idle bays.", {
+                    n: tip.keep_more,
+                    cost: fmtInr(tip.stock_cost),
+                    lost: fmtInr(tip.idle_cost),
+                  })}
+                  {!compact && (
+                    <>
+                      {" "}
+                      <span className="subtle">{coverLabel(tip.covers_days, t)}.</span>{" "}
+                      <button className="link-btn" onClick={() => setWhy(why === tip.part_no ? null : tip.part_no)} aria-expanded={why === tip.part_no}>
+                        {t("Why {n}?", { n: tip.keep_more })}
+                      </button>
+                    </>
+                  )}
+                </p>
+                {why === tip.part_no && (
+                  <div className="shelf-why">
+                    <span>{tip.formula}.</span>
+                    <span>{tip.cost_formula}.</span>
+                    <span>
+                      {tip.today
+                        ? t("From {n} stalls since {date}: {h} demo history, {d} today", {
+                            n: tip.stalls,
+                            date: shortDate(tip.since, lang),
+                            h: tip.history,
+                            d: tip.today,
+                          })
+                        : t("From {n} stalls since {date} (demo history)", {
+                            n: tip.stalls,
+                            date: shortDate(tip.since, lang),
+                          })}
+                    </span>
+                  </div>
+                )}
+                <div className="shelf-act">
+                  {done ? (
+                    <span className="tip-done">
+                      {tip.ordered.how === "transfer"
+                        ? t("{n} coming from {source}", {
+                            n: tip.ordered.qty,
+                            source: tip.ordered.source,
+                          })
+                        : t("{n} ordered from {source}", {
+                            n: tip.ordered.qty,
+                            source: tip.ordered.source,
+                          })}
+                      <br />
+                      {arrivalLabel(tip.ordered.arrives_at, t, lang)}
+                    </span>
+                  ) : (
+                    <button className="btn btn-secondary" onClick={() => order(tip)} disabled={busy === tip.part_no}>
+                      {busy === tip.part_no && <span className="spinner" />}
+                      {t("Order {n}", { n: tip.keep_more })}
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+          {!q.loading && !shown.length && <p className="empty-line">{tips.length ? t("No stocking tip matches “{q}” at this store", { q: query }) : t("No stalls in the last 30 days.")}</p>}
+        </ul>
+      ) : (
+        <table className="osheet">
+          <thead>
+            <tr>
+              <th className="ck">
+                <input
+                  type="checkbox"
+                  aria-label={t("Select all")}
+                  checked={open.length > 0 && picked.length === open.length}
+                  onChange={(e) => setSkip(e.target.checked ? new Set() : new Set(open.map((x) => x.part_no)))}
+                />
+              </th>
+              <th>{t("Part")}</th>
+              <th>{t("Fits")}</th>
+              <th className="num">{t("On hand")}</th>
+              <th className="num">{t("Days of supply")}</th>
+              <th>{t("Stalls · 4 wks")}</th>
+              <th className="num">{t("Idle ₹ · 30 d")}</th>
+              <th className="num">{t("Suggested")}</th>
+              <th className="num">{t("Line total")}</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((tip) => {
+              const done = tip.ordered && tip.ordered.qty >= tip.keep_more;
+              const weeks = [0, 1, 2, 3].map((w) => tip.days.slice(2 + w * 7, 9 + w * 7).reduce((a, n) => a + n, 0));
+              const top = Math.max(1, ...weeks);
+              return (
+                <React.Fragment key={tip.part_no}>
+                  <tr className={done ? "is-done" : tip.on_shelf === 0 ? "is-out" : ""}>
+                    <td className="ck">
+                      {!done && (
+                        <input
+                          type="checkbox"
+                          aria-label={t("Order {part}", { part: tip.part_name })}
+                          checked={!skip.has(tip.part_no)}
+                          onChange={() =>
+                            setSkip((sk) => {
+                              const n = new Set(sk);
+                              if (n.has(tip.part_no)) n.delete(tip.part_no);
+                              else n.add(tip.part_no);
+                              return n;
+                            })
+                          }
+                        />
+                      )}
+                    </td>
+                    <td>
+                      <span className="part-cell">
+                        <PartDrawing part={tip.category} size={30} />
+                        <span>
+                          <strong>{part(tip.category)}</strong>
+                          <small className="mono">{tip.part_no}</small>
+                        </span>
+                      </span>
+                    </td>
+                    <td className="fits">{tip.fits}</td>
+                    <td className="num tnum">
+                      <i className={`sq ${tip.on_shelf === 0 ? "sq-bad" : "sq-ok"}`} /> {tip.on_shelf}
+                    </td>
+                    <td className="num tnum">{t("{n} d", { n: tip.covers_days })}</td>
+                    <td>
+                      <span className="wbars" role="img" aria-label={t("{n} stalls in the last 30 days", { n: tip.stalls })}>
+                        {weeks.map((n, i) => (
+                          <i key={i} style={{ height: `${Math.max(8, (n / top) * 100)}%` }} className={n ? "on" : ""} title={`${n}`} />
+                        ))}
+                      </span>
+                      <small className="tnum">
+                        {tip.stalls}
+                        {tip.today ? ` · ${t("{n} today", { n: tip.today })}` : ""}
+                      </small>
+                    </td>
+                    <td className="num tnum">
+                      {fmtInr(tip.idle_cost)}
+                      {!tip.idle_cost && <small className="why0">{t("part reached the bay in minutes")}</small>}
+                    </td>
+                    <td className="num tnum">
+                      +{tip.keep_more}
+                      <small>
+                        {t("keep {n}", { n: tip.suggested })} ·{" "}
+                        <button className="link-btn" onClick={() => setWhy(why === tip.part_no ? null : tip.part_no)} aria-expanded={why === tip.part_no}>
+                          {t("Why {n}?", { n: tip.keep_more })}
+                        </button>
+                      </small>
+                    </td>
+                    <td className="num tnum">{fmtInr(tip.stock_cost)}</td>
+                    <td className="act">
+                      {done ? (
+                        <span className="tip-done">
+                          {tip.ordered.how === "transfer"
+                            ? t("{n} coming from {source}", { n: tip.ordered.qty, source: tip.ordered.source })
+                            : t("{n} ordered from {source}", { n: tip.ordered.qty, source: tip.ordered.source })}
+                          <br />
+                          {arrivalLabel(tip.ordered.arrives_at, t, lang)}
+                        </span>
+                      ) : (
+                        <button className="btn btn-secondary btn-sm" onClick={() => order(tip)} disabled={busy === tip.part_no}>
+                          {busy === tip.part_no && <span className="spinner" />}
+                          {t("Order {n}", { n: tip.keep_more })}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                  {why === tip.part_no && (
+                    <tr className="osheet-why">
+                      <td />
+                      <td colSpan={9}>
+                        <div className="shelf-why">
+                          <span>{tip.formula}.</span>
+                          <span>{tip.cost_formula}.</span>
+                          {!tip.idle_cost && (
+                            <span>{t("₹0 idle: the part reached the bay within minutes, so no bay hours were lost. It is still suggested because the shelf ran out and a car had to wait for it.")}</span>
+                          )}
+                          <span>
+                            {tip.today
+                              ? t("From {n} stalls since {date}: {h} demo history, {d} today", { n: tip.stalls, date: shortDate(tip.since, lang), h: tip.history, d: tip.today })
+                              : t("From {n} stalls since {date} (demo history)", { n: tip.stalls, date: shortDate(tip.since, lang) })}
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              );
+            })}
+            {!q.loading && !shown.length && (
+              <tr>
+                <td colSpan={10} className="empty-line">
+                  {tips.length ? t("No stocking tip matches “{q}” at this store", { q: query }) : t("No stalls in the last 30 days.")}
+                </td>
+              </tr>
+            )}
+          </tbody>
+          {picked.length > 0 && (
+            <tfoot>
+              <tr>
+                <td colSpan={8}>
+                  {picked.length === 1 ? t("1 line selected") : t("{n} lines selected", { n: picked.length })} · <span className="tnum">{fmtInr(picked.reduce((a, x) => a + x.stock_cost, 0))}</span>{" "}
+                  <small className="subtle">{t("Each line goes to the cheapest source: a transfer from a sister store, or a supplier order.")}</small>
+                </td>
+                <td className="num tnum">
+                  <strong>{fmtInr(picked.reduce((a, x) => a + x.stock_cost, 0))}</strong>
+                </td>
+                <td className="act">
+                  <button className="btn btn-primary btn-sm" onClick={() => setRequest({ lines: picked, results: {} })} disabled={!!busy}>
+                    {picked.length === 1 ? t("Order 1 line") : t("Order {n} lines", { n: picked.length })}
+                  </button>
+                </td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      )}
+      {compact && !!costTotal && (
         <p className="subtle shelf-foot">
           {t("Ordering everything above costs {cost} once.", {
             cost: fmtInr(costTotal),
@@ -1323,11 +1976,149 @@ function StockingTips({ user, notify, compact = false, initialQuery = "" }) {
   );
 }
 
+/** A transfer slip, as the sending store's counter prints it: part, from, to, RO, with barcodes. */
+function TransferSlip({ x, onClose }) {
+  const { t } = useT();
+  useEffect(() => {
+    const esc = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [onClose]);
+  const print = () => {
+    document.body.classList.add("printing-slip");
+    window.print();
+    document.body.classList.remove("printing-slip");
+  };
+  return (
+    <div className="slip-scrim" onClick={onClose}>
+      <div className="slip" role="dialog" aria-label={t("Transfer slip")} onClick={(e) => e.stopPropagation()}>
+        <header>
+          <strong>{t("Transfer slip")}</strong>
+          <span className="tnum">
+            RO {x.ro_id} · {new Date(x.arrived_at || x.arrives_at).toLocaleDateString([], { day: "numeric", month: "short" })}
+          </span>
+        </header>
+        <dl>
+          <dt>{t("From")}</dt>
+          <dd>{x.source}</dd>
+          <dt>{t("To")}</dt>
+          <dd>{x.to}</dd>
+          <dt>{t("Part")}</dt>
+          <dd>
+            {x.part_name} <span className="mono">{x.part_no}</span>
+          </dd>
+          <dt>{t("Qty")}</dt>
+          <dd className="tnum">1</dd>
+          <dt>{t("For")}</dt>
+          <dd>
+            RO {x.ro_id} · {x.customer} · {x.vehicle}
+            {x.bay ? ` · ${x.bay}` : ""}
+          </dd>
+          <dt>{t("Approved")}</dt>
+          <dd>{x.approved_by}</dd>
+          <dt>{x.arrived_at ? t("Received") : t("Due")}</dt>
+          <dd className="tnum">{fmtTime(x.arrived_at || x.arrives_at)}</dd>
+        </dl>
+        <div className="slip-codes">
+          <Barcode value={x.part_no} height={40} />
+          <Barcode value={`RO ${x.ro_id}`} height={40} />
+        </div>
+        <footer>
+          <button className="btn btn-ghost" onClick={onClose}>
+            {t("Close")}
+          </button>
+          <button className="btn btn-primary" onClick={print}>
+            {t("Print slip")}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+/** Parts coming in for cars today: from a sister store or a supplier, with a slip for each. */
+function TransfersIn({ user }) {
+  const { t } = useT();
+  const q = usePolling(() => (user ? api.sourcing(user.store_id) : null), 8000, [user?.store_id]);
+  const [slip, setSlip] = useState(null);
+  const lines = (q.data || []).flatMap((p) =>
+    (p.chosen || []).map((o) => ({
+      key: o.order_key || `${p.plan_id}-${o.part_no}`,
+      ro_id: p.stall?.ro_id,
+      customer: p.stall?.customer_name,
+      vehicle: p.stall?.vehicle_label,
+      bay: o.delivered_to || p.stall?.bay,
+      to: p.stall?.store_name,
+      source: o.source,
+      sister: o.source_type === "sister_store",
+      part_no: o.part_no,
+      part_name: o.part_name,
+      arrives_at: o.arrives_at,
+      arrived_at: o.arrived_at,
+      held: p.held,
+      approved_by: p.approved_by,
+    })),
+  );
+  if (!lines.length) return null;
+  return (
+    <section>
+      <div className="section-head">
+        <h2 className="section-title">{t("Parts coming in")}</h2>
+        <small className="subtle">{lines.length === 1 ? t("1 line today") : t("{n} lines today", { n: lines.length })}</small>
+      </div>
+      <table className="stock">
+        <thead>
+          <tr>
+            <th>{t("RO")}</th>
+            <th>{t("Part")}</th>
+            <th>{t("From")}</th>
+            <th>{t("Status")}</th>
+            <th>{t("Approved by")}</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {lines.map((x) => (
+            <tr key={x.key}>
+              <td className="tnum">
+                {x.ro_id} <small>{x.customer}</small>
+              </td>
+              <td>
+                {x.part_name} <span className="mono">{x.part_no}</span>
+              </td>
+              <td>{x.source}</td>
+              <td>
+                {x.arrived_at ? (
+                  <span><i className="sq sq-ok" /> {t("At {bay} {time}", { bay: x.bay || "", time: fmtTime(x.arrived_at) })}</span>
+                ) : x.held ? (
+                  <span><i className="sq sq-wait" /> {t("Held for the customer's OK")}</span>
+                ) : (
+                  <span><i className="sq sq-info" /> {t("ETA {time}", { time: fmtTime(x.arrives_at) })}</span>
+                )}
+              </td>
+              <td>{x.approved_by}</td>
+              <td className="act">
+                {x.sister && (
+                  <button className="btn btn-ghost btn-sm" onClick={() => setSlip(x)}>
+                    {t("Slip")}
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {slip && <TransferSlip x={slip} onClose={() => setSlip(null)} />}
+    </section>
+  );
+}
+
 function Parts({ user, notify, compact, focus, onClear }) {
   const stallsQ = usePolling(api.stalls, 10000);
   return (
     <div className="stack">
       <StockingTips user={user} notify={notify} compact={compact} initialQuery={focus} />
+      <TransfersIn user={user} />
       <Stock focus={focus} onClear={onClear} />
       <NightCheck warnings={stallsQ.data?.night_warnings || []} onRun={stallsQ.refresh} notify={notify} />
     </div>
@@ -1362,11 +2153,21 @@ function ReportsTab({ user, notify, sub, setSub, compact, onOpenPart }) {
 
 /* ------------------------------------------------------------------ app */
 
-function Today({ inboxQ, notify, user }) {
+function Today({ inboxQ, notify, user, onOpenCustomer }) {
+  // Every store's manager gets their own floor and dispatch board
+  const planQ = usePolling(() => (user?.store_id ? api.schedule(user.store_id) : null), 8000, [user?.store_id]);
+  const board = !!user?.store_id;
   return (
     <div className="stack">
       <NeedsYou inboxQ={inboxQ} notify={notify} manager={user?.name} />
-      {user?.store_id === 1 && <MovingScreen notify={notify} embedded />}
+      <div className={board ? "today-grid" : ""}>
+        {board && (
+          <div className="today-main">
+            <MovingScreen key={user.store_id} storeId={user.store_id} notify={notify} embedded onOpenCustomer={onOpenCustomer} />
+          </div>
+        )}
+        <TodaySide inboxQ={inboxQ} plan={planQ.data} />
+      </div>
     </div>
   );
 }
@@ -1382,7 +2183,7 @@ const TAB_ALIAS = {
 };
 
 export default function ManagerApp({ id }) {
-  const { t: tr } = useT();
+  const { t: tr, lang } = useT();
   const { user, error } = useSignedIn(api, id, "manager");
   const [notify, toast] = useToast();
   const [tab, setTabRaw] = useState("today");
@@ -1391,9 +2192,13 @@ export default function ManagerApp({ id }) {
   // Narrow (the Live view's middle panel): short versions; Expand shows the full ones
   const appRef = useRef(null);
   const [compact, setCompact] = useState(false);
+  const [narrow, setNarrow] = useState(false); // under ~900 px: one-line header and tabs, no rail or search
   useEffect(() => {
     if (!appRef.current) return undefined;
-    const ro = new ResizeObserver(([e]) => setCompact(e.contentRect.width <= 820));
+    const ro = new ResizeObserver(([e]) => {
+      setCompact(e.contentRect.width <= 820);
+      setNarrow(e.contentRect.width < 900);
+    });
     ro.observe(appRef.current);
     return () => ro.disconnect();
   }, [user]);
@@ -1410,86 +2215,81 @@ export default function ManagerApp({ id }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const inboxQ = usePolling(() => (user ? api.inbox() : null), user ? 3000 : 0, [user?.id]);
   const custQ = usePolling(() => (user ? api.managerCustomers() : null), user ? 5000 : 0, [user?.id]);
-  const now = useNow(1000);
   const statusQ = usePolling(api.status, 15000);
+  const shopNow = useShopClock();
   const status = statusQ.data;
-  // Demo: move the shop clock ahead to show a reminder or a call task falling due
-  async function advance() {
-    try {
-      const res = await api.advanceClock(15);
-      statusQ.refresh();
-      const nudged = res.reminders.filter((r) => r.startsWith("nudged")).length;
-      const calls = res.reminders.filter((r) => r.startsWith("call task")).length;
-      notify(
-        nudged || calls
-          ? [nudged && tr("{n} reminder(s) sent", { n: nudged }), calls && tr("{n} call task(s) for you", { n: calls })].filter(Boolean).join(" · ")
-          : tr("Shop clock moved 15 min ahead"),
-        nudged || calls ? "warn" : "success",
-      );
-    } catch (err) {
-      notify(err.message, "error");
-    }
-  }
   const pendingCount = inboxQ.data?.pending?.length || 0;
   const escCount = (custQ.data || []).filter((c) => c.escalation).length;
 
-  // A new request or escalation while you look elsewhere: tell the manager.
-  const seen = useRef({ p: null, e: null });
-  useEffect(() => {
-    const newRequest = seen.current.p !== null && pendingCount > seen.current.p;
-    const newEscalation = seen.current.e !== null && escCount > seen.current.e;
-    if (newRequest) notify(tr("New request waiting for your decision"), "warn");
-    if (newEscalation) notify(tr("A customer wants to talk to a person"), "warn");
-    if (newRequest || newEscalation) chime("alert");
-    seen.current = {
-      p: inboxQ.data ? pendingCount : seen.current.p,
-      e: custQ.data ? escCount : seen.current.e,
-    };
-  }, [pendingCount, escCount, inboxQ.data, custQ.data, notify]); // eslint-disable-line react-hooks/exhaustive-deps
+  // What happened, as it happens: toasts and the bell
+  const feed = useFeed(user, inboxQ, custQ);
+  const [custOpen, setCustOpen] = useState(null);
+  const openCustomer = (ro) => {
+    setCustOpen({ ro, n: Date.now() });
+    setTab("customers");
+  };
+  const goTo = (x) => {
+    if (x.ro) openCustomer(x.ro);
+    else if (x.go) setTab(x.go);
+  };
 
+  // Counts that mean something: decisions waiting, cars still in the shop, part lines to order
+  const planQ = usePolling(() => (user ? api.schedule(user.store_id) : null), user ? 10000 : 0, [user?.store_id]);
+  const stockQ = usePolling(() => (user ? api.stocking(user.store_id, 20) : null), user ? 30000 : 0, [user?.store_id]);
+  const openRos = (custQ.data || []).filter((c) => c.status !== "completed").length;
+  const toOrder = (stockQ.data || []).filter((x) => !(x.ordered && x.ordered.qty >= x.keep_more)).length;
   const tabs = [
-    { id: "today", label: "Today", count: pendingCount },
-    { id: "customers", label: "Customers", count: escCount },
-    { id: "parts", label: "Parts" },
+    { id: "today", label: "Today", count: pendingCount, countLabel: "decisions waiting", urgent: true },
+    { id: "customers", label: "Customers", count: openRos, countLabel: "open ROs", urgent: escCount > 0 },
+    { id: "parts", label: "Parts", count: toOrder, countLabel: "lines to order" },
     { id: "reports", label: "Reports" },
   ];
 
   if (error) return <SignInError error={error} />;
-  const shopNow = new Date(now + (status?.shop_offset_seconds || 0) * 1000);
+  const plan = planQ.data;
+  const ends = (plan?.techs || []).map((x) => new Date(x.shift_end).getTime()).filter(Boolean);
+  const closeAt = ends.length ? new Date(Math.max(...ends)) : null;
+  // The mini floor: what the car in each bay needs right now
+  const custBy = Object.fromEntries((custQ.data || []).map((c) => [c.ro_id, c]));
+  const floor = (plan?.bays || []).map((b) => {
+    const t0 = shopNow.getTime();
+    const j = (plan.jobs || []).find((x) => x.bay_id === b.id && inBayNow(x, t0));
+    const c = j && custBy[j.ro_id];
+    if (!j) return { id: b.id, name: b.name, tone: "idle", label: "Free" };
+    const tone = c?.flags?.includes("needs_ok") ? "ask" : c?.flags?.includes("waiting_part") ? "part" : c?.delayed ? "late" : "ok";
+    const label = { ask: "Needs approval", part: "Waiting on a part", late: "Past its promise", ok: "Working" }[tone];
+    return { id: b.id, name: b.name, tone, label, who: j.customer };
+  });
 
   return (
-    <div className="role-app mgr-app" ref={appRef}>
+    <div className={`role-app mgr-app ${narrow ? "is-narrow" : "has-rail"}`} ref={appRef}>
+      {!narrow && <Rail
+        tabs={tabs}
+        tab={tab}
+        onTab={(id) => {
+          setPartFocus("");
+          setTab(id);
+        }}
+        floor={floor}
+      />}
+      <div className="mgr-body">
       <div className="mgr-top">
-        <RoleBar user={user}>
-          <span className="store-clock">
-            <span className="live-dot" /> {fmtTime(shopNow)}
-            {status?.shop_clock_shifted && <small> {tr("demo time")}</small>}
-            {status?.demo_mode && (
-              <button className="btn btn-ghost btn-sm clock-jump" onClick={advance} title={tr("Demo: move the shop clock 15 minutes ahead")}>
-                +15 min
-              </button>
-            )}
-          </span>
-        </RoleBar>
-        <nav className="mgr-tabs" aria-label="Sections">
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              className={`mgr-tab ${tab === t.id ? "active" : ""}`}
-              onClick={() => {
-                setPartFocus("");
-                setTab(t.id);
-              }}
-            >
-              {tr(t.label)}
-              {t.count > 0 && <span className="count">{t.count}</span>}
-            </button>
-          ))}
-        </nav>
+        {narrow ? (
+          <CompactBar user={user} shopNow={shopNow} feed={feed} onGo={goTo} tabs={tabs} tab={tab} onTab={(id) => { setPartFocus(""); setTab(id); }} />
+        ) : (
+          <TopBar user={user} shopNow={shopNow} closeAt={closeAt} feed={feed} onGo={goTo} customers={custQ.data || []} onOpenCustomer={openCustomer} />
+        )}
       </div>
       <main className="mgr-main">
-        {tab === "today" && <Today inboxQ={inboxQ} notify={notify} user={user} />}
-        {tab === "customers" && <Customers custQ={custQ} notify={notify} />}
+        <header className="page-title">
+          <h1>{tr(tabs.find((x) => x.id === tab)?.label || "")}</h1>
+          <span className="meta-line">
+            {shopNow.toLocaleDateString(lang === "en" ? [] : `${lang}-IN`, { weekday: "short", day: "numeric", month: "short" })}
+            {user?.title ? ` · ${user.title.split(" · ").slice(-1)[0]}` : ""}
+          </span>
+        </header>
+        {tab === "today" && <Today inboxQ={inboxQ} notify={notify} user={user} onOpenCustomer={openCustomer} />}
+        {tab === "customers" && <Customers custQ={custQ} notify={notify} openRo={custOpen} now={shopNow.getTime()} />}
         {tab === "parts" && <Parts user={user} notify={notify} compact={compact} focus={partFocus} onClear={() => setPartFocus("")} />}
         {tab === "reports" && (
           <ReportsTab
@@ -1505,6 +2305,9 @@ export default function ManagerApp({ id }) {
           />
         )}
       </main>
+      {window.self !== window.top && <Ticker />}
+      </div>
+      <Toasts feed={feed} onGo={goTo} />
       {toast}
     </div>
   );

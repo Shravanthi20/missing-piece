@@ -2,22 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmtTime } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
-import { chime } from "../components/sound.js";
 import { AppSetup, RoleBar, SignInError, useMedia, usePwa, useSignedIn, useToast } from "./shell.jsx";
 import { LANGS, useT } from "./i18n.jsx";
-
-const STATE = {
-  on_shelf: { label: "On the shelf", tone: "ok" },
-  finding: { label: "Finding it…", tone: "ai" },
-  waiting_approval: { label: "Waiting for approval", tone: "wait" },
-  coming: { label: "On the way", tone: "ok" },
-  held: { label: "Held", tone: "wait" },
-  no_source: { label: "No source yet", tone: "bad" },
-  manager: { label: "Manager on it", tone: "wait" },
-  ask: { label: "Waiting for the customer", tone: "wait" },
-  stuck: { label: "Stuck", tone: "bad" },
-  delivered: { label: "Delivered", tone: "ok" },
-};
+import { AnimatePresence, motion } from "motion/react";
+import { AllInPlace, PartIcon } from "../components/Art.jsx";
+import { useBanners, useShopOffset } from "../components/Phone.jsx";
+import BayDisplay, { AT_BAY, BayCar, FitTick, StatePill, finished, noticeText, pickNow, workOf } from "./TechBay.jsx";
 
 // What the manager chose when no store or supplier has the part
 const NO_SOURCE_SUB = {
@@ -28,9 +18,9 @@ const NO_SOURCE_SUB = {
   self: "{by} is getting it another way · update by {time}",
 };
 
-function PartRow({ p }) {
+function PartRow({ p, onFit }) {
   const { t, part } = useT();
-  const s = STATE[p.state] || { label: p.state, tone: "" };
+  const [busy, setBusy] = useState(false);
   let sub = "";
   if (p.state === "coming")
     sub = t("From {source}", { source: p.source }) + (p.arrives_at ? ` · ${t("arrives {time}", { time: fmtTime(p.arrives_at) })}` : ` · ${t("time to confirm")}`);
@@ -40,6 +30,7 @@ function PartRow({ p }) {
         ? t("{store} has its last one: asking {who}", { store: p.waiting.store, who: p.waiting.who })
         : t("{who} is deciding", { who: p.waiting.who });
   if (p.state === "delivered") sub = t("Delivered to {bay} · {time}", { bay: p.delivered_to, time: fmtTime(p.arrived_at) });
+  if (p.fitted) sub = t("Fitted by {name} · {time}", { name: p.fitted_by, time: fmtTime(p.fitted_at) });
   if (p.state === "finding") sub = t("Searching sister stores and suppliers");
   if (p.state === "held")
     sub = t("At {source}, not shipped · {n} min", { source: p.source, n: p.waiting_minutes ?? 0 });
@@ -49,27 +40,33 @@ function PartRow({ p }) {
   if ((p.state === "no_source" || p.state === "manager") && p.follow_up)
     sub = t(NO_SOURCE_SUB[p.follow_up.choice] || "No store or supplier has it", { by: p.follow_up.by, time: fmtTime(p.follow_up.due_at) });
   return (
-    <li className={`tpart tpart-${s.tone}`}>
-      <span className="tpart-dot" aria-hidden="true">
-        {p.state === "finding" ? <span className="spinner" /> : ["waiting_approval", "held", "no_source", "manager", "stuck", "ask"].includes(p.state) ? <Icon.Clock width={14} height={14} /> : <Icon.Check width={14} height={14} />}
-      </span>
+    <li className={`tpart ${p.fitted ? "fitted" : ""}`}>
+      <FitTick p={p} busy={busy || !onFit} onFit={async (x, v) => { setBusy(true); await onFit?.(x, v); setBusy(false); }} />
       <span className="tpart-text">
         <strong>
-          {part(p.category || p.name)} {p.part_no && <code className="pno">{p.part_no}</code>}
+          <PartIcon part={p.category || p.name} size={15} /> {part(p.category || p.name)} {p.part_no && <code className="pno">{p.part_no}</code>}
         </strong>
         {sub && <small>{sub}</small>}
       </span>
-      <span className={`pill pill-${s.tone}`}>{t(s.label)}</span>
+      <StatePill p={p} />
     </li>
   );
 }
 
+
+/** "Brake pads are on the way", "Water pump is on the way": sentence case, and the verb agrees. */
+export const onTheWay = (name, t) => {
+  const text = name ? name.charAt(0).toUpperCase() + name.slice(1).toLowerCase() : "";
+  return /s$/i.test(name) ? t("{part} are on the way", { part: text }) : t("{part} is on the way", { part: text });
+};
 /** What happened to the reported parts: on the shelf here (set aside), or being found. */
 function reportMessage(res, cats, t, part) {
   const onShelf = new Set((res?.parts || []).filter((p) => p.state === "on_shelf").map((p) => p.category));
-  const shelf = cats.filter((c) => onShelf.has(c));
-  const finding = cats.filter((c) => !onShelf.has(c));
-  const msgs = shelf.map((c) => t("{part} is on the shelf: set aside for this job", { part: part(c) }));
+  const inHand = new Set(res?.already_in_hand || []);
+  const shelf = cats.filter((c) => onShelf.has(c) && !inHand.has(c));
+  const finding = cats.filter((c) => !onShelf.has(c) && !inHand.has(c));
+  const msgs = [...inHand].map((c) => t("{part}: Missing Piece is already on it", { part: part(c) }));
+  msgs.push(...shelf.map((c) => t("{part} is on the shelf: set aside for this job", { part: part(c) })));
   if (finding.length === 1) msgs.push(t("{part} logged. Missing Piece is finding it", { part: part(finding[0]) }));
   if (finding.length > 1) msgs.push(t("{n} parts logged. Missing Piece is finding them", { n: finding.length }));
   return msgs.join(" · ");
@@ -94,10 +91,15 @@ function useRecorder(onAutoStop) {
   const [seconds, setSeconds] = useState(0);
   const rec = useRef(null);
   const timer = useRef(null);
+  const analyser = useRef(null); // the live level of the mic, for the waveform
+  const audio = useRef(null);
 
   const cleanup = () => {
     clearInterval(timer.current);
     rec.current?.stream.getTracks().forEach((tr) => tr.stop());
+    audio.current?.close().catch(() => {});
+    audio.current = null;
+    analyser.current = null;
   };
   useEffect(() => cleanup, []);
 
@@ -107,6 +109,18 @@ function useRecorder(onAutoStop) {
     const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"].find(
       (m) => window.MediaRecorder?.isTypeSupported?.(m),
     );
+    try {
+      const ac = new (window.AudioContext || window.webkitAudioContext)();
+      const an = ac.createAnalyser();
+      an.fftSize = 256; // bins of about 190 Hz: the bars cover the voice range
+      an.smoothingTimeConstant = 0.6;
+      ac.createMediaStreamSource(stream).connect(an);
+      ac.resume?.(); // created after the mic prompt, so it may start suspended
+      audio.current = ac;
+      analyser.current = an;
+    } catch {
+      /* no waveform, the recording still works */
+    }
     const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
     const chunks = [];
     mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
@@ -135,7 +149,40 @@ function useRecorder(onAutoStop) {
     return out;
   }
 
-  return { recording, seconds, start, stop };
+  return { recording, seconds, start, stop, analyser };
+}
+
+/** Bars that follow the voice while recording, and shimmer while the words are being read. */
+function Waveform({ analyser, active, thinking }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!active || !ref.current) return undefined;
+    const bars = [...ref.current.children];
+    const data = new Uint8Array(128);
+    const mid = (bars.length - 1) / 2;
+    let raf;
+    const draw = () => {
+      const an = analyser.current;
+      if (an) {
+        an.getByteFrequencyData(data);
+        bars.forEach((b, i) => {
+          const v = data[1 + Math.round(Math.abs(i - mid))] / 255;
+          b.style.transform = `scaleY(${0.1 + v * 0.9})`;
+        });
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    draw();
+    return () => {
+      cancelAnimationFrame(raf);
+      bars.forEach((b) => (b.style.transform = ""));
+    };
+  }, [active, analyser]);
+  return (
+    <div className={`vwave ${active ? "on" : ""} ${thinking ? "thinking" : ""}`} ref={ref} aria-hidden="true">
+      {Array.from({ length: 23 }, (_, i) => <i key={i} style={{ animationDelay: `${(i % 6) * 0.08}s` }} />)}
+    </div>
+  );
 }
 
 const SPEECH_LANGS = [{ code: "unknown", label: "Auto" }, ...LANGS.map((l) => ({ code: l.speech, label: l.label }))];
@@ -145,9 +192,9 @@ const SPEECH_LANGS = [{ code: "unknown", label: "Auto" }, ...LANGS.map((l) => ({
  * named come back as a list. Each part can be approved or re-recorded on its own, or all at once.
  * Approved parts are logged through the same report as a picked part.
  */
-function VoicePanel({ job, enabled, onLogged, notify }) {
+function VoicePanel({ job, enabled, hold = false, clip = null, onLogged, notify }) {
   const { t, part, speech } = useT();
-  const [lang, setLang] = useState(speech);
+  const [lang, setLang] = useState(clip?.lang || speech);
   const [phase, setPhase] = useState("idle"); // idle | recording | thinking | review
   const [heard, setHeard] = useState(null); // { transcript, english, language_code, read_by }
   const [items, setItems] = useState([]); // { key, category, heard, fits, already, status: new|logging|logged }
@@ -201,6 +248,54 @@ function VoicePanel({ job, enabled, onLogged, notify }) {
   }
   stopRef.current = finish;
 
+  // Hold to speak: recording starts as the sheet opens and stops when the finger lifts
+  const held = useRef(hold);
+  useEffect(() => {
+    if (!hold || !enabled) return undefined;
+    const up = () => {
+      if (!held.current) return;
+      held.current = false;
+      stopRef.current?.();
+    };
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    begin().then(() => !held.current && stopRef.current?.());
+    return () => {
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A stored recording (the Live view's demo plays one): heard and read exactly like a spoken one
+  const clipSent = useRef(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!clip?.url || clipSent.current === clip.url) return;
+    clipSent.current = clip.url; // once per clip, even when an effect runs twice
+    (async () => {
+      setPhase("thinking");
+      try {
+        new Audio(clip.url).play().catch(() => {}); // the room hears what Ravi says, where the browser allows it
+        const blob = await (await fetch(clip.url)).blob();
+        const audio_b64 = await blobToBase64(blob);
+        const mime = /^audio\/(webm|ogg|mp4)/.test(blob.type) ? blob.type : "audio/wav";
+        const res = await api.techVoice({ ro_id: job.ro_id, audio_b64, mime, language: clip.lang || lang });
+        if (alive.current) apply(res);
+      } catch (err) {
+        if (alive.current) {
+          notify(err.message, "error");
+          setPhase("idle");
+        }
+      }
+    })();
+  }, [clip?.url]); // eslint-disable-line react-hooks/exhaustive-deps
+
   async function sendTyped(e) {
     e.preventDefault();
     if (!typed.trim()) return;
@@ -248,6 +343,7 @@ function VoicePanel({ job, enabled, onLogged, notify }) {
 
       {phase !== "review" && (
         <div className="voice-stage">
+          <Waveform analyser={recorder.analyser} active={phase === "recording"} thinking={phase === "thinking"} />
           <button
             className={`mic ${phase === "recording" ? "on" : ""}`}
             onClick={() => (phase === "recording" ? finish() : begin(retryKey))}
@@ -260,7 +356,7 @@ function VoicePanel({ job, enabled, onLogged, notify }) {
             {!enabled
               ? t("Voice is off: add SARVAM_API_KEY to backend/.env. You can type below instead.")
               : phase === "recording"
-                ? `${t("Listening… tap to stop")} · 0:${String(recorder.seconds).padStart(2, "0")} / 0:${MAX_SECONDS}`
+                ? `${t(held.current ? "Listening… let go to send" : "Listening… tap to stop")} · 0:${String(recorder.seconds).padStart(2, "0")} / 0:${MAX_SECONDS}`
                 : phase === "thinking"
                   ? t("Reading what you said…")
                   : retryKey
@@ -280,7 +376,9 @@ function VoicePanel({ job, enabled, onLogged, notify }) {
             </p>
           )}
           <small className="voice-by">
-            {heard.read_by === "AI" ? t("Parts read by AI") : t("Parts read by keyword rules")}
+            {heard.read_by === "AI"
+              ? heard.reader ? t("Parts read by AI ({reader})", { reader: heard.reader }) : t("Parts read by AI")
+              : t("Parts read by keyword rules")}
             {heard.language_code && heard.language_code !== "unknown" ? ` · ${heard.language_code}` : ""}
           </small>
         </div>
@@ -288,10 +386,12 @@ function VoicePanel({ job, enabled, onLogged, notify }) {
 
       {items.length > 0 && (
         <ul className="vparts">
-          {items.map((x) => {
+          {items.map((x, i) => {
             const bad = !x.category ? t("Not a part we know") : !x.fits ? t("Doesn't fit this car") : x.already ? t("Already reported") : "";
             return (
-              <li key={x.key} className={`vpart ${x.status} ${bad ? "bad" : ""}`}>
+              <motion.li key={x.key} className={`vpart ${x.status} ${bad ? "bad" : ""}`} initial={{ opacity: 0, scale: 0.7, y: 8 }}
+                         animate={{ opacity: 1, scale: 1, y: 0 }} transition={{ type: "spring", stiffness: 480, damping: 22, delay: i * 0.12 }}>
+                <span className="vpart-icon"><PartIcon part={x.category || x.heard} size={18} /></span>
                 <span className="vpart-text">
                   <strong>{x.category ? part(x.category) : x.heard}</strong>
                   <small>{bad || (x.status === "logged" ? t("Logged") : `“${x.heard}”`)}</small>
@@ -312,7 +412,7 @@ function VoicePanel({ job, enabled, onLogged, notify }) {
                     )}
                   </span>
                 )}
-              </li>
+              </motion.li>
             );
           })}
         </ul>
@@ -349,7 +449,7 @@ function VoicePanel({ job, enabled, onLogged, notify }) {
 
 /* ------------------------------------------------------------------ report sheet */
 
-function ReportSheet({ job, startMode, voiceOn, onClose, onSent, notify }) {
+function ReportSheet({ job, startMode, hold, clip, voiceOn, onClose, onSent, notify }) {
   const { t, part, job: jobName } = useT();
   const [mode, setMode] = useState(startMode);
   const [picked, setPicked] = useState([]);
@@ -394,7 +494,7 @@ function ReportSheet({ job, startMode, voiceOn, onClose, onSent, notify }) {
 
         {mode === "voice" ? (
           <>
-            <VoicePanel job={job} enabled={voiceOn} onLogged={onSent} notify={notify} />
+            <VoicePanel job={job} enabled={voiceOn} hold={hold} clip={clip} onLogged={onSent} notify={notify} />
             <div className="sheet-actions">
               <button className="btn btn-secondary" onClick={onClose}>
                 {t("Done")}
@@ -442,34 +542,51 @@ const PROBLEM = {
   damaged: "{part} for {bay} arrived damaged. Don't fit it: Missing Piece is getting another one.",
 };
 
-/** "Water pump delivered to Bay 3" when a part reaches the bay; a warning when one turns out wrong or damaged. */
-function useDeliveryPing(jobs, notify, pwa) {
+/**
+ * Banners for what happens to my jobs: a part on its way, a part reaching the bay ("Water pump
+ * delivered to Bay 3"), a part that turned out wrong or damaged.
+ */
+function useDeliveryPing(data, banner, pwa) {
+  // Starts once the jobs have loaded: what is there at first is the starting point, not news
+  const loaded = data != null;
+  const jobs = data || [];
   const { t, part } = useT();
   const seen = useRef(null);
   const problems = useRef(null);
+  const coming = useRef(null);
   useEffect(() => {
+    if (!loaded) return;
     const now = jobs.filter((j) => j.problem?.at).map((j) => ({ ...j.problem, bay: j.bay, key: `${j.ro_id}-${j.problem.at}` }));
     if (problems.current) {
       const fresh = now.filter((p) => !problems.current.has(p.key));
-      fresh.forEach((p) => notify(t(PROBLEM[p.problem] || PROBLEM.wrong, { part: part(p.category || p.part_no), bay: p.bay }), "error"));
-      if (fresh.length) chime("alert");
+      fresh.forEach((p) => banner({ tone: "bad", title: t("Don't fit it"), body: t(PROBLEM[p.problem] || PROBLEM.wrong, { part: part(p.category || p.part_no), bay: p.bay }) }));
     }
     problems.current = new Set(now.map((p) => p.key));
-  }, [jobs.map((j) => j.problem?.at || "").join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [jobs.map((j) => j.problem?.at || "").join("|"), loaded]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
+    if (!loaded) return;
+    const now = jobs.flatMap((j) => j.parts.filter((p) => p.state === "coming").map((p) => ({ ...p, ro: j.ro_id, key: `${j.ro_id}-${p.part_no}-${p.arrives_at}` })));
+    if (coming.current) {
+      now.filter((p) => !coming.current.has(p.key)).forEach((p) =>
+        banner({ tone: "ok", title: onTheWay(part(p.category || p.name), t),
+                 body: [`RO #${p.ro}`, t("From {source}", { source: (p.source || "").split(" - ")[0] }), p.arrives_at && t("arrives {time}", { time: fmtTime(p.arrives_at) })].filter(Boolean).join(" · ") }));
+    }
+    coming.current = new Set(now.map((p) => p.key));
+  }, [jobs.map((j) => j.parts.map((p) => `${p.state}${p.arrives_at || ""}`).join()).join("|"), loaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!loaded) return;
     const delivered = jobs.flatMap((j) => j.parts.filter((p) => p.state === "delivered").map((p) => ({ ...p, ro: j.ro_id })));
     const keys = delivered.map((p) => `${p.ro}-${p.part_no}`);
     if (seen.current) {
       const fresh = delivered.filter((p) => !seen.current.has(`${p.ro}-${p.part_no}`));
       fresh.forEach((p) => {
         const msg = t("{part} delivered to {bay}", { part: part(p.category || p.name), bay: p.delivered_to });
-        notify(msg, "success");
+        banner({ tone: "ok", title: msg, body: `RO #${p.ro} · ${t("Ready to fit")}` });
         pwa?.local(msg, `RO #${p.ro}`, `part-${p.ro}`);
       });
-      if (fresh.length) chime("ping");
     }
     seen.current = new Set(keys);
-  }, [jobs.map((j) => j.parts.map((p) => p.state).join()).join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [jobs.map((j) => j.parts.map((p) => p.state).join()).join("|"), loaded]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 /* ------------------------------------------------------------------ hand over a job */
@@ -634,9 +751,11 @@ function HistorySheet({ job, onClose }) {
   );
 }
 
-function JobCard({ job, onReport, onProblem, onHere, onHandOver, onHistory }) {
+function JobCard({ job, onReport, onProblem, onHere, onHandOver, onHistory, onFit, onDone }) {
   const { t, part, job: jobName } = useT();
   const [busy, setBusy] = useState(false);
+  const piece = job.plan?.jobs?.find((x) => !x.done_at);
+  const canFinish = !!(piece && onDone && job.parts.every((p) => p.fitted));
   const report = async (problem) => {
     setBusy(true);
     await onProblem(job, problem);
@@ -655,7 +774,7 @@ function JobCard({ job, onReport, onProblem, onHere, onHandOver, onHistory }) {
           {job.delayed && <s>{fmtTime(job.promised_at)}</s>}
         </span>
       </div>
-      <h3>{jobName(job.job_type)}</h3>
+      <h3>{workOf(job, { part, job: jobName })}</h3>
       <p className="tjob-car">
         {job.customer} · {job.vehicle}
         {job.vin && <code className="pno">VIN …{job.vin.slice(-8)}</code>}
@@ -688,6 +807,11 @@ function JobCard({ job, onReport, onProblem, onHere, onHandOver, onHistory }) {
           {t("{by} decided not to go ahead with the {part}. Don't fit it.", { by: job.skipped.by, part: part(job.skipped.parts[0]).toLowerCase() })}
         </div>
       )}
+      {canFinish && (
+        <button className="btn btn-primary tjob-done" disabled={busy} onClick={async () => { setBusy(true); await onDone(job, piece.idx, true); setBusy(false); }}>
+          <Icon.Check width={18} height={18} /> {job.next_with ? t("Done · car goes to {name}", { name: job.next_with.tech }) : t("Job done")}
+        </button>
+      )}
       {gettingIt && (
         <div className="tjob-problem">
           <span className="subtle">{t("Did the part reach your bay?")}</span>
@@ -696,19 +820,24 @@ function JobCard({ job, onReport, onProblem, onHere, onHandOver, onHistory }) {
           </button>
         </div>
       )}
-      {job.stage === "delivered" && extra[0] && (
+      {job.stage === "delivered" && extra[0] && !extra.every((p) => p.fitted) && (
         <>
           <div className="tjob-banner ok">
             <Icon.Check width={16} height={16} /> {t("{part} delivered to {bay}. Ready to fit.", { part: part(extra[0].category || extra[0].name), bay: extra[0].delivered_to })}
           </div>
-          <div className="tjob-problem">
+          <div className="tjob-problem tjob-problem-choices">
             <span className="subtle">{t("Something wrong with it?")}</span>
-            <button className="btn btn-ghost" disabled={busy} onClick={() => report("wrong")}>
-              {t("Wrong part")}
-            </button>
-            <button className="btn btn-ghost" disabled={busy} onClick={() => report("damaged")}>
-              {t("Damaged")}
-            </button>
+            <div className="tjob-problem-btns">
+              <button className="btn btn-secondary" disabled={busy} onClick={() => report("wrong")}>
+                {t("Wrong part")}
+              </button>
+              <button className="btn btn-secondary" disabled={busy} onClick={() => report("damaged")}>
+                {t("Damaged")}
+              </button>
+              <button className="btn btn-secondary" disabled={busy} onClick={() => report("wrong")}>
+                {t("Doesn't fit")}
+              </button>
+            </div>
           </div>
         </>
       )}
@@ -740,7 +869,7 @@ function JobCard({ job, onReport, onProblem, onHere, onHandOver, onHistory }) {
               })}
         </div>
       ))}
-      {job.parts.length > 0 && <ul className="tparts">{job.parts.map((p) => <PartRow key={`${p.part_no}-${p.state}`} p={p} />)}</ul>}
+      {job.parts.length > 0 && <ul className="tparts">{job.parts.map((p) => <PartRow key={`${p.part_no}-${p.state}`} p={p} onFit={(x, v) => onFit(job, x, v)} />)}</ul>}
       {job.notes.length > 0 && (
         <p className="tjob-note">
           “{job.notes[job.notes.length - 1].text}” <small>{job.notes[job.notes.length - 1].at}</small>
@@ -755,9 +884,6 @@ function JobCard({ job, onReport, onProblem, onHere, onHandOver, onHistory }) {
         </button>
       </div>
       <div className="tjob-more">
-        <button className="btn btn-ghost" onClick={() => onHistory(job)}>
-          <Icon.Clock width={16} height={16} /> {t("History")}
-        </button>
         <button className="btn btn-ghost" onClick={() => onHandOver(job)}>
           <Icon.Reset width={16} height={16} /> {t("Hand over")}
         </button>
@@ -766,44 +892,37 @@ function JobCard({ job, onReport, onProblem, onHere, onHandOver, onHistory }) {
   );
 }
 
-/** A job that just came over from another technician: a toast, a chime, and a phone notification if the app is in the background. */
-function useHandoverPing(jobs, notify, pwa) {
+/** A job that just came over from another technician: a banner, and a phone notification if the app is in the background. */
+function useHandoverPing(data, banner, pwa) {
+  // Starts once the jobs have loaded: what is there at first is the starting point, not news
+  const loaded = data != null;
+  const jobs = data || [];
   const { t, job: jobName } = useT();
   const seen = useRef(null);
   const key = jobs.map((j) => (j.handover ? `${j.ro_id}:${j.handover.id}` : "")).join("|");
   useEffect(() => {
+    if (!loaded) return;
     const now = jobs.filter((j) => j.handover).map((j) => ({ j, k: `${j.ro_id}:${j.handover.id}` }));
     if (seen.current) {
       const fresh = now.filter((x) => !seen.current.has(x.k));
       fresh.forEach(({ j }) => {
         const msg = t("New job from {name}: RO #{ro} · {job}", { name: j.handover.from, ro: j.ro_id, job: jobName(j.job_type) });
-        notify(msg, "info");
+        banner({ tone: "ok", title: t("New job from {name}", { name: j.handover.from }), body: msg });
         pwa.local(t("New job from {name}", { name: j.handover.from }), msg, `handover-${j.ro_id}`);
       });
-      if (fresh.length) chime("ping");
     }
     seen.current = new Set(now.map((x) => x.k));
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, loaded]); // eslint-disable-line react-hooks/exhaustive-deps
 }
-
-const STAGE_PILL = {
-  finding: ["Finding it…", "ai"],
-  waiting_approval: ["Waiting for approval", "wait"],
-  stuck: ["Stuck", "bad"],
-  no_source: ["No source yet", "bad"],
-  coming: ["On the way", "ok"],
-  delivered: ["Delivered", "ok"],
-  waiting_customer: ["Waiting for the customer", "wait"],
-};
 
 /**
  * A re-plan moved one of my jobs: the old and new bay and time, and "Got it". The manager sees
  * who hasn't confirmed yet. Shown until confirmed, oldest first.
  */
-function PlanNotices({ items, onAck }) {
-  const { t, job: jobName } = useT();
+function PlanNotices({ items, onAck, jobs = [] }) {
+  const tt = useT();
+  const { t } = tt;
   if (!items.length) return null;
-  const where = (bay, at) => `${bay} · ${fmtTime(at)}`;
   return (
     <section className="tnotices" aria-label={t("Your plan changed")}>
       <div className="tnotices-head">
@@ -817,95 +936,163 @@ function PlanNotices({ items, onAck }) {
         )}
       </div>
       <ul>
-        {items.map((n) => (
-          <li key={n.id} className={`tnotice tnotice-${n.kind}`}>
-            <span className="tnotice-text">
-              <small>
-                RO #{n.ro_id} · {n.customer} · {jobName(n.job_type)}
-              </small>
-              {n.kind === "moved" && (
-                <strong>
-                  <s>{where(n.old_bay, n.old_start)}</s> <span aria-hidden="true">→</span> {where(n.new_bay, n.new_start)}
-                </strong>
-              )}
-              {n.kind === "added" && (
-                <strong>
-                  {t("New for you")}: {where(n.new_bay, n.new_start)}
-                  {n.other_tech ? ` · ${t("was with {name}", { name: n.other_tech })}` : ""}
-                </strong>
-              )}
-              {n.kind === "removed" && (
-                <strong>
-                  {t("Off your list")}
-                  {n.other_tech ? ` · ${t("now with {name}", { name: n.other_tech })}` : ""}
-                </strong>
-              )}
-              <small>{t("Because {why}", { why: t(n.reason) })}</small>
-            </span>
-            <button className="btn btn-secondary" onClick={() => onAck([n.id])}>
-              {t("Got it")}
-            </button>
-          </li>
-        ))}
+        {items.map((n) => {
+          const x = noticeText(n, tt, jobs);
+          return (
+            <li key={n.id} className={`tnotice tnotice-${n.kind}`}>
+              <span className="tnotice-text">
+                <small>{x.what}</small>
+                <strong>{x.change}</strong>
+                {x.keep && <small className="tnotice-keep">{x.keep}</small>}
+                {x.why && <small>{x.why}</small>}
+              </span>
+              <button className="btn btn-secondary" onClick={() => onAck([n.id])}>
+                {t("Got it")}
+              </button>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );
 }
 
-/** The tablet's left column: every job, one row each; tap to open it on the right. */
-function JobList({ jobs, selected, onSelect }) {
-  const { t, job: jobName } = useT();
+const DONE = ["on_shelf", "delivered"];
+
+/** The car in my bay, seen from above, and what it needs as a checklist. */
+function MyBay({ job }) {
+  const { t, part, job: jobName } = useT();
+  if (!job) return null;
   return (
-    <ul className="tlist" role="listbox" aria-label={t("Your jobs")}>
-      {jobs.map((j) => {
-        const pill = STAGE_PILL[j.stage];
-        return (
-          <li key={j.ro_id}>
-            <button className={`tlist-row ${selected === j.ro_id ? "on" : ""}`} role="option" aria-selected={selected === j.ro_id} onClick={() => onSelect(j.ro_id)}>
-              <span className="tlist-top">
-                <strong>{jobName(j.job_type)}</strong>
-                <span className="tjob-time">
-                  <Icon.Clock width={13} height={13} /> {fmtTime(j.pickup_at)}
-                </span>
-              </span>
-              <span className="tlist-sub">
-                RO #{j.ro_id} · {j.bay} · {j.customer}
-              </span>
-              <span className="tlist-tags">
-                {pill && <span className={`pill pill-${pill[1]}`}>{t(pill[0])}</span>}
-                {j.handover && <span className={`pill ${j.handover.seen ? "" : "pill-wait"}`}>{t("Handed over")}</span>}
-                {j.delayed && <span className="pill pill-bad">{t("Late")}</span>}
-              </span>
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+    <section className="mybay" aria-label={t("My bay")}>
+      <div className="mybay-floor">
+        <span className="mybay-bay">{job.bay}</span>
+        <span className="mybay-car"><BayCar vehicle={job.vehicle} parts={job.parts} labels={false} seed={job.ro_id} /></span>
+      </div>
+      <div className="mybay-info">
+        <span className="eyebrow">{t("My bay")} · RO #{job.ro_id}</span>
+        <strong>{workOf(job, { part, job: jobName })}</strong>
+        <small>{job.customer} · {job.vehicle}</small>
+        {job.parts.length > 0 ? (
+          <span className="mybay-sum">
+            {[
+              [job.parts.filter((p) => p.fitted).length, "{n} fitted", "bay"],
+              [job.parts.filter((p) => AT_BAY.includes(p.state) && !p.fitted).length, "{n} at the bay", "bay"],
+              [job.parts.filter((p) => p.state === "coming").length, "{n} on the way", "move"],
+              [job.parts.filter((p) => !AT_BAY.includes(p.state) && p.state !== "coming").length, "{n} waiting", "wait"],
+            ].filter(([n]) => n).map(([n, label, tone]) => <span key={label} className={`pst pst-${tone}`}><i className="pst-dot" />{t(label, { n })}</span>)}
+          </span>
+        ) : (
+          <small className="subtle">{t("Nothing missing so far")}</small>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Every part across my jobs, as one checklist. */
+function PartsTab({ jobs, onFit }) {
+  const { t, job: jobName } = useT();
+  const withParts = jobs.filter((j) => j.parts.length);
+  if (!withParts.length) return <AllInPlace title={t("All parts in place")} sub={t("Nothing is missing on your jobs.")} />;
+  return (
+    <div className="tparts-tab">
+      {withParts.map((j) => (
+        <section key={j.ro_id} className="tparts-group">
+          <h3>RO #{j.ro_id} · {jobName(j.job_type)} <small>{j.customer} · {j.bay}</small></h3>
+          <ul className="tparts">{j.parts.map((p) => <PartRow key={`${p.part_no}-${p.state}`} p={p} onFit={(x, v) => onFit(j, x, v)} />)}</ul>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+/** What the phone told me today, newest first. */
+function MessagesTab({ log, notes, onAck, jobs }) {
+  const { t } = useT();
+  return (
+    <div className="tmsgs">
+      <PlanNotices items={notes} onAck={onAck} jobs={jobs} />
+      {log.length ? (
+        <ul className="tmsg-list">
+          {log.map((m) => (
+            <li key={m.id} className={`tmsg tmsg-${m.tone || "ok"}`}>
+              <i className={`fdot fdot-${m.tone || "ok"}`} />
+              <span><strong>{m.title}</strong>{m.body && <small>{m.body}</small>}</span>
+              <time>{fmtTime(new Date(m.at))}</time>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        !notes.length && <p className="empty">{t("No messages yet. Deliveries and changes to your jobs show here.")}</p>
+      )}
+    </div>
   );
 }
 
 export default function TechApp({ id }) {
-  const { t } = useT();
+  const tt = useT();
+  const { t } = tt;
   const { user, error } = useSignedIn(api, id, "technician");
   const [notify, toast] = useToast();
   const pwa = usePwa();
   const wide = useMedia("(min-width: 768px)");
   const jobsQ = usePolling(() => (user ? api.techJobs() : null), user ? 3000 : 0, [user?.id]);
-  const noticesQ = usePolling(() => (user ? api.techNotices() : null), user ? 4000 : 0, [user?.id]);
+  const noticesQ = usePolling(() => (user ? api.techNotices(true) : null), user ? 4000 : 0, [user?.id]);
   const { data: voiceCfg } = usePolling(api.voiceConfig, 0);
   const [reporting, setReporting] = useState(null);
   const [dropping, setDropping] = useState(null); // { job } (null job = all of them)
   const [history, setHistory] = useState(null);
-  const [selected, setSelected] = useState(null);
   const [away, setAway] = useState(null); // { available, away_reason, away_since } once known
-  useDeliveryPing(jobsQ.data || [], notify, pwa);
-  useHandoverPing(jobsQ.data || [], notify, pwa);
+  const [push, banners] = useBanners();
+  const offset = useRef(0);
+  offset.current = useShopOffset();
+  const [log, setLog] = useState([]);
+  const [unread, setUnread] = useState(0);
+  const [view, setView] = useState("jobs");
+  // The Live view's guided demo brings this phone to the screen that matters for the step
+  useEffect(() => {
+    const on = (e) => {
+      if (e.origin !== window.location.origin) return;
+      if (e.data?.type === "mp-screen" && ["jobs", "parts", "messages"].includes(e.data.screen)) setView(e.data.screen);
+      // ...or plays a stored voice note into the report sheet, as if spoken into the phone
+      if (e.data?.type === "mp-voice" && e.data.ro_id && e.data.url) {
+        setView("jobs");
+        setReporting({ job: { ro_id: e.data.ro_id }, mode: "voice", clip: { url: e.data.url, lang: e.data.lang } });
+      }
+    };
+    window.addEventListener("message", on);
+    return () => window.removeEventListener("message", on);
+  }, []);
+  const banner = useCallback((b) => {
+    push(b);
+    setLog((l) => [{ ...b, id: `${Date.now()}-${Math.random()}`, at: Date.now() + offset.current }, ...l].slice(0, 40));
+    setUnread((n) => n + 1);
+  }, [push]);
+  useDeliveryPing(jobsQ.data, banner, pwa);
+  useHandoverPing(jobsQ.data, banner, pwa);
+  // A re-plan moved one of my jobs: a banner too, not only the card
+  const noteSeen = useRef(null);
+  useEffect(() => {
+    const list = noticesQ.data && noticesQ.data.filter((n) => !n.seen_at);
+    if (!list) return;
+    if (noteSeen.current) {
+      list.filter((n) => !noteSeen.current.has(n.id)).forEach((n) =>
+        banner({
+          tone: "wait",
+          title: t("Your plan changed"),
+          body: (({ what, change }) => `${what} · ${change}`)(noticeText(n, tt, jobsQ.data || [])),
+          onOpen: () => setView("messages"),
+        }));
+    }
+    noteSeen.current = new Set(list.map((n) => n.id));
+  }, [noticesQ.data]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error) return <SignInError error={error} />;
   const jobs = jobsQ.data || [];
   const status = away || user || {};
   const inactive = status.available === false;
-  const current = jobs.find((j) => j.ro_id === selected) || jobs[0];
-  const notes = noticesQ.data || [];
+  const dayNotes = noticesQ.data || [];
+  const notes = dayNotes.filter((n) => !n.seen_at);
   const ackNotices = async (ids) => {
     try {
       await api.ackNotices(ids);
@@ -933,6 +1120,23 @@ export default function TechApp({ id }) {
       notify(e.message, "error");
     }
   };
+  const fit = async (job, p, fitted) => {
+    try {
+      await api.techFitted(job.ro_id, p.part_no, fitted);
+      jobsQ.refresh();
+    } catch (e) {
+      notify(e.message, "error");
+    }
+  };
+  const done = async (job, idx, value = true) => {
+    try {
+      await api.techDone(job.ro_id, idx, value);
+      jobsQ.refresh();
+      noticesQ.refresh();
+    } catch (e) {
+      notify(e.message, "error");
+    }
+  };
   const partProblem = async (job, problem) => {
     try {
       await api.techPartProblem(job.ro_id, problem);
@@ -945,7 +1149,7 @@ export default function TechApp({ id }) {
   const openJob = reporting && (jobs.find((j) => j.ro_id === reporting.job.ro_id) || reporting.job);
   const card = (j) => (
     <JobCard key={j.ro_id} job={j} onReport={(job, mode) => setReporting({ job, mode })} onProblem={partProblem} onHere={partHere}
-      onHandOver={(job) => setDropping({ job })} onHistory={setHistory} />
+      onHandOver={(job) => setDropping({ job })} onHistory={setHistory} onFit={fit} onDone={done} />
   );
 
   const hello = (
@@ -982,30 +1186,67 @@ export default function TechApp({ id }) {
 
   return (
     <div className={`role-app phone-app tech-app ${wide ? "tech-wide" : ""}`}>
-      <RoleBar user={user} compact={!wide} />
+      {!wide && <RoleBar user={user} compact />}
       <AppSetup pwa={pwa} />
       {wide ? (
-        <main className="tech-split">
-          <aside className="tech-split-list">
-            {hello}
-            {jobsQ.loading && !jobs.length && <div className="skeleton" style={{ height: 160, borderRadius: 16 }} />}
-            <PlanNotices items={notes} onAck={ackNotices} />
-            {empty}
-            <JobList jobs={jobs} selected={current?.ro_id} onSelect={setSelected} />
-          </aside>
-          <section className="tech-split-detail" aria-label={t("Current job")}>
-            {current ? card(current) : <div className="empty">{t("Pick a job on the left.")}</div>}
-          </section>
-        </main>
+        <BayDisplay user={user} jobs={jobs} notes={notes} dayNotes={dayNotes} onDone={done} log={log} unread={unread} onSeen={() => setUnread(0)} onAck={ackNotices} inactive={inactive}
+          onBack={backAtWork} onFit={fit} onReport={(job) => setReporting({ job, mode: "pick" })} onHold={(job) => setReporting({ job, mode: "voice", hold: true })}
+          onHere={partHere} onProblem={partProblem} onHandOver={(job) => setDropping({ job })} onHandOverAll={() => setDropping({ job: null })}
+          onHistory={setHistory} sheetOpen={!!(reporting || dropping || history)} loading={jobsQ.loading} />
       ) : (
-        <main className="phone-main">
-          {hello}
-          <PlanNotices items={notes} onAck={ackNotices} />
-          {jobsQ.loading && !jobs.length && <div className="skeleton" style={{ height: 160, borderRadius: 16 }} />}
-          {empty}
-          {jobs.map(card)}
+        <main className="phone-main has-tabbar">
+          {view === "jobs" && (
+            <>
+              {hello}
+              <PlanNotices items={notes} onAck={ackNotices} jobs={jobs} />
+              <MyBay job={pickNow(jobs, Date.now() + offset.current)} />
+              {jobsQ.loading && !jobs.length && <div className="skeleton" style={{ height: 160, borderRadius: 16 }} />}
+              {empty}
+              {jobs.filter((j) => !finished(j)).map(card)}
+              {jobs.some(finished) && (
+                <section className="tdone-list" aria-label={t("Finished today")}>
+                  <span className="eyebrow">{t("Finished today")}</span>
+                  {jobs.filter(finished).map((j) => (
+                    <div key={j.ro_id} className="tdone-row">
+                      <Icon.Check width={16} height={16} />
+                      <span><strong>{j.customer} · {workOf(j, tt)}</strong><small>RO #{j.ro_id} · {j.bay}</small></span>
+                      {j.status !== "completed" && !j.next_with && (
+                        <button className="btn btn-primary btn-sm" onClick={() => done(j, j.plan.jobs[j.plan.jobs.length - 1].idx, true)}>{t("Car ready · tell {customer}", { customer: j.customer })}</button>
+                      )}
+                    </div>
+                  ))}
+                </section>
+              )}
+            </>
+          )}
+          {view === "parts" && <PartsTab jobs={jobs} onFit={fit} />}
+          {view === "messages" && <MessagesTab log={log} notes={notes} onAck={ackNotices} jobs={jobs} />}
         </main>
       )}
+      {!wide && (
+        <nav className="ttabbar" aria-label={t("Sections")}>
+          {[
+            ["jobs", "Jobs", Icon.Wrench, jobs.length],
+            ["parts", "Parts", Icon.Puzzle, jobs.reduce((n, j) => n + j.parts.filter((p) => !DONE.includes(p.state)).length, 0)],
+            ["messages", "Messages", Icon.Bell, notes.length + unread],
+          ].map(([id, label, I, n]) => (
+            <button key={id} className={view === id ? "on" : ""} aria-current={view === id ? "page" : undefined}
+                    onClick={() => { setView(id); if (id === "messages") setUnread(0); }}>
+              <span className="ttab-icon">
+                <I width={20} height={20} />
+                <AnimatePresence>
+                  {n > 0 && (
+                    <motion.span key={n} className={`ttab-badge ${id === "jobs" ? "muted" : ""}`} initial={{ scale: 0.4 }} animate={{ scale: 1 }} exit={{ scale: 0 }}
+                                 transition={{ type: "spring", stiffness: 600, damping: 20 }}>{n}</motion.span>
+                  )}
+                </AnimatePresence>
+              </span>
+              {t(label)}
+            </button>
+          ))}
+        </nav>
+      )}
+      {banners}
       {dropping && (
         <DropSheet
           job={dropping.job}
@@ -1013,7 +1254,6 @@ export default function TechApp({ id }) {
           onClose={() => setDropping(null)}
           onDone={(res) => {
             setAway({ available: res.available, away_reason: res.away_reason, away_since: res.away_since });
-            setSelected(null);
             jobsQ.refresh();
           }}
           notify={notify}
@@ -1032,6 +1272,8 @@ export default function TechApp({ id }) {
         <ReportSheet
           job={openJob}
           startMode={reporting.mode}
+          hold={!!reporting.hold}
+          clip={reporting.clip}
           voiceOn={!!voiceCfg?.enabled}
           onClose={() => setReporting(null)}
           onSent={jobsQ.refresh}

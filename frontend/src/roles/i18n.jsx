@@ -19,15 +19,18 @@ const BASE = "mp-lang";
 const ROLES = ["tech", "manager", "customer"];
 const listeners = new Set();
 
-/** This window's storage key: one per role app; the sign-in page and live view share the plain one. */
+/** This window's storage key: one per role app (one per customer link: each customer keeps their own
+ * language on a shared device); the sign-in page and live view share the plain one. */
 function key() {
-  const raw = (typeof window !== "undefined" ? window.location.hash : "").replace(/^#\/?/, "").split("/")[0];
-  const role = raw === "c" ? "customer" : raw;
+  const parts = (typeof window !== "undefined" ? window.location.hash : "").replace(/^#\/?/, "").split("/");
+  const role = parts[0] === "c" ? "customer" : parts[0];
+  if (role === "customer" && parts[1]) return `${BASE}-customer-${parts[1]}`;
   return ROLES.includes(role) ? `${BASE}-${role}` : BASE;
 }
 
 function read() {
-  const v = (typeof localStorage !== "undefined" && localStorage.getItem(key())) || "en";
+  const store = typeof localStorage !== "undefined" ? localStorage : null;
+  const v = (store && (store.getItem(key()) || (key().startsWith(`${BASE}-customer-`) && store.getItem(`${BASE}-customer`)))) || "en";
   return LANGS.some((l) => l.code === v) ? v : "en";
 }
 

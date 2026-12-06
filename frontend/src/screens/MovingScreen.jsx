@@ -1,11 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtTime, plural } from "../api.js";
-import { useNow, usePolling } from "../hooks.js";
+import { usePolling } from "../hooks.js";
+import { useShopClock } from "../shopClock.js";
 import { Icon } from "../components/Icons.jsx";
 import { RevealText, Skeleton } from "../components/Fx.jsx";
 import TextSheet from "../components/TextSheet.jsx";
 import { translate, useT } from "../roles/i18n.jsx";
 import { JOBS, PARTS } from "../roles/strings.js";
+import ServiceFloor from "./ServiceFloor.jsx";
+import Dispatch from "./Dispatch.jsx";
+import SourceCompare from "../components/SourceCompare.jsx";
 
 const ROW = 88; // px per bay row on the timeline
 const WINDOW_HOURS = 6; // the timeline shows from now to six hours ahead, fitted to its width
@@ -58,11 +62,35 @@ function freeNote(plan, tr) {
   return tr("Free · no technician on shift");
 }
 
+/** The kind of event a re-plan answered, as a short shop word for the change feed. */
+function feedKind(reason = "") {
+  const r = String(reason);
+  if (r.startsWith("approved plan")) return "Approval";
+  return (
+    {
+      part_arrived: "Parts",
+      part_late: "Parts",
+      part_wrong: "Parts",
+      "part here": "Parts",
+      "no source": "Parts",
+      no_show: "No-show",
+      walk_in: "Walk-in",
+      job_handover: "Hand-over",
+      tech_back: "Hand-over",
+      job_done: "Job done",
+      "customer approved": "Customer",
+      "repair skipped": "Customer",
+      customer_declined: "Customer",
+      "new work found": "Found work",
+      "overtime approved": "Overtime",
+      "booked for tomorrow": "Rebooked",
+    }[r] || "Re-plan"
+  );
+}
+
 /** The shop clock (demo time included), ticking every 15 seconds. */
 function useShopNow() {
-  const now = useNow(15000);
-  const { data: status } = usePolling(api.status, 15000);
-  return now + (status?.shop_offset_seconds || 0) * 1000;
+  return useShopClock().getTime();
 }
 
 /** Width of an element, kept up to date as its panel resizes. */
@@ -222,11 +250,11 @@ function Timeline({ plan, liveNow }) {
   );
 }
 
-function EventsRow({ plan, onTheWay, onEvent, busy, notify }) {
+function EventsRow({ plan, onTheWay, onEvent, busy, notify, storeId = 1 }) {
   const { t: tr, job, lang } = useT();
   const lbl = labelIn(lang);
   const notStarted = plan.jobs.filter((j) => j.state === "planned" && !j.idx && t(j.start) > t(plan.now));
-  const { data: ros } = usePolling(() => api.repairOrders(1), 30000);
+  const { data: ros } = usePolling(() => api.repairOrders(storeId), 30000, [storeId]);
   const cars = useMemo(() => {
     const seen = new Map();
     (ros || []).forEach((r) => seen.has(r.vin) || seen.set(r.vin, r.vehicle_label));
@@ -390,21 +418,44 @@ function ChoiceButtons({ roId, choices, choosing, onChoose, large = false }) {
   );
 }
 
-export default function MovingScreen({ notify = () => {}, onGoStuck, embedded = false }) {
+function useView() {
+  const [view, setView] = useState(() => {
+    try {
+      return localStorage.getItem("mp-today-view") || "dispatch";
+    } catch {
+      return "dispatch";
+    }
+  });
+  const set = (v) => {
+    setView(v);
+    try {
+      localStorage.setItem("mp-today-view", v);
+    } catch {
+      /* private mode */
+    }
+  };
+  return [view, set];
+}
+
+export default function MovingScreen({ notify = () => {}, onGoStuck, embedded = false, onOpenCustomer, storeId = 1 }) {
   const { t: tr, part: partName, lang } = useT();
   const liveNow = useShopNow();
   const whose = whoseIn(lang);
   const lbl = labelIn(lang);
-  const planQ = usePolling(() => api.schedule(1), 4000);
-  const wayQ = usePolling(() => api.sourcing(1), 6000);
+  const planQ = usePolling(() => api.schedule(storeId), 4000, [storeId]);
+  const wayQ = usePolling(() => api.sourcing(storeId), 6000, [storeId]);
   const [busy, setBusy] = useState(false);
   const [texting, setTexting] = useState(null);
   const [choosing, setChoosing] = useState(null); // "<ro_id>-<choice>" while a choice is being sent
+  const [view, setView] = useView();
   const plan = planQ.data;
   const onTheWay = wayQ.data || [];
   // Hooks stay above the early return below. The car waiting for a part, if any, and its texts:
   const restartRo = plan?.jobs.find((j) => j.state === "part_coming")?.ro_id;
   const sentQ = usePolling(() => (restartRo ? api.messages(restartRo) : null), restartRo ? 8000 : 0, [restartRo]);
+  // Cars whose fix is still being decided: why the agent picked its source, under the board
+  const stallsQ = usePolling(api.stalls, 6000);
+  const deciding = (stallsQ.data?.stalls || []).filter((st) => st.status === "open" && (!st.store_id || st.store_id === storeId));
 
   async function onChoose(roId, choice) {
     setChoosing(`${roId}-${choice}`);
@@ -523,24 +574,8 @@ export default function MovingScreen({ notify = () => {}, onGoStuck, embedded = 
     </section>
   )
   );
-  const pickupsView = (
-    <ul className="pickups">
-      {pickups.map((j) => (
-        <li key={j.ro_id}>
-          <span>
-            <strong>{j.customer}</strong>
-            <small>{lbl(j.ro_label || j.label)}</small>
-          </span>
-          <span className="pickup-time">
-            {fmtTime(j.pickup_at)}
-            {j.late_minutes > 0 ? (
-              <small className="late">{tr("was {time}", { time: fmtTime(j.promised_at) })}</small>
-            ) : (
-              <small className="ok">{tr("on time")}</small>
-            )}
-          </span>
-        </li>
-      ))}
+  const offPromise = (
+    <>
       {plan.unscheduled.map((u) => (
         <li key={`u-${u.ro_id}`}>
           <span>
@@ -565,6 +600,46 @@ export default function MovingScreen({ notify = () => {}, onGoStuck, embedded = 
           </span>
         </li>
       ))}
+    </>
+  );
+  const pickupsView = (
+    <ul className="pickups">
+      {pickups.map((j) => (
+        <li key={j.ro_id}>
+          <span>
+            <strong>{j.customer}</strong>
+            <small>{lbl(j.ro_label || j.label)}</small>
+          </span>
+          <span className="pickup-time">
+            {fmtTime(j.pickup_at)}
+            {j.late_minutes > 0 ? (
+              <small className="late">{tr("was {time}", { time: fmtTime(j.promised_at) })}</small>
+            ) : (
+              <small className="ok">{tr("on time")}</small>
+            )}
+          </span>
+        </li>
+      ))}
+      {offPromise}
+    </ul>
+  );
+  const riskView = (
+    <ul className="pickups">
+      {pickups
+        .filter((j) => j.late_minutes > 0)
+        .map((j) => (
+          <li key={j.ro_id}>
+            <span>
+              <strong>{j.customer}</strong>
+              <small>{lbl(j.ro_label || j.label)}</small>
+            </span>
+            <span className="pickup-time">
+              {fmtTime(j.pickup_at)}
+              <small className="late">{tr("was {time}", { time: fmtTime(j.promised_at) })}</small>
+            </span>
+          </li>
+        ))}
+      {offPromise}
     </ul>
   );
   const waitingView = (
@@ -603,39 +678,92 @@ export default function MovingScreen({ notify = () => {}, onGoStuck, embedded = 
         {alertsView}
         <section className="section">
           <div className="section-head">
-            <h2 className="section-title">{tr("Bays today")}</h2>
-            <span className="subtle">
-              {plan.reason === "booked" ? tr("As booked") : tr("Planned at {time}", { time: fmtTime(plan.now) })}
+            <h2 className="section-title">{tr(view === "dispatch" ? "Dispatch" : view === "floor" ? "Service floor" : "Bays today")}</h2>
+            <span className="meta-line">
+              {plan.reason === "booked"
+                ? tr("As booked")
+                : [
+                    tr("Planned {time}", { time: fmtTime(plan.now) }),
+                    plan.solver?.ms != null ? `${plan.solver.ms} ms` : null,
+                    plan.solver?.status ? `OR-Tools CP-SAT · ${String(plan.solver.status).toLowerCase()}` : null,
+                    tr("{n} jobs", { n: plan.jobs.length }),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
             </span>
+            <div className="viewseg" role="tablist" aria-label={tr("View")}>
+              {[["dispatch", "Dispatch"], ["floor", "Floor"], ["plan", "Day plan"]].map(([id, label]) => (
+                <button key={id} role="tab" aria-selected={view === id} className={view === id ? "on" : ""} onClick={() => setView(id)}>
+                  {tr(label)}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="card tline-card">
-            <Timeline plan={plan} liveNow={liveNow} />
-          </div>
-          <TimelineLegend />
-          {waitingView}
+          {view === "dispatch" ? (
+            <>
+              <Dispatch plan={plan} liveNow={liveNow} onOpenCustomer={onOpenCustomer} />
+              {waitingView}
+            </>
+          ) : view === "floor" ? (
+            <ServiceFloor
+              plan={plan}
+              liveNow={liveNow}
+              alerts={alerts}
+              onOpenCustomer={onOpenCustomer}
+              onText={(roId) => {
+                const job = textFor(roId);
+                if (job) setTexting({ job });
+              }}
+            />
+          ) : (
+            <>
+              <div className="card tline-card">
+                <Timeline plan={plan} liveNow={liveNow} />
+              </div>
+              <TimelineLegend />
+              {waitingView}
+            </>
+          )}
         </section>
+        {deciding.length > 0 && (
+          <section className="section deciding">
+            {deciding.map((st) => (
+              <SourceCompare key={st.id} roId={st.ro_id} who={st.customer_name} bay={st.bay} />
+            ))}
+          </section>
+        )}
         <section className="section">
           <div className="section-head">
-            <h2 className="section-title">{tr("Pickup times")}</h2>
+            <h2 className="section-title">{tr("Pickups at risk")}</h2>
+            <span className="meta-line">
+              {tr("{n} of {m} cars on promise", { n: pickups.length - pickups.filter((j) => j.late_minutes > 0).length, m: pickups.length + plan.unscheduled.length + tomorrow.length })}
+            </span>
           </div>
-          {pickupsView}
+          {lateCount > 0 ? (
+            riskView
+          ) : (
+            <p className="empty-line">
+              {tr("Every pickup is on its promise.")}
+              {pickups[0] && ` ${tr("Next out: {name} {time}.", { name: pickups.find((j) => t(j.pickup_at) >= liveNow)?.customer || pickups[0].customer, time: fmtTime((pickups.find((j) => t(j.pickup_at) >= liveNow) || pickups[0]).pickup_at) })}`}
+            </p>
+          )}
         </section>
         {plan.changes.length > 0 && plan.reason !== "booked" && (
           <section className="section">
             <div className="section-head">
-              <h2 className="section-title">{tr("What changed")}</h2>
+              <h2 className="section-title">{tr("Change feed")}</h2>
             </div>
-            <ul className="change-rows">
+            <ul className="feed-rows">
               {plan.changes.map((c, i) => (
-                <li key={`${plan.created_at}-${i}`} className={i === 0 ? "is-first" : ""}>{c}</li>
+                <li key={`${plan.created_at}-${i}`} className={i === 0 ? "is-first" : ""}>
+                  <time className="tnum">{fmtTime(plan.now)}</time>
+                  <span className="feed-kind">{tr(feedKind(plan.reason))}</span>
+                  <span>{c}</span>
+                </li>
               ))}
             </ul>
           </section>
         )}
-        <details className="events-box">
-          <summary>{tr("Something changed?")}</summary>
-          <EventsRow plan={plan} onTheWay={onTheWay} onEvent={onEvent} busy={busy} notify={notify} />
-        </details>
         {texting && (
           <TextSheet job={texting.job} draft={texting.draft} onClose={() => setTexting(null)}
                      onSent={() => Promise.all([sentQ.refresh(), planQ.refresh()])} notify={notify} />
@@ -746,7 +874,7 @@ export default function MovingScreen({ notify = () => {}, onGoStuck, embedded = 
 
       {alertsView}
 
-      <EventsRow plan={plan} onTheWay={onTheWay} onEvent={onEvent} busy={busy} notify={notify} />
+      <EventsRow storeId={storeId} plan={plan} onTheWay={onTheWay} onEvent={onEvent} busy={busy} notify={notify} />
 
       {plan.changes.length > 0 && (
         <section className="section">

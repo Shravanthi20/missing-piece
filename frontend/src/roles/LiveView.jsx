@@ -1,32 +1,76 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api } from "../api.js";
+import { AnimatePresence, motion } from "motion/react";
+import { api, fmtInr, fmtTime } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { useToast } from "./shell.jsx";
 import { useT } from "./i18n.jsx";
-import { TEST_NOTES } from "../screens/StuckScreen.jsx";
 import { chime, setSound, soundOn } from "../components/sound.js";
+import { PhoneFrame } from "../components/Phone.jsx";
+import { Logo } from "../components/Art.jsx";
+import Director from "./Director.jsx";
 
 /**
  * The presenter's view: each person's app in its own frame, all live on the same backend.
  * Every pane can switch to another person, and each app keeps its own language.
  *
- * "Watch the automation" plays the story by itself: it acts for each person through the same
- * API their app uses, opens the screen that matters, scrolls each app to the exact card that
- * changed and highlights it, and says what is happening at each step.
+ * "Watch the automation" is presenter-led: it starts from a clean morning, then waits at each step
+ * until the presenter presses → (← shows the step before again, P pauses; auto-advance after 12 s
+ * is optional). It acts for each person through their own app (it taps the same buttons they
+ * would), and at a live choice it waits for the presenter's own tap in the phone or window, or
+ * takes the usual answer on →. The acting panel is ringed, a dot travels on each hand-off, a
+ * phone's changed element is shown enlarged beside it, and the caption sits in a bar below.
  */
 const NOAH_RO = 4525;
 const SARAH_RO = 4521;
 const RAVI = 101;
 const NEHA = 201;
 const ARJUN = 202;
+const TECHS = [101, 102, 103, 104];
+const VOICE_CLIP = "/samples/ravi-water-pump-hi.wav"; // "वाटर पंप लीक हो रहा है", read by the real voice pipeline
+const AUTO_SECONDS = 12;
+const CALLOUT_ZOOM = 1.35; // matches .live-callout-zoom in ui.css
+const ACTS = ["Act 1 · Sarah, the hero", "Act 2 · The agent alone"];
+const END_CARD = "Now live: AI off · Night-before check · Parts → Order · Reports · Full record";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const Play = (p) => (
-  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" {...p}>
-    <path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" />
-  </svg>
-);
+/**
+ * Reset rebuilds the demo tables while the three open apps keep reading them; now and then the
+ * database cancels one side to break the tie. Trying again a moment later always gets through.
+ */
+const resetDemo = async (opts) => {
+  for (let i = 0; ; i += 1) {
+    try {
+      return await api.resetDemo(opts);
+    } catch (err) {
+      if (i >= 3) throw err;
+      await sleep(800);
+    }
+  }
+};
+
+/** A copy of an element with its computed look written inline, so it renders the same outside its app. */
+const SKIP = /^(animation|transition|cursor|pointer-events|will-change|view-transition)/;
+function snapshot(el) {
+  const win = el.ownerDocument.defaultView;
+  const clone = el.cloneNode(true);
+  const from = [el, ...el.querySelectorAll("*")];
+  const to = [clone, ...clone.querySelectorAll("*")];
+  from.forEach((node, i) => {
+    const cs = win.getComputedStyle(node);
+    let css = "";
+    for (let k = 0; k < cs.length; k += 1) {
+      const prop = cs[k];
+      if (!SKIP.test(prop)) css += `${prop}:${cs.getPropertyValue(prop)};`;
+    }
+    to[i].setAttribute("style", css);
+    to[i].removeAttribute("id");
+  });
+  clone.style.margin = "0";
+  clone.style.width = `${el.getBoundingClientRect().width}px`;
+  clone.style.maxHeight = "none";
+  return clone.outerHTML;
+}
 
 function Picker({ people, value, onChange, label, describe }) {
   return (
@@ -41,14 +85,48 @@ function Picker({ people, value, onChange, label, describe }) {
   );
 }
 
+/** Sound, Reset and the sign-in page: presenter things, out of the way. */
+function MoreMenu({ t, sound, onSound, onReset, resetOff, auto, onAuto }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const off = (e) => !ref.current?.contains(e.target) && setOpen(false);
+    document.addEventListener("mousedown", off);
+    return () => document.removeEventListener("mousedown", off);
+  }, [open]);
+  return (
+    <div className="live-more" ref={ref}>
+      <button className="dir-btn" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={t("More")} title={t("More")}>⋯</button>
+      {open && (
+        <div className="live-more-pop" role="menu">
+          <button role="menuitemcheckbox" aria-checked={auto} onClick={onAuto}>
+            <Icon.Clock width={15} height={15} /> {auto ? t("Auto-advance: on ({n} s)", { n: AUTO_SECONDS }) : t("Auto-advance: off")}
+          </button>
+          <button role="menuitem" onClick={onSound}><Icon.Bell width={15} height={15} /> {sound ? t("Sound on") : t("Sound off")}</button>
+          <button role="menuitem" disabled={resetOff} onClick={() => { setOpen(false); onReset(); }}><Icon.Reset width={15} height={15} /> {t("Reset")}</button>
+          <a role="menuitem" href="#/signin">{t("Sign-in page")}</a>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function LiveView() {
   const { t } = useT();
   const [tech, setTech] = useState(RAVI);
   const [mgr, setMgr] = useState(NEHA);
   const [cust, setCust] = useState(SARAH_RO);
   const [key, setKey] = useState(0);
-  const [demo, setDemo] = useState(null); // {n, total, caption, sub, focus, done, error}
+  // {n, total, caption, sub, focus, act, part, busy, choice, manual, error, ended}
+  const [demo, setDemo] = useState(null);
   const [sound, setSoundState] = useState(soundOn);
+  const [auto, setAuto] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [callout, setCallout] = useState(null); // {html, x, y, side}
+  const [countdown, setCountdown] = useState(null);
+  const [curtain, setCurtain] = useState(null); // covers the panels while the clean morning loads
+  const [mgrNote, setMgrNote] = useState(null); // {title, items: [..]} shown over the manager window, in order
   const stopped = useRef(false);
   const mgrFrame = useRef(null);
   const techFrame = useRef(null);
@@ -59,10 +137,12 @@ export default function LiveView() {
   const store = (p) => "ABC"[p.store_id - 1] || "";
   // Each customer's app opens from their private link, as from their text
   const linkOf = (ro) => people.customer.find((p) => p.id === ro)?.link;
+  // During the walkthrough every person it will switch to stays loaded (hidden), so a switch is instant
+  const keep = (active, extra) => [...new Set([active, ...extra])];
 
   async function reset() {
     try {
-      await api.resetDemo();
+      await resetDemo();
       setKey((k) => k + 1);
       notify(t("Demo reset: Sarah's car is back in Bay 3, nothing ordered"), "success");
     } catch (err) {
@@ -70,14 +150,16 @@ export default function LiveView() {
     }
   }
 
-  // ------------------------------------------------------------------ the guided demo
+  // ------------------------------------------------------------------ helpers the steps use
+  const frames = { tech: techFrame, mgr: mgrFrame, cust: custFrame };
+  const docOf = (pane) => (pane === "dir" ? document : frames[pane].current?.contentDocument);
   const wait = async (ms) => {
     for (let left = ms; left > 0; left -= 200) {
       if (stopped.current) throw new Error("stopped");
       await sleep(Math.min(200, left));
     }
   };
-  const until = async (check, what, ms = 40000) => {
+  const until = async (check, what, ms = 45000) => {
     for (let left = ms; left > 0; left -= 1000) {
       const hit = await check().catch(() => null);
       if (hit) return hit;
@@ -85,239 +167,826 @@ export default function LiveView() {
     }
     throw new Error(t("Timed out waiting for {what}", { what }));
   };
+  const find = (pane, selector, text) => {
+    const els = [...(docOf(pane)?.querySelectorAll(selector) || [])];
+    return text ? els.find((e) => e.textContent.includes(text)) : els[0];
+  };
+  const findSoon = async (pane, selector, text, tries = 30) => {
+    for (let i = 0; i < tries; i += 1) {
+      const el = find(pane, selector, text);
+      if (el) return el;
+      await wait(400); // the frame may still be loading, or the card on its way
+    }
+    return null;
+  };
+  /** Tap a button in a person's app, exactly where they would. */
+  const tap = async (pane, selector, text) => {
+    const el = await findSoon(pane, selector, text);
+    if (!el) throw new Error(t("Couldn't find “{what}” on the screen", { what: text || selector }));
+    el.click();
+  };
+  const post = (pane, msg) => frames[pane].current?.contentWindow?.postMessage(msg, window.location.origin);
   const showTab = async (tab) => {
     for (let i = 0; i < 4; i += 1) {
-      mgrFrame.current?.contentWindow?.postMessage({ type: "mp-tab", tab }, window.location.origin);
-      await wait(400); // the frame may still be loading after a switch
+      post("mgr", { type: "mp-tab", tab });
+      await wait(350); // the frame may still be loading after a switch
     }
   };
+  const screen = (pane, name) => post(pane, { type: "mp-screen", screen: name });
   // Scroll a pane to the card that changed and highlight it (the frames are the same app, same origin)
-  const point = async ([pane, selector, text]) => {
-    const frame = { tech: techFrame, mgr: mgrFrame, cust: custFrame }[pane];
-    for (let i = 0; i < 25; i += 1) {
-      const els = [...(frame.current?.contentDocument?.querySelectorAll(selector) || [])];
-      const el = (text && els.find((e) => e.textContent.includes(text))) || (!text || i > 15 ? els[0] : null);
-      if (el) {
-        el.closest("details")?.setAttribute("open", ""); // e.g. "Something changed?" on Today
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-        el.classList.add("demo-point");
-        setTimeout(() => el.classList.remove("demo-point"), 6000);
-        return;
-      }
-      await wait(400); // the card may still be on its way
-    }
+  const point = async (pane, selector, text) => {
+    const el = await findSoon(pane, selector, text, 25);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.add("demo-point");
+    setTimeout(() => el.classList.remove("demo-point"), 6000);
   };
   const log = (ro) => api.audit(ro);
   const count = async (ro, action) => (await log(ro)).filter((e) => e.action === action).length;
   const pending = (who) => api.asUser(who, "/manager/inbox").then((r) => r.pending);
+  const linkNow = async (ro) => (await api.users()).customer.find((p) => p.id === ro)?.link;
+  const carOf = async (ro) => api.asCustomer(await linkNow(ro), "/me/car");
+  const shopNow = async () => new Date((await api.schedule(1)).now).getTime();
+  /** Jump the shop clock to a part's delivery (the Director's skip): the parts counter checks it in. */
+  const skipToArrival = async (ro) => {
+    const item = (await api.sourcing(1)).find((i) => i.stall?.ro_id === ro && i.plan_id && !i.held && i.arrives_at && !i.chosen.every((c) => c.arrived_at));
+    if (!item) return false;
+    const mins = Math.ceil((new Date(item.arrives_at).getTime() - (await shopNow())) / 60000);
+    if (mins > 0) await api.advanceClock(mins + 1);
+    if ((await count(ro, "part_arrived")) < 1) await api.event({ type: "part_arrived", plan_id: item.plan_id }).catch(() => {});
+    return true;
+  };
+  /** Each customer's app keeps its own language (per link): their frame picks it up and re-renders. */
+  const setCustomerLang = (link, code) => {
+    try {
+      if (link) localStorage.setItem(`mp-lang-customer-${link}`, code);
+    } catch {
+      /* private mode */
+    }
+  };
+  /** The technician who has this car's job on the live plan now (it can move between them). */
+  const holderOf = async (ro) => {
+    for (const id of TECHS) {
+      const jobs = await api.asUser(id, "/tech/jobs").catch(() => []);
+      if ((jobs || []).some((j) => j.ro_id === ro)) return id;
+    }
+    return null;
+  };
+  const nameOf = (id) => people.technician.find((p) => p.id === id)?.name || "";
+  /** Wait until every panel shows its real screen (no "Loading the day…"). */
+  const loaded = () =>
+    until(async () => find("tech", "article.tjob") && find("mgr", ".mtoday, .floor, .dsp") && find("cust", ".ccar, .ctrack"), t("the screens to load"), 30000);
+  /** Mark one element so the callout can find it (a part of one car's card, not the first match). */
+  const mark = (el) => {
+    docOf("tech")?.querySelectorAll("[data-demo-callout]").forEach((x) => x.removeAttribute("data-demo-callout"));
+    el?.setAttribute("data-demo-callout", "1");
+  };
 
+  // ------------------------------------------------------------------ the walkthrough
+  // Act 2, when getting Noah's pads would make him late: Neha approves on screen, then sends her text with the new time
+  const nehaForNoah = {
+    label: "Approve",
+    when: (ctx) => ctx.noahAsk,
+    done: async () => !(await pending(NEHA)).some((r) => r.ro?.ro_id === NOAH_RO),
+    tap: () => tap("mgr", "article.areq .areq-actions .btn-primary"),
+  };
+  const afterNehaForNoah = async (ctx) => {
+    if (!ctx.noahAsk) return null;
+    ctx.noahAsk = false;
+    const before = await count(NOAH_RO, "customer_texted");
+    const bubble = await findSoon("mgr", ".sheet .phone-bubble", null, 20);
+    if (bubble) {
+      await wait(2500);
+      await tap("mgr", ".sheet .sheet-actions .btn-primary").catch(() => {});
+      await until(async () => (await count(NOAH_RO, "customer_texted")) > before, t("Neha's text to Noah"), 15000).catch(() => {});
+    }
+    // The damaged delivery's third line: the new store and its arrival, once Neha has approved it
+    const fresh = (await api.sourcing(1)).find((x) => x.stall?.ro_id === NOAH_RO && x.plan_id && x.arrives_at && !(x.chosen || []).every((c) => c.arrived_at));
+    const store = (fresh?.chosen?.[0]?.source || "").split(" - ")[0];
+    if (store && ctx.noahFrom && store !== ctx.noahFrom) {
+      const line = t("{store} sending, arrives {time}", { store, time: fmtTime(fresh.arrives_at) });
+      setMgrNote((n) => (n && !n.items.includes(line) && !n.items.some((x) => x.startsWith(store)) ? { ...n, items: [...n.items, line] } : n));
+    }
+    setCust(NOAH_RO);
+    screen("cust", "status");
+    await wait(2000);
+    const told = (await count(NOAH_RO, "customer_texted")) > before;
+    return {
+      sub: told ? t("Neha approved, and Noah got one text in Hindi with his new ready time.") : t("Neha approved."),
+      callout: ["cust", ".cnotes li"],
+    };
+  };
   const steps = [
+    // Act 1: Sarah, the hero
     {
-      focus: "all",
-      caption: "A fresh day at Store A",
-      sub: "Ravi the technician on the left, Neha the service manager in the middle, Noah the customer on the right.",
+      act: 0, focus: ["all"], who: "Store A opens",
+      caption: "Morning at Store A: every bay is working",
+      sub: "Ravi the technician, Neha the service manager, Sarah the customer: one backend, every screen live.",
       run: async () => {
-        await api.resetDemo();
+        setCallout(null);
+        setMgrNote(null);
+        setCurtain(t("Setting up a clean morning…"));
+        // Presenter mode: the agent's own check of booked parts waits for Act 2 (nothing about Noah before then)
+        await resetDemo({ presenter: true });
+        // Sarah uses her app in Tamil, Noah in Hindi: texts are made in the language each one uses
+        const users = await api.users();
+        const linkFor = (ro) => users.customer.find((p) => p.id === ro)?.link;
+        await Promise.all([
+          api.asCustomer(linkFor(SARAH_RO), "/me/car?lang=ta").catch(() => {}),
+          api.asCustomer(linkFor(NOAH_RO), "/me/car?lang=hi").catch(() => {}),
+        ]);
+        setCustomerLang(linkFor(SARAH_RO), "ta");
+        setCustomerLang(linkFor(NOAH_RO), "hi");
         setTech(RAVI);
         setMgr(NEHA);
-        setCust(NOAH_RO);
+        setCust(SARAH_RO);
         setKey((k) => k + 1);
+        await wait(1500);
+        await showTab("today");
+        await tap("mgr", ".viewseg button", "Floor").catch(() => {});
+        await loaded();
+        await wait(600);
+        setCurtain(null);
       },
-      hold: 4500,
+      point: [["mgr", ".floor"]],
     },
     {
-      focus: "tech",
-      caption: "Ravi finds Noah's brake pads worn out, and none are on the shelf",
-      sub: "He reports it from his phone, by voice or by picking the part.",
-      run: () => api.asUser(RAVI, "/tech/report", { ro_id: NOAH_RO, parts: ["brake pads"], note: "Pads worn down to the metal." }),
-      point: [["tech", "article.tjob", "Noah"]],
-      hold: 4000,
-    },
-    {
-      focus: "mgr",
-      caption: "The agent finds pads at a sister store and checks who this affects",
-      sub: "Is Noah late? Is anyone else later? Is it new work? Is the delivery time confirmed?",
+      act: 0, focus: ["tech"], who: "Ravi reports by voice",
+      caption: "Ravi reports it by voice, in Hindi: “वाटर पंप लीक हो रहा है”",
+      sub: "The real voice pipeline. He checks “You said”: Hindi, English and the part, then taps Approve.",
       run: async () => {
-        await showTab("activity");
-        await until(async () => (await count(NOAH_RO, "auto_approved")) >= 1, t("the agent's decision"));
+        screen("tech", "jobs");
+        await wait(500);
+        post("tech", { type: "mp-voice", ro_id: SARAH_RO, url: VOICE_CLIP, lang: "hi-IN" });
+        await until(async () => find("tech", ".voice-heard") && find("tech", ".vpart"), t("the voice note to be read"), 40000);
       },
-      point: [["mgr", ".record-row"]],
-      hold: 4000,
+      callout: ["tech", ".voice-heard"],
+      choice: {
+        label: "Approve",
+        done: async () => (await count(SARAH_RO, "stall_flagged")) >= 1,
+        tap: () => tap("tech", ".voice-batch .btn-primary"),
+      },
+      after: async () => {
+        await wait(1200);
+        await tap("tech", ".sheet .sheet-actions .btn-secondary").catch(() => {}); // close the sheet: back to his jobs
+      },
     },
     {
-      focus: "mgr",
-      caption: "Nobody is affected, so the agent approves it alone",
-      sub: "Noah is still on time, nobody else is later, it's the brake job he booked and the delivery is confirmed. Neha's inbox stays empty, and the log says why.",
-      point: [["mgr", ".record-row", "Approved on its own"]],
-      hold: 7000,
-    },
-    {
-      focus: "cust",
-      caption: "Noah is texted automatically, in his language",
-      sub: "Only safe news goes out on its own: the part is coming and the car is still on time.",
-      point: [["cust", ".cnotes li"]],
-      hold: 7000,
-    },
-    {
-      focus: "mgr",
-      caption: "The pads arrive and are checked in",
-      sub: "On Today: one tap sends them to the car's bay.",
+      act: 0, focus: ["mgr"], who: "Bay 3 is flagged",
+      caption: "Bay 3 is flagged: no water pump on the shelf",
+      sub: "Her brake pads and rotors are set aside for her. The idle-cost meter on Bay 3 starts counting.",
       run: async () => {
         await showTab("today");
-        const items = await api.sourcing(1);
-        const item = items.find((i) => i.stall?.ro_id === NOAH_RO && i.plan_id);
-        if (!item) throw new Error(t("Noah's part isn't on its way"));
-        await point(["mgr", ".event-card", "checked in"]); // show the button before it is pressed
-        await wait(2500);
-        await api.event({ type: "part_arrived", plan_id: item.plan_id });
+        await tap("mgr", ".viewseg button", "Dispatch").catch(() => {});
+        await until(async () => (await count(SARAH_RO, "stall_flagged")) >= 1, t("the flag"));
       },
-      hold: 3000,
+      point: [["mgr", ".dsp-stuck", "4521"]],
     },
     {
-      focus: "tech",
-      caption: "Ravi's phone pings: delivered to Bay 1",
-      sub: "No walking to the parts counter to ask whether it has come.",
-      point: [["tech", ".tjob-banner.ok", "delivered"]],
-      hold: 6500,
-    },
-    {
-      focus: "tech",
-      caption: "Ravi opens the box: the pads are damaged",
-      sub: "He taps Damaged on his phone.",
+      act: 0, focus: ["mgr"], who: "The agent weighs the cost",
+      caption: "The cheapest part is the dearest fix",
+      sub: "Store B against Supplier A, with “How we got” open and the why-not line under Supplier A.",
       run: async () => {
-        await point(["tech", ".tjob-problem"]); // show the button before it is tapped
-        await wait(2500);
-        await api.asUser(RAVI, "/tech/part-problem", { ro_id: NOAH_RO, problem: "damaged" });
+        const w = await until(async () => api.whyNotCar(SARAH_RO), t("the sources to be ranked"));
+        const rows = w.parts[0].options;
+        const top = rows[0];
+        const runner = rows.find((r) => r !== top && r.kind !== "unknown");
+        const buy = (r) => (r.math?.part_cost || 0) + (r.math?.delivery_cost || 0);
+        const name = (r) => r.source.split(" - ")[0];
+        await tap("mgr", ".srccmp-toggle").catch(() => {});
+        if (!runner) return null;
+        return {
+          caption: t("{a} cheaper is {b} dearer", { a: fmtInr(Math.abs(buy(top) - buy(runner))), b: fmtInr(runner.total - top.total) }),
+          sub: t("{top} {topTotal} against {runner} {runnerTotal}: cheaper to buy, but the bay sits idle longer. “How we got {topTotal}” is open.", {
+            top: name(top), topTotal: fmtInr(top.total), runner: name(runner), runnerTotal: fmtInr(runner.total),
+          }),
+        };
       },
-      point: [["tech", ".tjob", "Noah"]],
-      hold: 4500,
+      point: [["mgr", ".srccmp"]],
     },
     {
-      focus: "mgr",
-      caption: "The agent writes them off and finds pads at another store",
-      sub: "The store that sent the damaged pads is left out. Noah is still on time, so it approves again.",
-      run: async () => {
-        await showTab("activity");
-        await until(async () => (await count(NOAH_RO, "auto_approved")) >= 2, t("the new source"));
-      },
-      point: [["mgr", ".record-row", "Approved on its own"]],
-      hold: 7000,
-    },
-    {
-      focus: "cust",
-      caption: "Noah gets the new time, automatically",
-      sub: "Nobody had to phone a supplier or type a text.",
-      point: [["cust", ".cnotes li"]],
-      hold: 6500,
-    },
-    {
-      focus: "all",
-      caption: "Sarah's water pump is different: it's new work and makes her late",
-      sub: "So the agent asks people instead of deciding alone.",
-      run: async () => {
-        setCust(SARAH_RO);
-        await api.asUser(RAVI, "/tech/report", { ro_id: SARAH_RO, parts: ["water pump"], note: "Leaking at the housing." });
-        await until(async () => (await pending(ARJUN)).length > 0, t("Arjun's request"));
-        setMgr(ARJUN); // opened once the request is there, so it shows straight away
-      },
-      point: [["tech", "article.tjob", "Sarah"]],
-      hold: 3000,
-    },
-    {
-      focus: "mgr",
-      caption: "Store B has only one pump left, so its manager Arjun is asked first",
+      act: 0, focus: ["mgr"], who: "Arjun is asked for his last unit",
+      caption: "Store B has its last pump, so Arjun, its manager, is asked first",
       sub: "No store loses its last unit without saying yes.",
-      run: () => showTab("today"),
+      run: async () => {
+        const [req] = await until(async () => {
+          const p = await pending(ARJUN);
+          return p.length ? p : null;
+        }, t("Arjun's request"));
+        setMgr(ARJUN);
+        await wait(300);
+        await showTab("today");
+        const r = req.lend_risk;
+        return r == null ? null : {
+          sub: t("Model: {p}% chance Store B runs short before its next delivery. Last year: {n} of {m} spells ran short. Send it, or Keep it here?", {
+            p: Math.round(r.p * 100), n: r.past_short, m: r.past_windows,
+          }),
+        };
+      },
       point: [["mgr", "article.areq"]],
-      hold: 6500,
+      choice: {
+        label: "Send it / Keep it here",
+        done: async () => (await pending(ARJUN)).length === 0,
+        tap: () => tap("mgr", "article.areq .areq-actions .btn-primary"),
+      },
     },
     {
-      focus: "mgr",
-      caption: "Arjun agrees. Now Neha decides, because Sarah will be late",
-      sub: "The request tells her why it needs a person, and who else it moves.",
+      act: 0, focus: ["mgr"], who: "Neha decides",
+      caption: "Neha sees the knock-on before she decides",
+      sub: "“This also moves…” lists every other car it touches. Approve & ask Sarah holds the pump: nothing ships yet.",
       run: async () => {
-        const [req] = await pending(ARJUN);
-        await api.asUser(ARJUN, `/manager/approvals/${req.id}/decide`, { approve: true });
         await until(async () => (await pending(NEHA)).length > 0, t("Neha's request"));
         setMgr(NEHA);
+        await wait(300);
         await showTab("today");
       },
-      point: [["mgr", "article.areq"]],
-      hold: 7000,
-    },
-    {
-      focus: "cust",
-      caption: "Neha taps Approve & ask Sarah: the pump is held at Store B, not shipped",
-      sub: "Nothing is bought for work Sarah hasn't agreed to. Meanwhile the bay keeps earning: Ravi carries on with her brakes.",
-      run: async () => {
-        const [req] = await pending(NEHA);
-        const res = await api.asUser(NEHA, `/manager/approvals/${req.id}/decide`, { approve: true });
-        const a = res.approval;
-        if (!a?.draft_text) throw new Error(t("No text was drafted for Sarah"));
-        await api.asUser(NEHA, "/messages", { ro_id: SARAH_RO, text: a.draft_text, drafted_by: a.drafted_by, pickup_at: a.pickup_at });
+      point: [["mgr", ".areq-moves"], ["mgr", "article.areq"]],
+      choice: {
+        label: "Approve & ask Sarah",
+        done: async () => (await pending(NEHA)).length === 0,
+        tap: () => tap("mgr", "article.areq .areq-actions .btn-primary"),
       },
-      point: [["cust", ".cnotes li"], ["tech", ".tjob-banner.wait"]],
-      hold: 7000,
+      after: async () => {
+        await findSoon("mgr", ".sheet .phone-bubble");
+        return {
+          caption: t("The pump is held at Store B, not shipped"),
+          sub: t("It arrives about an hour after Sarah says yes. Nothing is bought for work she hasn't agreed to."),
+        };
+      },
     },
     {
-      focus: "cust",
-      caption: "15 minutes pass and Sarah hasn't answered",
-      sub: "The agent reminds her, in her language. If she never answers, the hold is released at 45 minutes so another bay can use the pump.",
-      run: () => api.advanceClock(15),
-      point: [["cust", ".cnotes li"]],
-      hold: 7000,
-    },
-    {
-      focus: "mgr",
-      caption: "30 minutes and still nothing: Neha gets a call task",
-      sub: "It sits with the other customers who need a person.",
+      act: 0, focus: ["tech", "mgr"], who: "The floor keeps earning",
+      caption: "The floor keeps earning: Ravi carries on with Sarah's brakes in Bay 3",
+      sub: "Anyone whose job moved gets “Your plan changed” on their phone, and taps Got it.",
       run: async () => {
+        const sheet = find("mgr", ".sheet-backdrop");
+        if (sheet) sheet.style.display = "none"; // Neha's text waits behind the floor until the next step
+        await tap("mgr", ".viewseg button", "Floor").catch(() => {});
+        point("mgr", ".floor").catch(() => {});
+        for (const id of TECHS) {
+          const notes = await api.asUser(id, "/tech/notices").catch(() => []);
+          const fresh = (notes || []).filter((n) => !n.seen_at);
+          if (fresh.length) {
+            const name = people.technician.find((p) => p.id === id)?.name || "";
+            setTech(id);
+            await wait(1500);
+            screen("tech", "jobs");
+            return { notice: id, sub: t("{name}'s job moved, so {name}'s phone says “Your plan changed”, with Got it.", { name }) };
+          }
+        }
+        return { sub: t("Nobody else's job had to move. Ravi's phone says: carry on with the brake job.") };
+      },
+      point: [["tech", ".tnotices"], ["tech", ".tjob-banner.wait"]],
+      callout: ["tech", ".tnotices"],
+      choice: {
+        label: "Got it",
+        when: (ctx) => ctx.notice,
+        done: async (ctx) => ((await api.asUser(ctx.notice, "/tech/notices").catch(() => [])) || []).every((n) => n.seen_at),
+        tap: () => tap("tech", ".tnotices button", "Got it"),
+      },
+    },
+    {
+      act: 0, focus: ["mgr", "cust"], who: "Neha texts Sarah",
+      caption: "Neha reads both versions, English and Tamil, before it goes",
+      sub: "Sarah's app is in Tamil, so she gets Tamil: same times, with Approve, Not now and Call me.",
+      run: async () => {
+        setTech(RAVI);
+        const sheet = find("mgr", ".sheet-backdrop");
+        if (sheet) sheet.style.display = "";
+        await showTab("today");
+        await findSoon("mgr", ".sheet .phone-bubble-local");
+      },
+      point: [["mgr", ".sheet .phone-bubble-local"]],
+      choice: {
+        label: "Send text",
+        done: async () => (await count(SARAH_RO, "customer_texted")) >= 1,
+        tap: () => tap("mgr", ".sheet .sheet-actions .btn-primary"),
+      },
+      after: async () => {
+        screen("cust", "status");
+        await wait(2500);
+        return { callout: ["cust", ".cnotes li"] };
+      },
+    },
+    {
+      act: 0, focus: ["cust", "mgr"], who: "No answer yet",
+      caption: "No answer: at 15 minutes a reminder, at 30 a call task for Neha",
+      sub: "The reminder reaches Sarah in Tamil; at 30 minutes Neha gets a call task. At 45 the hold is released.",
+      run: async () => {
+        screen("cust", "status");
+        await api.advanceClock(15);
+        await wait(2500);
+        point("cust", ".cnotes li").catch(() => {});
+        await wait(5000);
         await api.advanceClock(15);
         await showTab("customers");
       },
+      callout: ["cust", ".cnotes li"],
       point: [["mgr", "button.cust-row", "Sarah"]],
-      hold: 7000,
     },
     {
-      focus: "cust",
-      caption: "Sarah taps Approve: only now does Store B ship the pump",
-      sub: "The call task closes itself, the pump job is confirmed on the plan and joins her bill.",
+      act: 0, focus: ["cust"], who: "Sarah decides",
+      caption: "Sarah decides on her phone",
+      sub: "Approve, or Not now? Only an Approve ships the pump.",
       run: async () => {
-        const sarah = (await api.users()).customer.find((p) => p.id === SARAH_RO);
-        await api.asCustomer(sarah.link, "/me/approve-repair", {});
+        screen("cust", "status");
+        await wait(800);
       },
-      point: [["cust", ".ccar"], ["mgr", "button.cust-row", "Sarah"]],
-      hold: 6500,
+      point: [["cust", ".cnote-answers"]],
+      choice: {
+        label: "Approve / Not now",
+        done: async () => !((await carOf(SARAH_RO)).awaiting_ok || []).length,
+        tap: () => tap("cust", ".cnote-answers .btn-primary"),
+      },
+      after: async (ctx) => {
+        const car = await carOf(SARAH_RO);
+        ctx.declined = !!car.repair_declined;
+        if (ctx.declined) {
+          return {
+            caption: t("Sarah said Not now: the pump is released"),
+            sub: t("Her brake job finishes on time; the pump is saved on her car as recommended work, with a reminder."),
+          };
+        }
+        await wait(1500);
+        return {
+          caption: t("Sarah taps Approve: only now does Store B ship the pump"),
+          sub: t("Her tracker moves on: found, set aside, on the way. The van leaves now and arrives in about an hour."),
+          callout: ["cust", ".ctrack"],
+        };
+      },
     },
     {
-      focus: "all",
-      caption: "Routine fixes, the agent handles alone. Anything that affects a customer goes to a person.",
-      sub: "Every step, by the agent or a person, is in the log with its reason.",
-      hold: 0,
+      act: 0, focus: ["tech"], who: "The pump is delivered",
+      caption: "The van arrives: “Water pump delivered to Bay 3”",
+      sub: "The shop clock skips to the delivery, as the Director does. Ravi fits it and taps Done.",
+      skip: (ctx) => ctx.declined,
+      run: async () => {
+        setTech(RAVI);
+        await skipToArrival(SARAH_RO);
+        await until(async () => (await count(SARAH_RO, "part_arrived")) >= 1, t("the delivery"));
+        await wait(1200);
+        screen("tech", "jobs");
+        await point("tech", ".tjob-banner.ok", "delivered");
+        setCallout(null);
+        await wait(4000);
+        // He fits each part and finishes the job (and the pump job after it)
+        const job = (await api.asUser(RAVI, "/tech/jobs")).find((j) => j.ro_id === SARAH_RO);
+        for (const p of (job?.parts || []).filter((x) => !x.fitted && x.part_no)) {
+          await api.asUser(RAVI, "/tech/fitted", { ro_id: SARAH_RO, part_no: p.part_no }).catch(() => {});
+        }
+        for (let i = 0; i < 3; i += 1) {
+          if ((await carOf(SARAH_RO)).ready_at) break;
+          const job = (await api.asUser(RAVI, "/tech/jobs")).find((j) => j.ro_id === SARAH_RO);
+          const piece = (job?.plan?.jobs || []).find((x) => !x.done_at);
+          await api.asUser(RAVI, "/tech/done", { ro_id: SARAH_RO, idx: piece?.idx ?? 0 }).catch(() => {});
+          await wait(800);
+        }
+      },
+      callout: ["tech", ".tjob-banner.ok"],
+    },
+    {
+      act: 0, focus: ["cust"], who: "Sarah pays", manual: true,
+      caption: "Sarah sees Ready, and her bill",
+      sub: "Pay live with any method: UPI, card, netbanking or a wallet (test mode, no real money).",
+      skip: (ctx) => ctx.declined,
+      run: async (ctx, i) => {
+        screen("cust", "status");
+        await wait(2500);
+        screen("cust", "bill");
+        await wait(800);
+        // When she has paid, the caption says how: never "UPI" for a netbanking payment
+        (async () => {
+          while (!stopped.current && nav.current.i === i) {
+            const bill = (await carOf(SARAH_RO).catch(() => null))?.bill;
+            if (bill?.paid) {
+              const how = { upi: "UPI", netbanking: "netbanking", card: "card", wallet: "a wallet" }[bill.payment_method] || "";
+              applyOverride(i, {
+                caption: how ? t("Sarah paid {amount} by {how}", { amount: fmtInr(bill.paid_amount), how: t(how) }) : t("Sarah paid {amount}", { amount: fmtInr(bill.paid_amount) }),
+                sub: t("Her bill shows Paid with the reference; Neha's Customers row and the Full record update."),
+              });
+              setDemo((d) => ({ ...d, busy: false }));
+              return;
+            }
+            await sleep(2500);
+          }
+        })();
+      },
+      point: [["cust", ".cbill .btn-primary"]],
+    },
+    // Act 2: the agent alone
+    {
+      act: 1, focus: ["cust", "mgr"], who: "The agent acted first",
+      caption: "Before anyone asked, the agent noticed Noah's pads were missing",
+      sub: "His booked brake job had no pads on the shelf.",
+      run: async (ctx) => {
+        setCust(NOAH_RO);
+        setMgrNote(null);
+        await showTab("today");
+        // The agent's booked-parts check runs now, on the shop clock (held since the reset)
+        await api.bookedCheck();
+        const outcome = await until(async () => {
+          if ((await count(NOAH_RO, "auto_approved")) >= 1) return "auto";
+          if ((await pending(NEHA)).some((r) => r.ro?.ro_id === NOAH_RO)) return "neha";
+          return null;
+        }, t("the agent's decision on Noah's pads"));
+        screen("cust", "status");
+        const item = (await api.sourcing(1)).find((x) => x.stall?.ro_id === NOAH_RO && x.plan_id);
+        const from = (item?.chosen?.[0]?.source || "").split(" - ")[0];
+        const at = item?.arrives_at ? fmtTime(item.arrives_at) : "";
+        await until(async () => ((await carOf(NOAH_RO)).notifications || []).some((n) => n.kind === "text") || outcome === "neha", t("Noah's text"), 15000);
+        ctx.noahFrom = from;
+        ctx.noahAsk = outcome === "neha";
+        if (outcome === "neha") {
+          setMgr(NEHA);
+          await findSoon("mgr", "article.areq", "Noah");
+          return { sub: t("His booked brake job had no pads on the shelf. Getting them now would make Noah late, so the agent doesn't decide alone: Neha does."), callout: ["mgr", "article.areq"] };
+        }
+        return {
+          sub: from
+            ? t("His booked job had no pads on the shelf. {from} sends them, arriving {at}. Noah stays on his promise, so the agent approved alone and texted him in Hindi.", { from, at })
+            : t("His booked job had no pads on the shelf. Noah stays on his promise, so the agent approved alone and texted him in Hindi."),
+        };
+      },
+      point: [["cust", ".cnotes li"]],
+      callout: ["cust", ".cnotes li"],
+      choice: nehaForNoah,
+      after: afterNehaForNoah,
+    },
+    {
+      act: 1, focus: ["tech", "mgr"], who: "Arrives damaged",
+      caption: "Arrives damaged: caught before fitting, Store C sends another set",
+      sub: "No bay time lost on a bad part. Noah stays on promise.",
+      run: async (ctx) => {
+        setMgrNote(null);
+        const texted = await count(NOAH_RO, "customer_texted");
+        await skipToArrival(NOAH_RO);
+        await until(async () => (await count(NOAH_RO, "part_arrived")) >= 1, t("Noah's pads to arrive"));
+        // Whoever holds Noah's job now finds the pads in the bay and checks them before fitting
+        const holder = (await holderOf(NOAH_RO)) || RAVI;
+        ctx.noahTech = holder;
+        setTech(holder);
+        await wait(400);
+        screen("tech", "jobs");
+        const card = await findSoon("tech", "article.tjob", "Noah");
+        card?.scrollIntoView({ block: "center" });
+        const choices = card?.querySelector(".tjob-problem-choices");
+        mark(choices);
+        applyOverride(nav.current.i, { callout: ["tech", "[data-demo-callout]"] });
+        setDemo((d) => ({ ...d }));
+        await wait(2500);
+        const btn = [...(choices?.querySelectorAll("button") || [])].find((b) => b.textContent.includes(t("Damaged")) || b.textContent.includes("Damaged"));
+        if (btn) btn.click();
+        else await api.asUser(holder, "/tech/part-problem", { ro_id: NOAH_RO, problem: "damaged" });
+        const before = await count(NOAH_RO, "auto_approved");
+        const outcome = await until(async () => {
+          if ((await count(NOAH_RO, "auto_approved")) > before) return "auto";
+          if ((await pending(NEHA)).some((r) => r.ro?.ro_id === NOAH_RO)) return "neha";
+          return null;
+        }, t("the new source"));
+        // On the manager, in order: written off, the store left out, the new store and its arrival
+        const item = (await api.sourcing(1)).find((x) => x.stall?.ro_id === NOAH_RO && x.plan_id && !(x.chosen || []).every((c) => c.arrived_at));
+        const next = (item?.chosen?.[0]?.source || "").split(" - ")[0];
+        const old = ctx.noahFrom || t("the first store");
+        const items = [t("Brake pads written off"), t("{store} left out for this part", { store: old })];
+        if (next) items.push(t("{store} sending, arrives {time}", { store: next, time: fmtTime(item.arrives_at) }));
+        setMgrNote({ title: t("Noah's brake pads"), items });
+        const moreTexts = (await count(NOAH_RO, "customer_texted")) - texted;
+        const late = ((await api.schedule(1)).jobs || []).some((j) => j.ro_id === NOAH_RO && j.late_minutes > 0);
+        ctx.noahAsk = outcome === "neha";
+        if (outcome === "neha") {
+          return { caption: t("Arrives damaged: caught before fitting. The new set would make Noah late, so Neha decides"),
+                   sub: t("No bay time lost on a bad part. The agent doesn't approve a late car alone."), callout: ["mgr", "article.areq"] };
+        }
+        return {
+          caption: next ? t("Arrives damaged: caught before fitting, {store} sends another set", { store: next }) : undefined,
+          sub: [t("No bay time lost on a bad part."),
+                late ? t("Noah is now past his promise.") : t("Noah stays on promise."),
+                moreTexts > 0 ? t("His ready time moved later, so he got one text with the new time.") : t("His ready time didn't move later: no new text.")].join(" "),
+        };
+      },
+      callout: ["tech", "[data-demo-callout]"],
+      choice: nehaForNoah,
+      after: afterNehaForNoah,
+    },
+    {
+      act: 1, focus: ["cust", "tech", "mgr"], who: "Delivered",
+      caption: "Delivered",
+      sub: "Two missing parts and one damaged delivery, and both cars went home on their promised time.",
+      run: async (ctx) => {
+        setMgrNote(null);
+        mark(null);
+        // The new set may arrive too late to finish before the shift ends: Neha chooses overtime or tomorrow first
+        const late = ((await api.schedule(1)).unscheduled || []).some((u) => u.ro_id === NOAH_RO);
+        ctx.noahOvertime = late;
+        if (!late) return null;
+        setMgr(NEHA);
+        await showTab("today");
+        await point("mgr", ".choice-buttons");
+        return {
+          caption: t("The new set comes too late to finish before closing: Neha chooses"),
+          sub: t("Stay late with overtime, or finish tomorrow. Noah gets a text with the real time once she chooses."),
+          callout: ["mgr", ".choice-buttons"],
+        };
+      },
+      choice: {
+        label: "Stay late (up to 2 h overtime)",
+        when: (ctx) => ctx.noahOvertime,
+        done: async () => !((await api.schedule(1)).unscheduled || []).some((u) => u.ro_id === NOAH_RO),
+        tap: () => tap("mgr", ".choice-buttons .btn-primary"),
+      },
+      after: async (ctx) => {
+        if (ctx.noahOvertime) {
+          // Her text with the new time (it moved later than he was last told), read and sent by her
+          const before = await count(NOAH_RO, "customer_texted");
+          if (await findSoon("mgr", ".sheet .phone-bubble", null, 20)) {
+            await wait(2000);
+            await tap("mgr", ".sheet .sheet-actions .btn-primary").catch(() => {});
+            await until(async () => (await count(NOAH_RO, "customer_texted")) > before, t("Neha's text to Noah"), 15000).catch(() => {});
+          }
+        }
+        showStep(nav.current.i, { busy: true });
+        await skipToArrival(NOAH_RO);
+        await until(async () => (await count(NOAH_RO, "part_arrived")) >= 2, t("the new pads to arrive"));
+        const holder = (await holderOf(NOAH_RO)) || ctx.noahTech || RAVI;
+        setTech(holder);
+        await wait(400);
+        screen("tech", "jobs");
+        await point("tech", "article.tjob", "Noah");
+        await wait(1500);
+        // Fitted, then Done: the clock moves to the job's planned end
+        const job = (await api.asUser(holder, "/tech/jobs")).find((j) => j.ro_id === NOAH_RO);
+        for (const p of (job?.parts || []).filter((x) => !x.fitted && x.part_no)) {
+          await api.asUser(holder, "/tech/fitted", { ro_id: NOAH_RO, part_no: p.part_no }).catch(() => {});
+        }
+        await wait(800);
+        for (let k = 0; k < 3 && !(await carOf(NOAH_RO)).ready_at; k += 1) {
+          const who = (await holderOf(NOAH_RO)) || holder;
+          const j = (await api.asUser(who, "/tech/jobs")).find((x) => x.ro_id === NOAH_RO);
+          const piece = (j?.plan?.jobs || []).find((x) => !x.done_at);
+          await api.asUser(who, "/tech/done", { ro_id: NOAH_RO, idx: piece?.idx ?? 0 });
+          await wait(800);
+        }
+        setCust(NOAH_RO);
+        screen("cust", "status");
+        await wait(2500);
+        await api.handedOver(NEHA, NOAH_RO);
+        await showTab("today");
+        await wait(1500);
+        // Said only if it is true: each car's ready time against its promise
+        const [sarah, noah] = await Promise.all([carOf(SARAH_RO), carOf(NOAH_RO)]);
+        const lateBy = (c) => (c.ready_at && c.promised_at ? Math.round((new Date(c.ready_at) - new Date(c.promised_at)) / 60000) : null);
+        const ls = lateBy(sarah);
+        const ln = lateBy(noah);
+        if (ls != null && ln != null && ls <= 0 && ln <= 0) return { caption: t("Delivered"), callout: ["cust", ".ccar"] };
+        const say = (name, c, m) => (m == null ? t("{name}'s car isn't finished", { name })
+          : m <= 0 ? t("{name}'s car was ready at {time}, on its promised {promised}", { name, time: fmtTime(c.ready_at), promised: fmtTime(c.promised_at) })
+            : t("{name}'s car was ready at {time}, {m} min after its promised {promised}", { name, time: fmtTime(c.ready_at), m, promised: fmtTime(c.promised_at) }));
+        return {
+          caption: t("Delivered"),
+          sub: `${t("Two missing parts and one damaged delivery.")} ${say("Sarah", sarah, ls)}; ${say("Noah", noah, ln)}.`,
+          callout: ["cust", ".ccar"],
+        };
+      },
+      point: [["mgr", ".side-status"]],
     },
   ];
+  const total = steps.length;
+
+  // ------------------------------------------------------------------ the engine: → runs the next step, ← looks back
+  const nav = useRef({ i: -1, ran: 0, want: null, pick: false, shown: -1, overrides: {}, ctx: {} });
+  const showStep = (i, extra = {}) => {
+    const s = steps[i];
+    const o = nav.current.overrides[i] || {};
+    setDemo((d) => ({
+      ...(d || {}), n: i + 1, total, focus: s.focus, who: s.who, part: s.act, manual: !!s.manual,
+      caption: o.caption || s.caption, sub: o.sub || s.sub, back: i < nav.current.ran - 1, ...extra,
+    }));
+    nav.current.shown = i;
+  };
+  const applyOverride = (i, o) => {
+    if (!o) return;
+    const { callout: c, notice, ...text } = o;
+    nav.current.overrides[i] = { ...(nav.current.overrides[i] || {}), ...text };
+    if (c) nav.current.overrides[i].callout = c;
+    if (nav.current.shown === i) showStep(i, { busy: true });
+  };
+  const pointAll = (list) => (list || []).forEach(([pane, sel, text]) => point(pane, sel, text).catch(() => {}));
+
+  async function runStep(i) {
+    const s = steps[i];
+    const ctx = nav.current.ctx;
+    setCallout(null);
+    showStep(i, { busy: true, choice: null });
+    // Bring the acting phone to the screen that matters now (not an old list)
+    if (s.focus.includes("tech")) screen("tech", "jobs");
+    const out = s.run ? await s.run(ctx, i) : null;
+    if (out?.notice) ctx.notice = out.notice;
+    else if (s.choice?.when) ctx.notice = null;
+    applyOverride(i, out);
+    pointAll(s.point);
+    nav.current.overrides[i] = { ...(nav.current.overrides[i] || {}), callout: (out && out.callout) || s.callout };
+    if (s.choice && (!s.choice.when || s.choice.when(ctx))) {
+      setDemo((d) => ({ ...d, choice: s.choice.label }));
+      nav.current.pick = false;
+      for (;;) {
+        if (await s.choice.done(ctx).catch(() => false)) break;
+        if (nav.current.pick) {
+          nav.current.pick = false;
+          await s.choice.tap(ctx).catch((err) => notify(err.message, "error"));
+        }
+        await wait(700);
+      }
+      setDemo((d) => ({ ...d, choice: null }));
+    }
+    if (s.after) applyOverride(i, await s.after(ctx));
+    setDemo((d) => ({ ...d, busy: false }));
+  }
+
+  /** Wait for → (or the auto-advance) at the end of step i; ← and → in between only look back and forth. */
+  async function gate(i) {
+    let left = AUTO_SECONDS * 1000;
+    for (;;) {
+      if (stopped.current) throw new Error("stopped");
+      const want = nav.current.want;
+      nav.current.want = null;
+      const shown = nav.current.shown;
+      if (want === "back" && shown > 0) {
+        let j = shown - 1;
+        while (j > 0 && steps[j].skip?.(nav.current.ctx)) j -= 1;
+        showStep(j);
+        left = AUTO_SECONDS * 1000;
+      } else if (want === "next") {
+        if (shown < i) {
+          let j = shown + 1;
+          while (j < i && steps[j].skip?.(nav.current.ctx)) j += 1;
+          showStep(j, { busy: false });
+        } else {
+          setCountdown(null);
+          return;
+        }
+      }
+      const live = nav.current;
+      if (live.auto && !live.paused && live.shown === i && !steps[i].manual) {
+        left -= 200;
+        setCountdown(Math.ceil(left / 1000));
+        if (left <= 0) {
+          setCountdown(null);
+          return;
+        }
+      } else {
+        setCountdown(null);
+      }
+      await sleep(200);
+    }
+  }
+
+  /** What this run did, counted from its own event log (never typed in). */
+  async function runCounts() {
+    const log = (await Promise.all([log_(SARAH_RO), log_(NOAH_RO)])).flat();
+    const n = (action, f = () => true) => log.filter((e) => e.action === action && f(e)).length;
+    const texts = log.filter((e) => e.action === "customer_texted");
+    const auto = texts.filter((e) => e.input?.automatic).length;
+    const missing = new Set(log.filter((e) => e.action === "stall_flagged").map((e) => e.ro_id)).size;
+    const rows = [
+      [missing, t("{n} missing parts found", { n: missing })],
+      [n("part_written_off"), t("{n} damaged delivery caught before fitting", { n: n("part_written_off") })],
+      [n("auto_approved"), t("{n} decided by the agent alone", { n: n("auto_approved") })],
+      [n("plan_approved") + n("last_unit_approved"), t("{n} approved by a person", { n: n("plan_approved") + n("last_unit_approved") })],
+      [texts.length, t("{n} texts to customers ({a} automatic)", { n: texts.length, a: auto })],
+      [n("customer_nudged"), t("{n} reminder", { n: n("customer_nudged") })],
+      [n("call_task_created"), t("{n} call task for Neha", { n: n("call_task_created") })],
+      [n("payment_received"), t("{n} payment", { n: n("payment_received") })],
+    ];
+    return rows.filter(([k]) => k > 0).map(([, text]) => text);
+  }
+  const log_ = (ro) => api.audit(ro).catch(() => []);
 
   async function play() {
     stopped.current = false;
+    nav.current = { i: -1, ran: 0, want: null, pick: false, shown: -1, overrides: {}, ctx: {}, auto, paused: false };
+    setPaused(false);
+    setMgrNote(null);
+    // Checked before step 1: a text must never carry a link only this computer can open
+    const pre = await api.preflight().catch(() => null);
+    if (pre && !pre.ok) {
+      setDemo({ n: 0, total, focus: [], error: pre.problems.join(" "), preflight: true });
+      return;
+    }
     try {
-      for (let i = 0; i < steps.length; i += 1) {
-        const s = steps[i];
-        setDemo({ n: i + 1, total: steps.length, caption: s.caption, sub: s.sub, focus: s.focus });
-        if (s.run) await s.run();
-        (s.point || []).forEach((p) => point(p).catch(() => {})); // alongside the hold, never blocking it
-        await wait(s.hold);
+      for (let i = 0; i < total; i += 1) {
+        if (steps[i].skip?.(nav.current.ctx)) continue;
+        nav.current.i = i;
+        await runStep(i);
+        nav.current.ran = i + 1;
+        await gate(i);
       }
-      setDemo((d) => ({ ...d, done: true }));
+      setCallout(null);
+      setMgrNote(null);
+      const counts = await runCounts().catch(() => []);
+      setDemo((d) => ({ ...d, ended: true, busy: false, counts }));
     } catch (err) {
+      setCallout(null);
+      setCurtain(null);
       if (err.message === "stopped") setDemo(null);
-      else setDemo((d) => ({ ...(d || {}), error: err.message }));
+      else setDemo((d) => ({ ...(d || {}), error: err.message, busy: false }));
+    } finally {
+      api.presenterHold(false).catch(() => {}); // the agent's own checks run normally again
     }
   }
 
   function stop() {
     stopped.current = true;
+    setCallout(null);
+    setCurtain(null);
+    setMgrNote(null);
     setDemo(null);
+    api.presenterHold(false).catch(() => {});
   }
+
+  const running = demo && !demo.ended && !demo.error;
+  useEffect(() => {
+    nav.current.auto = auto;
+  }, [auto]);
+  useEffect(() => {
+    nav.current.paused = paused;
+  }, [paused]);
+
+  // The presenter's keys: → next (or the usual answer at a live choice), ← back one step, P pause
+  useEffect(() => {
+    if (!running) return undefined;
+    const press = (k) => {
+      if (k === "ArrowRight") {
+        if (nav.current.paused) return; // held: P carries on
+        if (demo?.choice && nav.current.shown === nav.current.i) nav.current.pick = true;
+        else if (!demo?.busy || nav.current.shown < nav.current.i) nav.current.want = "next";
+      } else if (k === "ArrowLeft") nav.current.want = "back";
+      else if (k === "p" || k === "P") setPaused((p) => !p);
+    };
+    const onKey = (e) => {
+      const el = e.target;
+      if (el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)) return;
+      if (["ArrowRight", "ArrowLeft", "p", "P"].includes(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        press(e.key);
+      }
+    };
+    const onMsg = (e) => e.origin === window.location.origin && e.data?.type === "mp-key" && press(e.data.key);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("message", onMsg);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("message", onMsg);
+    };
+  }, [running, demo?.choice, demo?.busy]);
+
+  // The enlarged copy of a phone's changed element, beside its phone, kept fresh while the step is on
+  const panesRef = useRef(null);
+  const paneRefs = { tech: useRef(null), mgr: useRef(null), cust: useRef(null) };
+  const calloutSpec = running ? nav.current.overrides[nav.current.shown]?.callout : null;
+  const calloutKey = calloutSpec ? calloutSpec.join("|") : "";
+  useEffect(() => {
+    if (!calloutSpec) {
+      setCallout(null);
+      return undefined;
+    }
+    const [pane, selector, text] = calloutSpec;
+    let last = "";
+    const draw = () => {
+      const el = find(pane, selector, text);
+      const frame = frames[pane].current;
+      const box = paneRefs[pane].current?.getBoundingClientRect();
+      if (!el || !frame || !box) {
+        if (last) setCallout(null);
+        last = "";
+        return;
+      }
+      const html = snapshot(el);
+      const f = frame.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      // Inside the panel area, never over the caption bar: its real (zoomed) height decides how high it sits
+      const area = panesRef.current?.getBoundingClientRect();
+      const floor = (area ? area.bottom : window.innerHeight) - 8;
+      const tall = r.height * CALLOUT_ZOOM + 26;
+      const top = Math.max((area ? area.top : 0) + 8, Math.min(f.top + r.top, floor - tall));
+      const next = { html, side: pane === "cust" ? "left" : "right", top, maxH: floor - top,
+                     x: pane === "cust" ? box.left - 18 : box.right + 18, w: r.width };
+      const sig = `${html.length}|${Math.round(top)}|${Math.round(floor)}`;
+      if (sig !== last) {
+        last = sig;
+        setCallout(next);
+      }
+    };
+    draw();
+    const id = setInterval(draw, 900);
+    return () => clearInterval(id);
+  }, [calloutKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The manager's store switcher, inside its frame, asks the page to open that store's manager
+  useEffect(() => {
+    const on = (e) => e.origin === window.location.origin && e.data?.type === "mp-manager" && setMgr(Number(e.data.id));
+    window.addEventListener("message", on);
+    return () => window.removeEventListener("message", on);
+  }, []);
 
   // The manager panel can open full width over the page; the phones are never resized
   const [wide, setWide] = useState(false);
@@ -328,103 +997,87 @@ export default function LiveView() {
     return () => window.removeEventListener("keydown", esc);
   }, [wide]);
 
-  // Demo menu: sample technician notes, sent as if typed on the job
-  const [menu, setMenu] = useState(false);
-  async function sendNote(n) {
-    setMenu(false);
-    try {
-      const stall = await api.postNote(n.roId, n.note);
-      notify(stall.status === "clear" ? t("Note sent: the part is on the shelf") : stall.needs_human_check
-        ? t("Note sent: it doesn't name a part, so a person checks it") : t("Note sent: {bay} is waiting for a part", { bay: stall.bay }), "success");
-    } catch (err) {
-      notify(err.message, "error");
-    }
-  }
+  // A hand-off: when the acting person changes, a dot travels from one pane to the next
+  const lastFocus = useRef(null);
+  const [hop, setHop] = useState(null);
+  const lead = running ? demo.focus.find((f) => f !== "all") : null;
+  useEffect(() => {
+    const from = lastFocus.current;
+    if (lead) lastFocus.current = lead;
+    if (!lead || !from || from === lead) return;
+    const box = panesRef.current?.getBoundingClientRect();
+    const mid = (k) => {
+      const r = paneRefs[k].current?.getBoundingClientRect();
+      return r && box ? r.left - box.left + r.width / 2 : 0;
+    };
+    setHop({ id: `${demo.n}-${lead}`, x0: mid(from), x1: mid(lead) });
+  }, [running && demo.n, lead]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const running = demo && !demo.done && !demo.error;
-  const spot = (pane) => (running && (demo.focus === pane || demo.focus === "all") ? " spot" : running ? " dim" : "");
+  const on = (pane) => running && (demo.focus.includes(pane) || demo.focus.includes("all"));
+  const actChip = (pane) =>
+    running && demo.focus[0] === pane ? <span className="live-act">{t("Step {n} of {total}", demo)} · {t(demo.who)}</span> : null;
+  const spot = (pane) => (on(pane) ? " spot" : running ? " dim" : "");
+  // The manager note sits at the top of the manager window, under its own header bar
+  const notePos = () => {
+    const r = paneRefs.mgr.current?.getBoundingClientRect();
+    // Bottom-left of the manager's screen: clear of the banner buttons at the top (Stay late, Approve)
+    return r ? { top: r.bottom - 36, left: r.left + 28, transform: "translateY(-100%)" } : {};
+  };
 
   return (
-    <div className="live">
-      <header className="live-top">
-        <div className="brand">
-          <span className="brand-name">Missing Piece</span>
-          <span className="concept-tag">{t("Live: three people, one backend")}</span>
-        </div>
-        <div className="live-actions">
-          {running ? (
-            <button className="btn btn-secondary" onClick={stop}>
-              {t("Stop")}
+    <div className={`live ${demo ? "is-demo" : ""}`}>
+      <header className="live-strip">
+        <span className="live-brand">
+          <Logo size={22} />
+          <strong>Missing Piece</strong>
+          <small>{t("Live: three people, one backend")}</small>
+        </span>
+        <Director running={!!running} onPlay={play} onStop={stop} notify={notify} />
+        {running && (
+          <div className="live-keys" role="group" aria-label={t("Presenter controls")}>
+            <button className="dir-btn" onClick={() => (nav.current.want = "back")} aria-label={t("Back one step")} data-tip={t("Back one step (←)")}>←</button>
+            <span className="live-keys-n tnum">{demo.n}/{demo.total}</span>
+            <button className="dir-btn" disabled={paused} onClick={() => (demo.choice ? (nav.current.pick = true) : (nav.current.want = "next"))} aria-label={t("Next step")} data-tip={t("Next (→)")}>→</button>
+            <button className={`dir-btn ${paused ? "on" : ""}`} onClick={() => setPaused((p) => !p)} aria-pressed={paused} data-tip={t("Pause (P)")}>
+              {paused ? "▶" : "❚❚"}
             </button>
-          ) : (
-            <button className="btn btn-primary" onClick={play}>
-              <Play width={14} height={14} /> {t("Watch the automation")}
-            </button>
-          )}
-          <div className="live-menu">
-            <button className="btn btn-ghost" onClick={() => setMenu((m) => !m)} aria-expanded={menu} disabled={!!running}>
-              {t("Demo")} <Icon.Chevron width={14} height={14} />
-            </button>
-            {menu && (
-              <div className="live-menu-pop" role="menu">
-                <span className="live-menu-title">{t("Send a technician's note")}</span>
-                {TEST_NOTES.map((n) => (
-                  <button key={n.label} role="menuitem" onClick={() => sendNote(n)}>
-                    <strong>{t(n.label)}</strong>
-                    <small>“{n.note}”</small>
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
-          <button
-            className={`btn btn-ghost sound-btn ${sound ? "" : "off"}`}
-            onClick={() => {
-              setSound(!sound);
-              setSoundState(!sound);
-              if (!sound) chime("ping");
-            }}
-            aria-pressed={sound}
-            title={sound ? t("Notification sounds are on") : t("Notification sounds are off")}
-          >
-            <Icon.Bell width={16} height={16} /> {sound ? t("Sound on") : t("Sound off")}
-          </button>
-          <button className="btn btn-ghost" onClick={reset} disabled={!!running}>
-            <Icon.Reset width={16} height={16} /> {t("Reset")}
-          </button>
-          <a className="btn btn-ghost" href="#/signin">
-            {t("Sign-in page")}
-          </a>
-        </div>
+        )}
+        <MoreMenu
+          t={t}
+          sound={sound}
+          onSound={() => {
+            setSound(!sound);
+            setSoundState(!sound);
+            if (!sound) chime("ping");
+          }}
+          onReset={reset}
+          resetOff={!!running}
+          auto={auto}
+          onAuto={() => setAuto((a) => !a)}
+        />
       </header>
-      {demo && (
-        <div className={`live-caption ${demo.error ? "error" : ""}`} role="status">
-          <span className="live-step">{demo.error ? t("Stopped") : demo.done ? t("Done") : t("Step {n} of {total}", demo)}</span>
-          <div>
-            <strong>{demo.error ? t("The demo stopped: {msg}", { msg: demo.error }) : t(demo.caption)}</strong>
-            <p>{demo.error ? t("Press Reset, then Watch the automation again.") : t(demo.sub)}</p>
-          </div>
-          {!running && (
-            <button className="btn btn-ghost btn-sm" onClick={() => setDemo(null)}>
-              {t("Close")}
-            </button>
-          )}
-          {running && <span className="live-progress" style={{ width: `${(demo.n / demo.total) * 100}%` }} />}
-        </div>
-      )}
       {wide && <div className="live-scrim" onClick={() => setWide(false)} />}
-      <div className="live-panes" key={key}>
-        <figure className={`live-pane phone${spot("tech")}`}>
+      <div className="live-panes" key={key} ref={panesRef}>
+        {running && hop && (
+          <div className="live-wire" aria-hidden="true">
+            <motion.i key={hop.id} initial={{ left: hop.x0, opacity: 1 }} animate={{ left: hop.x1, opacity: [1, 1, 0] }} transition={{ duration: 0.9, ease: "easeInOut" }} />
+          </div>
+        )}
+        <figure className={`live-pane phone${spot("tech")}`} ref={paneRefs.tech}>
           <figcaption>
             {t("Technician")}
             <Picker people={people.technician} value={tech} onChange={setTech} label={t("Technician")}
                     describe={(p) => `${p.name} · ${t("Store {s}", { s: store(p) })}`} />
           </figcaption>
-          <div className="device device-phone">
-            <iframe title="Technician" ref={techFrame} key={`t${tech}`} src={`#/tech/${tech}`} />
-          </div>
+          {actChip("tech")}
+          <PhoneFrame title="Technician">
+            {keep(tech, demo ? TECHS : []).map((id) => (
+              <iframe key={`t${id}`} title="Technician" src={`#/tech/${id}`} hidden={id !== tech} ref={(el) => el && id === tech && (techFrame.current = el)} />
+            ))}
+          </PhoneFrame>
         </figure>
-        <figure className={`live-pane desk${spot("mgr")}${wide ? " is-wide" : ""}`}>
+        <figure className={`live-pane desk${spot("mgr")}${wide ? " is-wide" : ""}`} ref={paneRefs.mgr}>
           <figcaption>
             {t("Service manager")}
             <Picker people={people.manager} value={mgr} onChange={setMgr} label={t("Service manager")}
@@ -433,22 +1086,119 @@ export default function LiveView() {
               {wide ? t("Close (Esc)") : t("Expand")}
             </button>
           </figcaption>
+          {actChip("mgr")}
           <div className="device device-desk">
             <div className="device-bar" aria-hidden="true"><i /><i /><i /><span>ARC · {t("Service")}</span></div>
-            <iframe title="Manager" ref={mgrFrame} key={`m${mgr}`} src={`#/manager/${mgr}`} />
+            {keep(mgr, demo ? [NEHA, ARJUN] : []).map((id) => (
+              <iframe key={`m${id}`} title="Manager" src={`#/manager/${id}`} hidden={id !== mgr} ref={(el) => el && id === mgr && (mgrFrame.current = el)} />
+            ))}
           </div>
         </figure>
-        <figure className={`live-pane phone${spot("cust")}`}>
+        <figure className={`live-pane phone${spot("cust")}`} ref={paneRefs.cust}>
           <figcaption>
             {t("Customer")}
             <Picker people={people.customer} value={cust} onChange={setCust} label={t("Customer")}
                     describe={(p) => `${p.name}${p.vehicle ? ` · ${p.vehicle}` : ""}`} />
           </figcaption>
-          <div className="device device-phone">
-            {linkOf(cust) && <iframe title="Customer" ref={custFrame} key={`c${cust}`} src={`#/c/${linkOf(cust)}`} />}
-          </div>
+          {actChip("cust")}
+          <PhoneFrame title="Customer">
+            {keep(cust, demo ? [SARAH_RO, NOAH_RO] : []).filter((id) => linkOf(id)).map((id) => (
+              <iframe key={`c${id}`} title="Customer" src={`#/c/${linkOf(id)}`} hidden={id !== cust} ref={(el) => el && id === cust && (custFrame.current = el)} />
+            ))}
+          </PhoneFrame>
         </figure>
       </div>
+      <AnimatePresence>
+        {running && callout && (
+          <motion.div
+            key={calloutKey}
+            className={`live-callout from-${callout.side}`}
+            style={{ top: callout.top, maxHeight: callout.maxH, ...(callout.side === "right" ? { left: callout.x } : { right: window.innerWidth - callout.x }) }}
+            initial={{ opacity: 0, scale: 0.9 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.25 }}
+            aria-hidden="true"
+          >
+            <div className="live-callout-zoom" style={{ width: callout.w }} dangerouslySetInnerHTML={{ __html: callout.html }} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {demo && (
+        <footer className={`live-cap ${demo.error ? "error" : ""}`} role="status" aria-live="polite">
+          {demo.error && demo.preflight ? (
+            <div className="live-cap-text">
+              <strong>{t("Before you start: fix this first")}</strong>
+              <span title={demo.error}>{demo.error}</span>
+            </div>
+          ) : demo.error ? (
+            <div className="live-cap-text">
+              <strong>{t("The walkthrough stopped: {msg}", { msg: demo.error })}</strong>
+              <span>{t("Press Reset, then Watch the automation again.")}</span>
+            </div>
+          ) : demo.ended ? (
+            <div className="live-cap-text">
+              <strong>{t("That's the automation.")}</strong>
+              <span>{t(END_CARD)}</span>
+            </div>
+          ) : (
+            <>
+              <span className="live-cap-act">
+                {t(ACTS[demo.part] || "")}
+                <small className="tnum">{t("Step {n} of {total}", demo)}{demo.back ? ` · ${t("looking back")}` : ""}</small>
+              </span>
+              <AnimatePresence mode="wait">
+                <motion.div key={`${demo.n}-${demo.caption}`} className="live-cap-text" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}>
+                  <strong>{t(demo.caption)}</strong>
+                  {demo.sub && <span>{t(demo.sub)}</span>}
+                </motion.div>
+              </AnimatePresence>
+              <span className="live-cap-next">
+                {demo.choice ? (
+                  <><b>{t("Live choice")}</b> {t(demo.choice)} <small>{t("tap it on the screen, or → for the usual answer")}</small></>
+                ) : demo.busy ? (
+                  <><span className="spinner" /> {t("Working…")}</>
+                ) : demo.manual ? (
+                  <><b>{t("Your turn")}</b> <small>{t("→ when you're done")}</small></>
+                ) : paused ? (
+                  <><b>{t("Paused")}</b> <small>{t("P to carry on")}</small></>
+                ) : countdown != null ? (
+                  <small className="tnum">{t("Next in {n} s", { n: countdown })} · →</small>
+                ) : (
+                  <small>{t("→ next · ← back · P pause")}</small>
+                )}
+              </span>
+              <span className="live-progress" style={{ width: `${(demo.n / demo.total) * 100}%` }} />
+            </>
+          )}
+          {!running && <button className="btn btn-ghost btn-sm" onClick={() => setDemo(null)}>{t("Close")}</button>}
+        </footer>
+      )}
+      <AnimatePresence>
+        {curtain && (
+          <motion.div className="live-curtain" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} role="status">
+            <span className="spinner" /> {curtain}
+          </motion.div>
+        )}
+        {running && mgrNote && (
+          <motion.aside key="mgrnote" className="live-mgrnote" style={notePos()} initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+            <small>{mgrNote.title}</small>
+            <ol>
+              {mgrNote.items.map((x, k) => (
+                <motion.li key={x} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.5 + k * 0.9 }}>{x}</motion.li>
+              ))}
+            </ol>
+          </motion.aside>
+        )}
+        {demo?.ended && demo.counts?.length > 0 && (
+          <motion.div className="live-endcard" initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }} role="dialog" aria-label={t("This run")}>
+            <small>{t("This run, from its own event log")}</small>
+            <ul>{demo.counts.map((x) => <li key={x}>{x}</li>)}</ul>
+            <p>{t(END_CARD)}</p>
+            <button className="btn btn-secondary btn-sm" onClick={() => setDemo(null)}>{t("Close")}</button>
+          </motion.div>
+        )}
+      </AnimatePresence>
       {toast}
     </div>
   );

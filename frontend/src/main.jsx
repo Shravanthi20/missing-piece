@@ -5,6 +5,7 @@ import { startPwa } from "./pwa.js";
 import "./tekion-theme.css";
 import "./styles.css";
 import "./roles/roles.css";
+import "./roles/ui.css";
 
 startPwa(); // installable app, phone notifications, offline shell
 

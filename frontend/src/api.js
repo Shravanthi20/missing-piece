@@ -1,4 +1,5 @@
 // Thin wrapper over the FastAPI backend (proxied by Vite in dev).
+import { setShopOffset } from "./shopClock.js";
 
 // The signed-in demo user (role apps). Sent as X-User-Id; the guided story signs in as nobody.
 let currentUserId = null;
@@ -37,6 +38,9 @@ async function request(path, { user, token, ...options } = {}) {
     const detail = Array.isArray(body?.detail) ? body.detail[0]?.msg : body?.detail;
     throw new Error(detail || `Request failed (${res.status})`);
   }
+  // Every answer says where the shop clock is: a jump (a skip, a finished job) moves every screen at once
+  const offset = res.headers.get("X-Shop-Offset");
+  if (offset !== null && offset !== "") setShopOffset(Number(offset));
   return res.json();
 }
 
@@ -82,6 +86,7 @@ export const api = {
   runScenarios: () => request("/scenarios/run", { method: "POST" }),
   queueStatus: () => request("/queue/status"),
   whyNot: (planId) => request(`/plans/${planId}/why-not`),
+  whyNotCar: (roId) => request(`/repair-orders/${roId}/why-not`),
   lendRisk: () => request("/lend-risk"),
   previewPlan: (planId, body) =>
     request(`/plans/${planId}/preview`, { method: "POST", body: JSON.stringify(body) }),
@@ -90,7 +95,21 @@ export const api = {
   status: () => request("/system/status"),
   setLlm: (enabled) =>
     request("/system/llm", { method: "POST", body: JSON.stringify({ enabled }) }),
-  resetDemo: () => request("/demo/reset", { method: "POST" }),
+  resetDemo: async ({ presenter = false } = {}) => {
+    const res = await request(`/demo/reset${presenter ? "?presenter=true" : ""}`, { method: "POST" });
+    // Every other open screen (other tabs, and frames inside this one) reloads onto the fresh day
+    window.__mpResetBy = res?.demo_epoch || "";
+    try {
+      new BroadcastChannel("mp-demo-reset").postMessage(window.__mpResetBy);
+    } catch {
+      /* no BroadcastChannel: the others notice on their next status check */
+    }
+    return res;
+  },
+  preflight: () => request("/demo/preflight"),
+  handedOver: (managerId, roId) => request(`/manager/ro/${roId}/handed-over`, { user: managerId, method: "POST" }),
+  presenterHold: (on) => request("/demo/presenter", { method: "POST", body: JSON.stringify({ on }) }),
+  bookedCheck: () => request("/demo/booked-check", { method: "POST" }),
   advanceClock: (minutes) => request("/demo/advance", { method: "POST", body: JSON.stringify({ minutes }) }),
 
   // Role apps
@@ -100,13 +119,15 @@ export const api = {
   techReport: (roId, parts, note) =>
     request("/tech/report", { method: "POST", body: JSON.stringify({ ro_id: roId, parts, note }) }),
   techPartHere: (roId) => request("/tech/part-here", { method: "POST", body: JSON.stringify({ ro_id: roId }) }),
+  techFitted: (roId, partNo, fitted = true) => request("/tech/fitted", { method: "POST", body: JSON.stringify({ ro_id: roId, part_no: partNo, fitted }) }),
   techPartProblem: (roId, problem) =>
     request("/tech/part-problem", { method: "POST", body: JSON.stringify({ ro_id: roId, problem }) }),
   voiceConfig: () => request("/tech/voice/config"),
   techDrop: (body) => request("/tech/drop", { method: "POST", body: JSON.stringify(body) }),
   techAvailable: () => request("/tech/availability", { method: "POST", body: JSON.stringify({ available: true }) }),
   jobHistory: (roId) => request(`/tech/jobs/${roId}/history`),
-  techNotices: () => request("/tech/notices"),
+  techNotices: (seen = false) => request(seen ? "/tech/notices?seen=1" : "/tech/notices"),
+  techDone: (roId, idx = 0, done = true) => request("/tech/done", { method: "POST", body: JSON.stringify({ ro_id: roId, idx, done }) }),
   ackNotices: (ids) => request("/tech/notices/ack", { method: "POST", body: JSON.stringify(ids ? { ids } : {}) }),
   handovers: (days = 30) => request(`/manager/handovers?days=${days}`),
   pushKey: () => request("/push/key"),
@@ -134,6 +155,7 @@ export const api = {
   payConfig: () => request("/payments/config"),
   payOrder: () => request("/payments/order", { method: "POST" }),
   payCheck: () => request("/payments/check", { method: "POST" }),
+  payFailed: (body) => request("/payments/failed", { method: "POST", body: JSON.stringify(body) }),
   payVerify: (body) => request("/payments/verify", { method: "POST", body: JSON.stringify(body) }),
 };
 
@@ -169,8 +191,14 @@ export function fmtDuration(ms) {
 }
 
 /** Money everywhere outside the bill: whole rupees with Indian digit grouping (₹8,375; ₹1,25,000). */
+/** Whole rupees for summaries, chips and badges: half a rupee or more rounds up (paise only on the bill). */
+export function roundRupees(n) {
+  const v = Number(n || 0);
+  return Math.sign(v) * Math.floor(Math.abs(v) + 0.5 + 1e-9);
+}
+
 export function fmtInr(n) {
-  return `₹${Math.round(Number(n || 0)).toLocaleString("en-IN")}`;
+  return `₹${roundRupees(n).toLocaleString("en-IN")}`;
 }
 
 export function fmtMoney(n) {

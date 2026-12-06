@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmtTime } from "./api.js";
-import { useNow, usePolling } from "./hooks.js";
+import { usePolling } from "./hooks.js";
+import { useShopClock } from "./shopClock.js";
 import { Icon } from "./components/Icons.jsx";
 import { useRipple, useSpotlight } from "./components/Fx.jsx";
 import StuckScreen from "./screens/StuckScreen.jsx";
@@ -103,7 +104,6 @@ export default function App() {
   const [stallCount, setStallCount] = useState(0);
   const [selectedStall, setSelectedStall] = useState(null);
   const [toast, setToast] = useState(null);
-  const now = useNow(1000);
   const { data: status, refresh: refreshStatus, error: statusError } = usePolling(api.status, 10000);
 
   const notify = useCallback((message, tone = "info") => {
@@ -158,7 +158,7 @@ export default function App() {
 
   const activeIndex = STEPS.findIndex((s) => s.id === active);
   // The shop's clock: real time, or a normal working day when the demo was started off-hours.
-  const shopNow = new Date(now + (status?.shop_offset_seconds || 0) * 1000);
+  const shopNow = useShopClock();
 
   return (
     <div className="app">

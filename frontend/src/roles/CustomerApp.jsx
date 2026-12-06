@@ -1,11 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api, fmtRupees, fmtTime } from "../api.js";
+import { api, fmtInr, fmtRupees, fmtTime } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { chime } from "../components/sound.js";
 import { AppSetup, RoleBar, SignInError, usePwa, useSignedIn, useToast } from "./shell.jsx";
 import { OutboxContext, useCarFeed, useOutbox } from "./outbox.js";
 import { billLabel, useT } from "./i18n.jsx";
+import { SideCar } from "../components/Art.jsx";
+import { useBanners } from "../components/Phone.jsx";
+import { PartTracker, PaySuccess } from "./CustomerTracker.jsx";
+
+const PAY_BY = { upi: "Paid by UPI", netbanking: "Paid by netbanking", card: "Paid by card", wallet: "Paid by wallet" };
 
 function loadRazorpay() {
   if (window.Razorpay) return Promise.resolve(true);
@@ -162,14 +167,28 @@ function StatusTab({ car, onChanged, notify }) {
     }
   }
 
+  const ready = car.step >= car.steps.length - 1 || car.steps[car.step] === "Ready for pickup";
+  // From the moment a part is found for her car, its tracker leads the page in place of the car picture
+  const tracking = extra && !car.repair_declined && !ready;
+
   return (
     <>
-      <section className={`ccar ${car.delayed ? "ccar-late" : ""}`}>
+      {tracking && <PartTracker extra={extra} ready={ready} />}
+      <section className={`ccar ${car.delayed ? "ccar-late" : ""} ${tracking ? "ccar-tracking" : ""}`}>
+        {!tracking && (
+          <div className={`ccar-art ${ready ? "is-ready" : ""}`}>
+            <SideCar vehicle={car.vehicle} seed={car.ro_id} />
+          </div>
+        )}
         <span className="eyebrow">
           {car.store} · RO #{car.ro_id}
         </span>
         <h2>
-          {car.step >= car.steps.length - 1 ? t("Ready for pickup") : t("Ready at {time}", { time: fmtTime(car.pickup_at) })}
+          {car.handed_over_at
+            ? t("Car handed over")
+            : ready
+              ? t("Ready for pickup")
+              : t("Ready at {time}", { time: fmtTime(car.pickup_at) })}
         </h2>
         {car.delayed && (
           <p className="ccar-late-line">
@@ -207,6 +226,7 @@ function StatusTab({ car, onChanged, notify }) {
           )}
         </section>
       )}
+
 
       {extra && (
         <section className="ccard">
@@ -380,9 +400,25 @@ function BillTab({ car, onChanged, notify }) {
   const { data: cfg } = usePolling(api.payConfig, 0);
   const [busy, setBusy] = useState(false);
   const b = car.bill;
+  // The bill turned paid while open (the checkout, or a payment found on the check): show the receipt
+  const wasPaid = useRef(b.paid);
+  const [receipt, setReceipt] = useState(false);
+  useEffect(() => {
+    if (b.paid && !wasPaid.current) {
+      setReceipt(true);
+      chime("ping");
+      if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.([40, 40, 80]);
+    }
+    wasPaid.current = b.paid;
+  }, [b.paid]);
+
+  const [failed, setFailed] = useState(false); // the last try didn't go through: say so, offer Try again
 
   async function pay() {
     setBusy(true);
+    setFailed(false);
+    let failure = null; // a failed attempt inside the checkout (it stays open for another try)
+    let succeeded = false;
     try {
       const order = await api.payOrder();
       if (!(await loadRazorpay())) throw new Error(t("Couldn't load the Razorpay checkout. Check your connection."));
@@ -393,13 +429,14 @@ function BillTab({ car, onChanged, notify }) {
         name: order.name,
         description: order.description,
         order_id: order.order_id,
+        // Every method Razorpay offers (UPI, cards, netbanking, wallets): the customer picks
         prefill: { name: order.customer },
         theme: { color: "#087aff" },
         handler: async (resp) => {
+          succeeded = true;
           try {
             await api.payVerify(resp);
             await onChanged();
-            notify(t("Payment received. Thank you!"), "success");
           } catch (err) {
             notify(err.message, "error");
           }
@@ -409,17 +446,22 @@ function BillTab({ car, onChanged, notify }) {
           // page in another window), so ask the backend to check with Razorpay
           ondismiss: async () => {
             setBusy(false);
+            if (succeeded) return;
             try {
-              const car = await api.payCheck();
+              const res = failure ? null : await api.payFailed({ order_id: order.order_id, cancelled: true });
+              if (!(res || (await api.payCheck())).bill?.paid) setFailed(true);
               await onChanged();
-              if (car?.bill?.paid) notify(t("Payment received. Thank you!"), "success");
             } catch {
-              /* nothing to add: the bill shows what's owed */
+              setFailed(true); // nothing confirmed paid: the bill shows what's owed
             }
           },
         },
       });
-      rzp.on("payment.failed", (r) => notify(r.error?.description || t("Payment failed"), "error"));
+      rzp.on("payment.failed", (r) => {
+        failure = r.error?.description || t("Payment failed");
+        api.payFailed({ order_id: order.order_id, reason: failure }).catch(() => {});
+      });
+      window.__mpCheckout = rzp; // a demo reset closes it, so no checkout from before the reset stays open
       rzp.open();
     } catch (err) {
       notify(err.message, "error");
@@ -463,21 +505,30 @@ function BillTab({ car, onChanged, notify }) {
       {b.paid ? (
         <div className="paid-box">
           <Icon.Check width={18} height={18} /> {t("Paid")} {fmtRupees(b.paid_amount)}
-          <small>{b.payment_id}</small>
+          {b.payment_method && <small>{t(PAY_BY[b.payment_method] || "Paid by {method}", { method: b.payment_method })}</small>}
+          <small>{t("Payment reference")} {b.payment_id}</small>
           {b.refund_due > 0 && <small className="refund-line">{t("{amount} will be refunded to you", { amount: fmtRupees(b.refund_due) })}</small>}
         </div>
       ) : (
         <>
+          {failed && (
+            <div className="pay-failed" role="alert">
+              <Icon.Alert width={16} height={16} />
+              <span>{t("Payment didn't go through")}</span>
+              <button className="btn btn-secondary btn-sm" onClick={pay} disabled={busy}>{t("Try again")}</button>
+            </div>
+          )}
           <button className="btn btn-primary btn-lg btn-block" onClick={pay} disabled={busy || !cfg?.enabled || !outbox.online}>
             {busy ? <span className="spinner dark" /> : <Icon.Lock width={16} height={16} />} {t("Pay {amount}", { amount: fmtRupees(b.due) })}
           </button>
           <small className="subtle center">
             {cfg?.enabled
-              ? t("Secure checkout by Razorpay · test mode: use a test card, no real money moves")
+              ? t("Secure checkout by Razorpay · test mode, pay any way you like: no real money moves")
               : t("Payments aren't set up yet: the Razorpay test keys go in backend/.env")}
           </small>
         </>
       )}
+      <PaySuccess bill={receipt && b.paid ? b : null} car={car} onClose={() => setReceipt(false)} />
     </section>
   );
 }
@@ -486,7 +537,14 @@ export default function CustomerApp({ id }) {
   const { t, lang } = useT();
   const { user, error } = useSignedIn(api, id, "customer");
   const [notify, toast] = useToast();
+  const [banner, banners] = useBanners();
   const [tab, setTab] = useState("status");
+  // The Live view's guided demo brings this phone to the screen that matters for the step
+  useEffect(() => {
+    const on = (e) => e.origin === window.location.origin && e.data?.type === "mp-screen" && ["status", "chat", "bill"].includes(e.data.screen) && setTab(e.data.screen);
+    window.addEventListener("message", on);
+    return () => window.removeEventListener("message", on);
+  }, []);
   const pwa = usePwa();
   const [back, setBack] = useState(0); // queued actions just sent after reconnecting
   // Opened without a connection: show the saved car and keep trying (the sign-in check failed offline)
@@ -508,21 +566,20 @@ export default function CustomerApp({ id }) {
     const ids = car.notifications.map((n) => n.id);
     if (seen.current) {
       const fresh = car.notifications.filter((n) => !seen.current.has(n.id));
+      const open = () => setTab("status");
       if (fresh.length > 1) {
         // Several at once: usually what came in while the connection was down
-        notify(t("{n} new updates on your car", { n: fresh.length }), "info");
-        chime("ping");
+        banner({ title: t("{n} new updates on your car", { n: fresh.length }), tone: "ok", onOpen: open });
       } else if (fresh[0]) {
-        notify(`${t(fresh[0].title)}: ${fresh[0].text.slice(0, 90)}${fresh[0].text.length > 90 ? "…" : ""}`, "info");
-        chime("ping");
+        const text = fresh[0].text_local || fresh[0].text;
+        banner({ title: t(fresh[0].title), body: `${text.slice(0, 110)}${text.length > 110 ? "…" : ""}`, tone: fresh[0].asks ? "wait" : "ok", onOpen: open });
       }
       if (fresh[0]) pwa.local(t(fresh[0].title), (fresh[0].text_local || fresh[0].text).slice(0, 200), `car-${car.ro_id}`);
     }
     seen.current = new Set(ids);
     const lastManager = [...car.chat].reverse().find((m) => m.sender === "manager");
     if (seenChat.current !== null && lastManager && lastManager.id > seenChat.current && tab !== "chat") {
-      notify(`${lastManager.author}: ${lastManager.text.slice(0, 80)}`, "info");
-      chime("ping");
+      banner({ title: lastManager.author, body: lastManager.text.slice(0, 110), tone: "ok", onOpen: () => setTab("chat") });
     }
     seenChat.current = car.chat.length ? car.chat[car.chat.length - 1].id : 0;
   }, [car, notify, tab]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -573,9 +630,10 @@ export default function CustomerApp({ id }) {
         </button>
         <button className={tab === "bill" ? "on" : ""} onClick={() => setTab("bill")}>
           <Icon.Key width={18} height={18} /> {t("Bill")}
-          {car && !car.bill.paid && <span className="nav-amt">{fmtRupees(car.bill.due).replace(/\.\d+$/, "")}</span>}
+          {car && !car.bill.paid && <span className="nav-amt">{fmtInr(car.bill.due)}</span>}
         </button>
       </nav>
+      {banners}
       {toast}
     </div>
     </OutboxContext.Provider>
