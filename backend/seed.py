@@ -267,7 +267,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
         RepairOrder(id=4522, vin="5J6RW2H89LA014210", store_id=1, bay_id=1, tech_id=2, job_type="oil change", customer_name="David", status="scheduled", scheduled_date=today, promised_at=at(12, 0), duration_minutes=60),
         RepairOrder(id=4523, vin="1FTEW1EP5LFA10234", store_id=1, bay_id=2, tech_id=3, job_type="battery replacement", customer_name="Liam", status="in_progress", scheduled_date=today, promised_at=at(11, 30), duration_minutes=45),
         RepairOrder(id=4524, vin="4T1G11AK9MU512345", store_id=1, bay_id=4, tech_id=2, job_type="oil change", customer_name="Emma", status="scheduled", scheduled_date=today, promised_at=at(14, 0), duration_minutes=60),
-        RepairOrder(id=4525, vin="2T3BFREV8FW312018", store_id=1, bay_id=1, tech_id=1, job_type="brake job", customer_name="Noah", status="scheduled", scheduled_date=today, promised_at=at(15, 30), duration_minutes=90),
+        RepairOrder(id=4525, vin="2T3BFREV8FW312018", store_id=1, bay_id=1, tech_id=1, job_type="brake job", customer_name="Noah", status="scheduled", scheduled_date=today, promised_at=at(17, 30), duration_minutes=90),
         RepairOrder(id=4526, vin="4S4BTANC5M3118822", store_id=1, bay_id=2, tech_id=3, job_type="brake job", customer_name="Olivia", status="scheduled", scheduled_date=today, promised_at=at(16, 0), duration_minutes=90),
         # Bay 4 is busy all morning: Grace's suspension repair with Omar, under way since 10:00 (story time).
         RepairOrder(id=4541, vin="4S4BTGND3M3175312", store_id=1, bay_id=4, tech_id=7, job_type="suspension repair", customer_name="Grace", status="in_progress", scheduled_date=today, promised_at=at(13, 0), duration_minutes=180),

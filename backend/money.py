@@ -1,8 +1,15 @@
 """Money as shown anywhere in the app: rupees, Indian digit grouping, no paise (₹8,375; ₹1,25,000)."""
 
 
+def whole_rupees(v: float) -> int:
+    """Whole rupees, half a rupee or more rounding up (Python's round() would round 0.5 to even)."""
+    x = float(v or 0)
+    n = int(abs(x) + 0.5 + 1e-9)
+    return -n if x < 0 else n
+
+
 def inr(v: float) -> str:
-    n = int(round(float(v or 0)))
+    n = whole_rupees(v)
     sign, n = ("-" if n < 0 else ""), abs(n)
     s = str(n)
     if len(s) > 3:

@@ -32,7 +32,9 @@ class Settings:
     NO_SOURCE_UPDATE_HOUR: int = int(os.getenv("NO_SOURCE_UPDATE_HOUR", "12"))
     # A repair the customer declined: remind them this many days later
     DEFERRED_REMINDER_DAYS: int = int(os.getenv("DEFERRED_REMINDER_DAYS", "14"))
-    VOICE_AI_TIMEOUT_SECONDS: float = float(os.getenv("VOICE_AI_TIMEOUT_SECONDS", "10.0"))
+    VOICE_AI_TIMEOUT_SECONDS: float = float(os.getenv("VOICE_AI_TIMEOUT_SECONDS", "15.0"))
+    # The voice reader's second AI when the first one fails (quota, outage): Sarvam's chat model, same key as voice
+    SARVAM_LLM_MODEL: str = os.getenv("SARVAM_LLM_MODEL", "sarvam-105b")
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
@@ -45,6 +47,8 @@ class Settings:
     # moment the data is seeded or reset, rounded up to the next quarter hour. Set e.g.
     # DEMO_CLOCK=10:15 to pin the original story times (tests and rehearsals do this).
     DEMO_CLOCK: str = os.getenv("DEMO_CLOCK", "")
+    # The store's time zone: the shop clock and every "today" follow it, whatever zone the server runs in.
+    STORE_TZ: str = os.getenv("STORE_TZ", "Asia/Kolkata")
 
     # Cost constants, in rupees like the bill. The environment names end in _INR so an older
     # .env that still has dollar values can't mix with rupee prices.

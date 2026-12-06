@@ -5,7 +5,8 @@ call_llm() never raises: on AI switched off, no key, timeout or any error it
 returns None, and the caller uses its deterministic fallback.
 """
 from concurrent.futures import TimeoutError as FuturesTimeoutError
-from typing import Optional
+import time
+from typing import Optional, Tuple
 
 import httpx
 
@@ -57,6 +58,47 @@ def call_llm(prompt: str, timeout: Optional[float] = None) -> Optional[str]:
     except Exception:  # noqa: BLE001 - any AI failure means "use the fallback"
         return None
     return text or None
+
+
+def _sarvam_text(prompt: str, timeout: float) -> str:
+    resp = httpx.post(
+        "https://api.sarvam.ai/v1/chat/completions",
+        headers={"api-subscription-key": settings.SARVAM_API_KEY},
+        json={"model": settings.SARVAM_LLM_MODEL, "temperature": 0.1, "messages": [{"role": "user", "content": prompt}]},
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    return (resp.json()["choices"][0]["message"].get("content") or "").strip()
+
+
+PRIMARY_SHARE_SECONDS = 4.0  # with a second AI to fall back on, the first gets this long
+
+
+def call_llm_named(prompt: str, timeout: float) -> Tuple[Optional[str], Optional[str]]:
+    """(text, which AI answered: "Gemini", "OpenAI" or "Sarvam"), or (None, None).
+    The configured AI first; if it fails (quota, outage, slow), Sarvam's chat model when a Sarvam
+    key is set. Off when the AI layer is switched off."""
+    if not settings.LLM_ENABLED:
+        return None, None
+    start = time.monotonic()
+    provider = llm_provider()
+    backup = bool(settings.SARVAM_API_KEY)
+    if provider is not None:
+        text = call_llm(prompt, timeout=min(timeout, PRIMARY_SHARE_SECONDS) if backup else timeout)
+        if text:
+            return text, {"gemini": "Gemini", "openai": "OpenAI"}[provider]
+    left = timeout - (time.monotonic() - start)
+    if not backup or left < 1:
+        return None, None
+    future = _LLM_POOL.submit(_sarvam_text, prompt, left)
+    try:
+        text = future.result(timeout=left)
+    except FuturesTimeoutError:
+        future.cancel()
+        return None, None
+    except Exception:  # noqa: BLE001 - both failed: the keyword rules read it
+        return None, None
+    return (text, "Sarvam") if text else (None, None)
 
 
 def warm_up() -> None:

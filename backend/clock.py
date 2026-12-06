@@ -9,7 +9,7 @@ screen agrees on the time.
 
 The offset (shop time minus real time) is saved in the app_state table so it survives a restart.
 """
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 
 from config import settings
@@ -22,8 +22,18 @@ _loaded_at: float = 0.0
 _TTL_SECONDS = 5.0  # other processes (the queue worker) pick up a demo reset within seconds
 
 
+def _zone():
+    try:
+        from zoneinfo import ZoneInfo
+
+        return ZoneInfo(settings.STORE_TZ)
+    except Exception:  # noqa: BLE001 - no tz database on the host: India has one fixed offset
+        return timezone(timedelta(hours=5, minutes=30))
+
+
 def _real_now() -> datetime:
-    return datetime.now()
+    """The real time in the store's time zone (naive), not the server's."""
+    return datetime.now(_zone()).replace(tzinfo=None)
 
 
 def start_day(real_now: Optional[datetime] = None, db=None) -> datetime:
@@ -94,6 +104,27 @@ def now() -> datetime:
 
 def today() -> date:
     return now().date()
+
+
+def _utc_to_shop() -> timedelta:
+    """Shop time minus real UTC time: the store's zone plus any demo shift, to the second."""
+    gap = _real_now() + timedelta(seconds=offset_seconds()) - datetime.utcnow()
+    return timedelta(seconds=round(gap.total_seconds()))
+
+
+def from_utc(stamp: datetime) -> datetime:
+    """A stored UTC timestamp (created_at and the like) on the shop clock, so its date is the shop's date."""
+    return stamp + _utc_to_shop()
+
+
+def to_utc(shop: datetime) -> datetime:
+    """A shop-clock time as UTC, to compare with stored UTC timestamps."""
+    return shop - _utc_to_shop()
+
+
+def day_start_utc() -> datetime:
+    """When the shop's today began, in UTC."""
+    return to_utc(datetime.combine(today(), time.min))
 
 
 def is_shifted() -> bool:

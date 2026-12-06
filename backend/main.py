@@ -38,6 +38,14 @@ async def lifespan(app: FastAPI):
 
         # Earlier-pickup texts wait for the plan to settle (90 s), then go out as one text
         scheduler.add_job(flush_all, "interval", seconds=15, id="pickup_texts", replace_existing=True)
+        from workflow.booked import run_check as source_booked
+
+        # A booked job's own part that isn't on the shelf is found before the technician gets to it
+        scheduler.add_job(source_booked, "interval", seconds=15, id="booked_parts", replace_existing=True)
+        from replan.arrivals import run_check as arrive_due
+
+        # Demo: a sister-store part is checked in at the bay by itself once its van is due
+        scheduler.add_job(arrive_due, "interval", seconds=5, id="demo_arrivals", replace_existing=True)
         scheduler.start()
     yield
     if scheduler.running:
@@ -58,6 +66,21 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.middleware("http")
+async def remember_public_address(request, call_next):
+    """Customer links in texts use the address the app is opened at (a tunnel) when APP_URL is local."""
+    from workflow.links import saw_request
+
+    h = request.headers
+    saw_request(h.get("origin"), h.get("x-forwarded-host") or h.get("host"), h.get("x-forwarded-proto"))
+    response = await call_next(request)
+    # Where the shop clock is, on every answer: a screen that sees it change moves every other screen too
+    import clock
+
+    response.headers["X-Shop-Offset"] = f"{clock.offset_seconds():.0f}"
+    return response
+
 
 app.include_router(spot_router, tags=["Spot"])
 app.include_router(source_router, tags=["Source"])

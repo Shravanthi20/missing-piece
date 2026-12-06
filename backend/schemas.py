@@ -96,6 +96,7 @@ class SystemStatus(BaseModel):
     shop_now: Optional[datetime] = None  # the shop's clock (a demo started off-hours runs on 10:15 AM time)
     shop_clock_shifted: bool = False
     shop_offset_seconds: float = 0.0  # shop time minus real time
+    demo_epoch: str = ""  # changes on every demo reset: open screens reload when they see a new one
 
 
 class LlmToggleIn(BaseModel):
