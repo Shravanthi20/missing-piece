@@ -76,6 +76,29 @@ A per-bay timeline for today (8 AM – 6 PM) drawn from live ROs, coloured by jo
 5. **Works on a phone.** The rail becomes a top bar below 860px; nothing scrolls sideways at 375px.
 6. **Respects reduced motion.** Pulses and fades switch off with `prefers-reduced-motion`.
 
+## The role apps: built to feel like real apps
+
+The technician, manager and customer apps (`#/tech`, `#/manager`, `#/c`, all three on `#/live`) follow these on top of the rules above.
+
+| Piece | What it is | Driven by |
+|-------|------------|-----------|
+| Phone status bar | The shop's demo time, signal and battery on both phone frames | `/system/status` (shop clock offset) |
+| Banners | Slide down inside the phone with a chime and a short vibration (after the first tap): part on its way, delivered, wrong or damaged, plan changed, new texts | The jobs, notices and car the apps already poll; the first load is the starting point, not news |
+| Technician tabs | **Jobs** (with *My bay*: the car from above and its parts as a checklist), **Parts**, **Messages**, each with a count | `/tech/jobs`, `/tech/notices` |
+| Voice | A waveform that follows the microphone while recording, then the *I heard* card with each part popping in | The browser's audio analyser; `/tech/voice` |
+| Manager frame | Icon rail, store switcher, bell with an unread count, toasts | `/manager/inbox`, `/manager/customers`, `/sourcing`, `/schedule` |
+| Service floor | Cars in bays, queues, *Waiting on part*, *Ready for pickup*; moves one car at a time on a re-plan with an outline left behind; a puzzle piece snaps on when a part reaches the car | `/schedule` and `/manager/customers` with the shop clock |
+| Customer tracker | *Part found → On the way → At your car → Being fitted*; the van sits where the real ETA puts it | `/me/car` (`arrives_at`, `eta_hours`) |
+| Receipt | A tick and the receipt when the bill turns paid | `/me/car` `bill.paid` |
+| Reports | Three count-up tiles with a sparkline of the days shown | `/manager/reports` `daily` |
+| Director bar (`#/live` only) | Part late, part arrived, wrong or damaged, walk-in, no-show, +15 min, sample notes, Watch the automation | Sends `/events`, `/demo/advance`, `/notes` like the real systems would |
+
+- **Every animation comes from real state.** The floor moves because the plan changed, the van moves because of the real ETA, the replay acts through the same API the apps use. Nothing is a scripted video.
+- **Colour is for status.** Working green, waiting on a part red, needs an answer amber, ready teal. The blue gradient (`#087aff` → `#01b3ff`) is only for the brand and the AI at work (the floor's change line, the tracker, the voice being read).
+- **Timing.** 150 ms for controls, 300 ms for panels and the drawer, about 700 ms for each move on the floor, spring easing. With `prefers-reduced-motion` the floor jumps straight to the new places and animations switch off.
+- **Empty states** use the finished-puzzle drawing: *All parts in place*.
+- The phone frames are never resized; the status bar sits inside the same frame.
+
 ## Files
 
 | File | Purpose |
@@ -86,3 +109,11 @@ A per-bay timeline for today (8 AM – 6 PM) drawn from live ROs, coloured by jo
 | `frontend/src/components/Icons.jsx` | Inline SVG icons |
 | `frontend/src/screens/*.jsx` | The three screens |
 | `frontend/src/styles.css` | Design tokens and all styles |
+| `frontend/src/components/Art.jsx` | Puzzle-piece logo, top-down and side-view cars, part icons, *All parts in place* |
+| `frontend/src/components/Phone.jsx` | Phone status bar, frame and slide-down banners, the shop clock |
+| `frontend/src/screens/ServiceFloor.jsx` | The service floor and its car drawer |
+| `frontend/src/roles/Director.jsx` | The Live view's Director bar |
+| `frontend/src/roles/ManagerChrome.jsx` | Manager rail, store switcher, bell, toasts and the feed behind them |
+| `frontend/src/roles/CustomerTracker.jsx` | The customer's part tracker and payment receipt |
+| `frontend/src/roles/TechBay.jsx` | The technician's bay display on a tablet, and the one part-state look (colours, fit tick) shared with the phone |
+| `frontend/src/roles/ui.css` | Styles and timing for all of the above |

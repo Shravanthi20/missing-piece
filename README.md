@@ -45,7 +45,7 @@ Team **ImaginAI**: Shravanthi S · Saravana Priyaa C R · Amrita Vishwa Vidyapee
 - [How a fix is ranked](#how-a-fix-is-ranked) · [Why not the other sources](#why-not-the-other-sources) · [Lending risk for sister stores](#lending-risk-for-sister-stores)
 - [A human decides whenever someone's time or money is at stake](#a-human-decides-whenever-someones-time-or-money-is-at-stake)
 - [After the approval: following through](#after-the-approval-following-through)
-- [Hand the job over](#a-technician-who-cant-carry-on-hand-the-job-over) · [Plan-change notices](#technicians-confirm-plan-changes) · [Voice notes](#voice-notes)
+- [Hand the job over](#a-technician-who-cant-carry-on-hand-the-job-over) · [Plan-change notices](#technicians-confirm-plan-changes) · [The service floor](#the-service-floor) · [Voice notes](#voice-notes)
 - [The customer's own language](#in-the-customers-own-language) · [Offline](#when-the-customers-connection-drops) · [Installable apps and notifications](#installable-apps-and-phone-notifications)
 - [Architecture](#architecture) · [Edge cases, handled](#edge-cases-handled)
 
@@ -113,10 +113,11 @@ What if Arjun says **Keep it here**? The request moves to the next usable source
 
 | | Feature | What it does |
 |---|---|---|
-| 🎙️ | **Report by voice** | Speak in Hindi, Kannada, Tamil or English. The **You said** card shows what was heard, in their words and in English, with each part to approve or retry, plus **Approve all** and **Retry all**. [More](#voice-notes) |
+| 🎙️ | **Report by voice** | Speak in Hindi, Kannada, Tamil or English. A live waveform follows the voice while recording. The **I heard** card shows what was heard, in their words and in English, and each part pops in with its icon to approve or retry, plus **Approve all** and **Retry all**. [More](#voice-notes) |
 | 🧾 | **Or pick the part** | **Report a missing part** lists only parts that fit this car's VIN. |
 | 🚦 | **Every part's state** | Finding it → waiting for approval → held → on the way → delivered to the bay → on the shelf. |
-| 📬 | **"Delivered to Bay 3"** | A ping when the part reaches the bay. **Wrong part** or **Damaged** from the phone gets a red *Don't fit it* warning while the agent finds another. |
+| 🚗 | **My bay** | The car in the bay seen from above, coloured by status, with what it needs as a checklist. Tabs at the bottom: **Jobs**, **Parts** (every part across the jobs, one checklist) and **Messages**, each with a count. |
+| 📬 | **"Delivered to Bay 3"** | A banner slides down from the top of the phone, with a chime and a buzz, when a part is on its way, reaches the bay, or the plan changes. **Wrong part** or **Damaged** from the phone gets a red *Don't fit it* warning while the agent finds another. |
 | 🔀 | **Your plan changed** | Old bay and time crossed out, new ones in bold, and why. **Got it** or **Got it, all 3**. [More](#technicians-confirm-plan-changes) |
 | 🤲 | **Hand over** | One job or all of them, with a reason and a note. The next technician gets the job's whole history. **I'm back** when they return. [More](#a-technician-who-cant-carry-on-hand-the-job-over) |
 | 📱 | **Built for the bay** | Installable app, push notifications, a two-column tablet layout, 48 px buttons for gloved hands, the whole app in their language. |
@@ -127,7 +128,9 @@ What if Arjun says **Keep it here**? The request moves to the next usable source
 
 | | Section | What's in it |
 |---|---|---|
-| ✅ | **Today** | What needs a decision, with a count. **Approve & ask Sarah**, **Approve & order**, or **Reject** → **Not today** / **I'll get the part myself**. Before the tap: *"This also moves Grace's pickup from 1:45 to 2:30 PM."* Then the bay timeline six hours ahead, pickup times, *Plan changes not seen yet*, *Jobs handed over today*, and *Something changed?* for no-shows, walk-ins, late, arrived, wrong or damaged parts. |
+| ✅ | **Today** | What needs a decision, with a count. **Approve & ask Sarah**, **Approve & order**, or **Reject** → **Not today** / **I'll get the part myself**. Before the tap: *"This also moves Grace's pickup from 1:45 to 2:30 PM."* Then the **Service floor** (below), pickup times, *Plan changes not seen yet* and *Jobs handed over today*. **Day plan** switches the floor to the bay timeline six hours ahead. |
+| 🅿️ | **Service floor** | One column per bay with a top-down car in it, coloured by status (working green, waiting on a part red, needs an answer amber, ready teal), its RO, and a ring for the time left before the promise. In front of each bay, the cars queued for it with their start times; below, *Waiting on part* and *Ready for pickup*. Tap a car for its jobs, part steps and latest arrival. [More](#the-service-floor) |
+| 🔔 | **Bell and toasts** | A slim icon rail, a store switcher, and a bell that counts what happened: a new request, a customer asking for a person, a part sent by another store or checked in, a re-plan. Each also slides in as a toast. |
 | 👥 | **Customers** | Search by name, phone, RO, plate or car. Filter chips with counts (Needs your OK, Waiting on part, Late, Ready). A side panel with messages, approvals, parts and the bill. Texts are written in English and arrive in the customer's language; both versions are shown before **Send**. |
 | 📦 | **Parts** | What to keep on the shelf: on the shelf vs suggested, a 30-day strip of stalls, stocking cost against idle-bay cost, *Why N?* for the formula, and an **Order** button. Plus tomorrow's bookings that are missing a part. |
 | 📊 | **Reports** | 7, 30 or 90 days against the period before: idle bay hours and money saved, promises kept, time to a plan, stalls by how they were solved, top parts, hand-overs by reason, the 50-scenario proof, the **ROI calculator** and the *Full record* of every step by the agent or a person. |
@@ -139,12 +142,13 @@ What if Arjun says **Keep it here**? The request moves to the next usable source
 
 | | Feature | What it does |
 |---|---|---|
-| 📍 | **Live tracking** | Status, ready time, and every update, without logging in (the link is a random code, never the RO number). |
+| 📍 | **Live tracking** | Status, ready time, and every update, without logging in (the link is a random code, never the RO number). New updates slide down as banners. |
+| 🚚 | **Where's my part** | A delivery-style tracker: *Part found → On the way → At your car → Being fitted*. On the way, the van sits where the real ETA puts it, with minutes to go. |
 | 👍 | **Answer on the message** | **Approve**, **Not now** (with an honest warning about the risk) or **Call me**, instead of "Reply YES". |
 | 💬 | **Chat assistant** | Answers "Why is it late?" in her language, and hands over to a person on **Talk to a person**. |
 | 🌐 | **Her language** | Tamil, Hindi or Kannada for every button, text and even names (Ravi → ரவி). **Show English** any time. |
 | 📶 | **Works offline** | Shows the last confirmed update; what she taps is queued and sent when she's back online. |
-| 💳 | **Pay and collect** | The bill (including any goodwill discount or refund due), store pickup or home delivery, and Razorpay checkout. |
+| 💳 | **Pay and collect** | The bill (including any goodwill discount or refund due), store pickup or home delivery, and Razorpay checkout. When the payment lands, a tick and a receipt. |
 | 🔔 | **Notifications** | Install it as *My car* and get every text in the phone's notification bar. |
 
 ### Behind the scenes: the agent
@@ -164,7 +168,7 @@ What if Arjun says **Keep it here**? The request moves to the next usable source
 |---|---|
 | `#/` | **Landing page.** The pitch in motion: a bay board that loops *moving → stuck → found → re-planned*, an idle-bay meter, the four-step flow, a cost race (cheapest part vs cheapest fix), the features, the three apps in device frames and the judges' questions. All animation stops when the device asks for reduced motion. |
 | `#/how` | **How to Use.** 25 walkthroughs in six groups. Each has numbered steps tagged by *whose screen* (Ravi, Carlos, Neha, Arjun, Sarah, Guided story), *what you should see*, and links that open the right screen. It covers every branch: Store B sends or keeps its last unit, approve / reject / *I'll get it myself*, an unsafe lender, the agent approving alone, *Not now* and no answer, wrong, damaged or late parts with the overtime choice, hand-over, plan changes, no-shows and walk-ins, voice, offline, languages, install, AI off, and Reports with ROI. |
-| `#/live` | **All three roles side by side** on one backend: technician, manager (switch between Neha and Arjun) and customer. **Expand** opens the manager full width, **Demo** sends a sample note, **+15 min** moves the shop clock, **Sound on/off** chimes on new requests. |
+| `#/live` | **All three roles side by side** on one backend: technician, manager (switch between Neha and Arjun) and customer, the phones with a status bar showing the demo time. The **Director** bar makes things happen at Store A: **Part late**, **Part arrived**, **Wrong / damaged**, **Walk-in**, **No-show**, **+15 min** on the shop clock, **Sample notes**, and **Watch the automation**. The same bar sits above the manager app opened on its own on a computer (`#/manager/201`), outside the app itself; **X** hides it. The technician and customer pages show only the phone or tablet, scaled to fill the window. **Expand** opens the manager full width; **Sound on/off** for the chimes. |
 | `#/story` | **Guided story**: the single-screen walkthrough of Stuck → Found → Moving, with the AI switch and **Reset demo data**. |
 | `#/signin` | **Sign in as someone** (no password in the demo), with **How to use**, **Guided story** and **Live demo** at the top. |
 
@@ -297,7 +301,7 @@ The agent fixes a stuck job on its own only when nothing changes for anyone: the
 | The best source is another store's **last unit** of the part | That store's manager, before anything is taken |
 | A customer asks for a person or is unhappy in the chat | The store manager calls or messages them, and can change the price |
 
-**When the agent approves alone, it also tells the customer.** The text is a fixed, safe template ("we're bringing in the brake pads, arriving about 11:15 AM. Your car will be ready at 1:00 PM, on time.") in the customer's language, and is logged as *sent automatically*. Good news goes out the same way: whenever a re-plan makes a car ready **earlier** than the customer was told, they get the new time without anyone typing it. If it is earlier only because they turned down a repair, the text is plain, not "good news" ("Thanks for letting us know. Without the water pump, your brake job is done at 12:30 PM"). Bad news (a later time, new work, a price) is always written or checked by a person.
+**When the agent approves alone, it also tells the customer.** The text is a fixed, safe template ("we're bringing in the brake pads, arriving about 11:15 AM. Your car will be ready at 1:00 PM, on time.") in the customer's language, and is logged as *sent automatically*. A customer who turns down a repair hears back the same way, with a plain text ("Thanks for letting us know. Without the water pump, your brake job is done at 12:30 PM"). A pickup that moves because of another car, earlier or later, is the manager's call: they get an alert with a **Text** button. New work and a price are always written or checked by a person.
 
 > **Demo case:** Noah's 2015 RAV4 (Ravi, Bay 1) needs brake pads for the brake job he booked. A sister store has them and the car stays on time, so the agent approves, reserves and texts Noah on its own. Sarah's water pump is new work that makes her late, so it still goes to Neha.
 
@@ -330,7 +334,7 @@ flowchart LR
 | Event | Who reports it | What Missing Piece does |
 |-------|----------------|-------------------------|
 | **Customer hasn't approved** | Nobody: the agent notices | 15 min: a reminder text. 30 min: a "Call Sarah" task in the manager's Customers list. 45 min: the held part is released, only the booked job goes ahead, and she is told she can still ask for it. Everything closes on its own when she taps Approve. |
-| **Part arrived** | Manager (Today → *Something changed?* → *A part was checked in*) | Marks it delivered to the car's bay. Ravi's phone shows *"Water pump delivered to Bay 3. Ready to fit."* and Sarah's app says it is being fitted. |
+| **Part arrived** | The parts desk (in the demo: Live view → **Director** → **Part arrived**) | Marks it delivered to the car's bay. Ravi's phone shows *"Water pump delivered to Bay 3. Ready to fit."*, Sarah's tracker moves to *Being fitted*, and on the Service floor a puzzle piece snaps onto the car. |
 | **Customer says "Not now"** | The customer | After a warning about what can happen without the repair (a stronger one for brakes, steering or airbags), the part's reservation is released, the repair comes off the plan and the bill, and the day is re-planned, so her car is usually ready sooner and she is told automatically. It's logged with the warning she saw and saved as **deferred work** on her car: a reminder after 14 days, and "still due" on her next booking. Declined work that comes back later is real revenue for the dealer. |
 | **Nobody has the part** | Nobody: the agent notices | No sister store, supplier or approved alternative has it, so the manager gets a **No source found** card (also on the Found page) with four choices: send home and rebook (only when the car is safe to drive without the part), keep the car with a loaner, call the supplier, or escalate to the manufacturer. Each choice creates a follow-up task with a deadline ("Check with Supplier A and Supplier B about the water pump by 4:15 PM") and Neha is reminded if it passes with no update. Sarah's text promises when she'll hear next, never a made-up arrival date. Sending the car home or giving a loaner takes the work off the day's plan, so the bay keeps earning. |
 | **Wrong or damaged part** | Manager, or the **technician** from his phone | Returns the part (wrong) or writes it off (damaged), leaves that source out, re-opens the job and lets the agent find another, under the usual approval rules. Ravi gets a red *"Don't fit it"* warning. |
@@ -345,7 +349,7 @@ A technician can be pulled onto urgent work, find a job needs a skill or tool th
 For a single job there is also **Stop taking new jobs (go inactive)**. Then:
 
 - **The day is re-planned** without them. Each job goes to the best free technician with the skill (the same OR-Tools plan as every other change), and it never comes back to the technician who handed it over that day. A job they had under way is no longer pinned to them, and the car keeps its bay. A job waiting for a part goes to the skilled technician with the fewest jobs. If nobody free has the skill, it is left **unassigned** and flagged to the manager.
-- **The new technician gets everything:** a "Handed over by Ravi · reason" banner on the job (marked *New* until opened), and **History**: the hand-over, every note and voice note, the parts and their states, the texts to the customer, the customer's chat and every logged step, newest first. They also get a phone notification.
+- **The new technician gets everything:** a "Handed over by Ravi · reason" banner on the job (marked *New* until opened); tapping it shows what happened so far: the hand-over, every note and voice note, the parts and their states, the texts to the customer, the customer's chat and every logged step, newest first. They also get a phone notification.
 - **The manager gets a report:** *Jobs handed over today* in **Today** (unassigned jobs first, and who is inactive and why) and a phone notification. **Reports** has *Jobs handed over, by reason*: a chart by reason, counts by technician, and a table of every hand-over. Each one is also in the audit log (`job_dropped`, `tech_inactive`, `tech_active`).
 - **Coming back:** an inactive technician sees "You're inactive" with **I'm back**, which re-plans the day so new jobs can come to them again. Jobs they handed over stay with the new technician.
 
@@ -365,6 +369,23 @@ They press **Got it**, or **Got it, all 3**. The manager's **Today** shows *Plan
 
 - **No noise.** Each job and technician has one open notice. A later re-plan updates it but keeps "before" as what the technician last saw. A reshuffle that puts the job back before they look closes the notice quietly.
 - **No double telling.** A job handed over is announced by the hand-over banner, not a second notice.
+
+### The service floor
+
+The manager's **Today** opens on the floor: one column per bay, a top-down car in each, the cars queued in front, and lanes for *Waiting on part* and *Ready for pickup*. Nothing on it is scripted. Every place comes from the plan and the shop clock:
+
+| A car is | When |
+|---|---|
+| **In a bay** | One of its plan jobs is under way there (started, or held in its bay by the plan until it ends) |
+| **Queued for a bay** | Its next job is planned there; the queue is in plan order, with start times |
+| **Waiting on part** | Its part is still being found, or is on its way |
+| **Ready for pickup** | Its last job has ended on the shop clock, or the repair order is completed |
+
+The colour is its status: working (green), waiting on a part (red), needs an answer from the manager or the customer (amber), ready (teal). The ring beside each car in a bay shows the time left before its promise, red once the pickup is past it.
+
+When the backend re-plans (a no-show, a walk-in, a late or wrong part), the cars move to their new places one at a time, about 0.7 s each, a faded outline stays at the old place for two seconds, and a line says what changed: *"Emma: Bay 3 → Bay 2 · ready 1:30 PM (was 2:00 PM)"*. A walk-in drives in from the gate, a no-show fades out, a finished car moves to *Ready for pickup* when the clock passes its end. When a stall is resolved (the part reached the car), a puzzle piece snaps onto it with a chime and it shows *Ready to fit*. Devices that ask for reduced motion get the new places without the movement.
+
+Tap a car for its jobs (bay, technician, times), each missing part's steps (found → approved → on the way → at the car), the latest arrival, and at most two actions: review the request, text the customer, or open them in **Customers**. **Day plan** switches back to the timeline. In the Live view's narrow middle pane, the bays show two by two with the next car in each queue and **+N** for the rest.
 
 ### Voice notes
 
@@ -399,7 +420,13 @@ With notifications on, the phone's **notification bar** shows updates even when 
 
 The server makes its VAPID key pair once and keeps it in the database (or set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` in `backend/.env`). Pushes go out on a background thread after the change is saved, so a rolled-back change never notifies anyone, and a phone that unsubscribed is forgotten. Push needs HTTPS or `localhost`: for other phones, open the app through an HTTPS tunnel.
 
-**On a tablet** (768 px and wider) the technician app uses two columns: today's jobs on the left, the selected job on the right with its note, voice button, part states and arrival time. Every button is at least 48 px tall for gloved or greasy hands. On a computer, **Tablet view** in the phone frame (or `#/tech/101/full`) shows this layout.
+**On a tablet** (768 px and wider) the technician app is a bay display, read from a metre or two away. A thin bar shows the bay of the job they're on, the technician and the shop clock; **Hand over** and **Go inactive** sit in its ⋮ menu. **Now** is the job the live plan has them on at this minute (under way, else the next to start), never a tapped one: the car from above with each part drawn where it goes as a dot in its state colour, one instruction in large dark type (*Fit the brake pads & brake rotors*, *Water pump is here · fit it*), one main button, and a tracker for any part on its way. The van sits where the time puts it; once it's past due and not checked in it stops short of the bay with *N min late* and **Call Store B**. If a delivery was damaged and nothing new is on its way yet, it says *Finding a new source*, with no van. Warnings are white cards with a coloured left edge and a small chip. The right side is the technician's day as a timeline in start-time order: finished jobs faded, Now highlighted, the rest with *Starts 2:30 PM · ready 3:30 PM*, and a job the plan gave to someone else faded as *Moved to Carlos* until **Got it**. A move whose old and new times have both passed closes by itself. A large **Hold to speak** button records while held and sends on release. After 30 seconds untouched it switches to glance mode: the bay, the job, the next part and the ready time in very large type; any tap brings the full view back.
+
+The technician's list follows the live plan, not the booking: a car the plan gives to another technician leaves their list (and their *Hand over all*), and a car the plan hasn't placed stays with whoever it is booked to.
+
+Every part shows one state, the same on the phone and the tablet: grey while waiting (finding, waiting for an OK, held), blue on the way, green at the bay or fitted, red for a problem. A tick only ever means *I fitted it*: the technician ticks a part once it is at the bay, and the customer's tracker moves to **Fitted**.
+
+On a computer, **Tablet view** in the phone frame (or `#/tech/101/full`) shows it inside a tablet frame scaled to fill the window, with a **Portrait** / **Landscape** button to turn it.
 
 ### The Stuck screen
 
@@ -464,8 +491,7 @@ flowchart LR
 | A bay sits free but the job waits for a busier one | The plan says why: "with Ravi, the only technician who does alternators" |
 | The agent could approve alone, but it's new work | It still asks, unless the customer already tapped **Approve** in the app. Parts for the booked job (pads for a brake job) don't count as new |
 | Another customer's pickup moves but stays on time | Not a reason to ask a person; it's only a reason if they'd be later than promised or than they were told |
-| A re-plan makes a car ready sooner | The customer is texted the earlier time automatically, once the plan settles: see the next row |
-| Bay and technician reshuffles come in bursts | An earlier pickup is queued; the text goes out only after that car's time has been still for **90 seconds** (`PICKUP_TEXT_SETTLE_SECONDS`), as **one** text with the latest time, and only if it is still at least **15 minutes** (`PICKUP_TEXT_MIN_CHANGE_MINUTES`) earlier than what the customer was told. A time that moves back first is never texted. A customer who just declined a repair hears back at once |
+| A re-plan makes a car ready sooner (or later) because of another car | No automatic text: the manager gets an alert with a **Text** button and decides. The texts that go out by themselves are "your car is ready" (the technician presses Done with every part fitted) and the answer to a customer who just declined a repair |
 | A technician can't carry on with a job | They hand it over with a reason; the day is re-planned to the best free technician with the skill, who gets the job's whole history. Never handed back to them that day. Nobody free with the skill: left unassigned and flagged to the manager |
 | A technician leaves for the day | **Hand over all** makes them inactive: no new jobs until they tap **I'm back** |
 | A re-plan moves a technician's job | They get old → new bay and time and press **Got it**; the manager sees who hasn't. A move that undoes itself before they look leaves no notice |
@@ -553,9 +579,9 @@ Open **Live demo** (`#/live`).
 
 1. **Reset demo**, then open `#/live`.
 2. **Auto-approve:** in Ravi's app, report **Brake pads** on Noah's job. No approval appears for Neha. The audit log says *Auto-approved*, and Noah has an automatic text: still on time.
-3. **Part arrives:** Neha → **Today** → *Something changed?* → *A part was checked in* → **It arrived: send it to the bay**. Ravi's phone pings *"Brake Pads delivered to Bay 1"*.
+3. **Part arrives:** **Director** → **Part arrived** → Noah's brake pads. Ravi's phone shows a banner, *"Brake Pads delivered to Bay 1"*, and on Neha's Service floor a piece snaps onto Noah's car with *Ready to fit*.
 4. **Bad part:** on Ravi's job, under the green banner, tap **Damaged**. He gets the red warning, and the agent picks another store and texts Noah the new time.
-5. **Reminders:** run Sarah's water pump to the point where Neha sends the text. Press **+15 min**: Sarah gets a reminder. Again: a call task appears in **Customers**. Tap **Approve** in Sarah's app and it closes.
+5. **Reminders:** run Sarah's water pump to the point where Neha sends the text. Press **+15 min** on the Director bar: Sarah gets a reminder. Again: a call task appears in **Customers**. Tap **Approve** in Sarah's app and it closes.
 6. **Tamil:** switch Ravi's or Sarah's app to **தமிழ்**. Everything, including names, switches.
 
 </details>
@@ -565,7 +591,7 @@ Open **Live demo** (`#/live`).
 
 1. **Why not:** in `#/story`, tap **Ravi's note**, **Send note**, then **Found**. Under each source: the pickup time it would give, the promises it would miss, and *Why not*. Store B carries its *Lending risk* chip.
 2. **Unsafe to lend:** open Carlos (`#/tech/103`), on Liam's 2020 Ford F-150 tap **Report a missing part** → **Brake Rotors** → **Send**. Neha's request card lists Store C (₹10,719) below Supplier A (₹12,188), flagged *unsafe to lend* at 30%.
-3. **Plan changes:** Neha → **Today** → *Something changed?* → mark a **no-show**. Open `#/tech/101/full` (Ravi): *Your plan changed*, old and new bay and time. Neha's *Plan changes not seen yet* lists who hasn't pressed **Got it**.
+3. **Plan changes:** on the Live view, **Director** → **No-show** → David. On Neha's Service floor the cars move one at a time, a faded outline stays at each old place for two seconds, and a line says what changed. Open `#/tech/101/full` (Ravi): *Your plan changed*, old and new bay and time. Neha's *Plan changes not seen yet* lists who hasn't pressed **Got it**.
 4. **ROI:** Neha → **Reports** → *What it's worth a month*. Change any number; each result shows its sum. **Reset** goes back to the store's own figures.
 5. **The model card:** `GET http://localhost:8000/lend-risk`, or `python -m lend_risk.make_data` from `backend/` to regenerate the dataset.
 
@@ -579,7 +605,7 @@ Open **Live demo** (`#/live`).
 3. **Tablet:** in the phone frame tap **Tablet view**, or open the app on a tablet.
 4. **Install and notify:** on a phone (through an HTTPS tunnel) or in desktop Chrome at `localhost`, tap **Install app**, then **Turn on notifications**. Close the app and send Sarah a text from Neha: it appears in the notification bar.
 5. **Offline:** open Sarah's link, then turn off the network (DevTools → Network → Offline). The yellow bar shows the last confirmed update time. Send a chat message and tap **Call me**: both are queued. Turn the network back on: the bar turns green and says 2 actions were sent.
-6. **Debounce:** report a no-show and a walk-in within a minute. A car that becomes ready earlier gets one text about 90 seconds after the last change, and only if it moved 15 minutes or more.
+6. **Moved pickups:** report a no-show and a walk-in. Each car whose pickup moved shows an alert with a **Text** button for the manager; nothing is texted by itself.
 
 </details>
 
@@ -689,6 +715,9 @@ The hero case is **RO #4521**: Sarah's 2021 Toyota RAV4 2.5L in Bay 3 for a brak
 | `POST` | `/tech/report` | Log parts (and a note) for a job; the agent's pipeline runs |
 | `POST` | `/tech/part-problem` | The technician reports the delivered part as `wrong` or `damaged` |
 | `POST` | `/tech/part-here` | The part the manager got another way has reached the bay; the job goes on |
+| `POST` | `/tech/fitted` | Tick a part as fitted (or untick a mistake); only a part at the bay can be fitted. The customer's tracker shows *Fitted* |
+| `POST` | `/tech/done` | The technician's piece of a car's work is finished (or not, after all). The day is re-planned so the next piece on the car can start; after the last piece the car is ready for pickup, leaves its bay, and the customer is texted automatically |
+| `GET` | `/tech/notices?seen=1` | Plan changes for the technician, with today's confirmed ones too (so a job that went to someone else stays in their day) |
 | `POST` | `/tech/drop` | Hand over jobs: `ro_ids` (or `all: true`), `reason` (`other_job`, `skill`, `unwell`, `shift_end`, `other`), `note`, `go_inactive`. Re-plans the day; returns who took each job |
 | `POST` | `/tech/availability` | `{"available": true}`: the technician is back and can take jobs again |
 | `GET` | `/tech/jobs/{id}/history` | Everything on a job so far, newest first (marks a hand-over as seen) |
@@ -724,7 +753,7 @@ The full contracts, including the Stall and Option objects, are in [docs/04-api-
 | Scheduling | APScheduler (night-before check at 7 PM, approval reminders every 30 seconds) |
 | Payments | Razorpay (test mode) |
 | Vehicle data | NHTSA VIN decoder |
-| Frontend | React, Vite, installable PWA with Web Push |
+| Frontend | React, Vite, installable PWA with Web Push; Motion for the service floor's moves, the banners and the drawer |
 
 ## Repository layout
 
@@ -746,9 +775,11 @@ missing-piece/
 ├── frontend/
 │   ├── public/            app manifests, icons, service worker
 │   └── src/
-│       ├── screens/       the guided story: Stuck, Found, Moving, Trust
-│       └── roles/         landing page, How to Use, sign-in, live view,
-│                          technician, manager, customer, reports, ROI, translations
+│       ├── components/    icons, car and puzzle-piece drawings, phone status bar and banners, chimes
+│       ├── screens/       the guided story (Stuck, Found, Moving, Trust) and the service floor
+│       └── roles/         landing page, How to Use, sign-in, live view and its Director bar,
+│                          technician, manager (rail, bell, toasts), customer (tracker, receipt),
+│                          reports, ROI, translations
 ├── docs/                  full project documentation
 └── docker-compose.yml     PostgreSQL and Redis
 ```
