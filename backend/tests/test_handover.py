@@ -107,7 +107,7 @@ def test_a_moved_job_reaches_its_technician_who_confirms_and_the_manager_sees_wh
         user = 100 + tech_id
         mine = client.get("/tech/notices", headers=as_(user)).json()
         assert {x["ro_id"] for x in mine} == {n.ro_id for n in rows if n.tech_id == tech_id}
-        assert all(x["kind"] in ("moved", "added", "removed") and x["reason"] == "a customer didn't turn up" for x in mine)
+        assert all(x["kind"] in ("moved", "added", "removed") and x["reason"].startswith("David didn't show up for the oil change") for x in mine)
         assert client.post("/tech/notices/ack", json={}, headers=as_(user)).json()["open"] == []
     after = client.get("/manager/inbox", headers=as_(NEHA)).json()["plan_reach"]
     assert after["unseen"] == [] and after["seen_today"] == len(rows)

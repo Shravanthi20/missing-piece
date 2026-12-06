@@ -26,7 +26,7 @@ from models import AuditLog, Message, Plan, RepairOrder, Reservation, Schedule, 
 from seed import seed_database
 from trust import queue
 
-TODAY = date.today()
+TODAY = clock._real_now().date()
 
 
 def at(h, m=0):
@@ -92,7 +92,7 @@ def test_nothing_changes_before_approve_and_everything_after_is_logged():
         res = client.post(f"/plans/{plan_id}/approve", json={"manager_id": "Priyaa (manager)"}).json()
         assert res["status"] == "approved" and res["replanned"]
         # The text is drafted for the manager to read; approving never sends it
-        assert res["draft_text"] and "Reply YES" in res["draft_text"] and "2:15 PM" in res["draft_text"]
+        assert res["draft_text"] and res["draft_text"].endswith("Tap the link to approve, or choose Not now.") and "2:15 PM" in res["draft_text"]
         with SessionLocal() as db:
             after = _snapshot(db)
             assert after["reservations"] == 1 and after["schedules"] == 1 and after["messages"] == 0
@@ -154,17 +154,17 @@ def test_with_the_ai_failing_you_still_get_a_ranked_replanned_answer_and_a_text(
 
 def test_customer_text_keeps_the_real_times_or_falls_back(monkeypatch):
     pickup, promised = at(15, 30), at(13, 0)
-    good = "Hi Sarah, your RAV4 also needs a new water pump. It's on its way; ready 3:30 PM instead of 1:00 PM. Sorry! Reply YES to go ahead with the water pump."
+    good = "Hi Sarah, your RAV4 also needs a new water pump. It's on its way; ready 3:30 PM instead of 1:00 PM. Sorry! Tap the link to approve, or choose Not now."
     monkeypatch.setattr(text_mod, "call_llm", lambda prompt: good)
     assert text_mod.draft_text("Sarah", "2021 Toyota RAV4", "water pump", pickup, promised) == (good, "AI")
     for bad in (
         good.replace("3:30 PM", "3:00 PM"),  # a changed time
-        good.replace("Reply YES to go ahead with the water pump.", ""),  # no consent ask
+        good.replace("Tap the link to approve, or choose Not now.", ""),  # no consent ask
         None,  # AI off or failing
     ):
         monkeypatch.setattr(text_mod, "call_llm", lambda prompt, b=bad: b)
         text, by = text_mod.draft_text("Sarah", "2021 Toyota RAV4", "water pump", pickup, promised)
-        assert by == "template" and "3:30 PM instead of 1:00 PM" in text and "Reply YES" in text
+        assert by == "template" and "3:30 PM instead of 1:00 PM" in text and text.endswith("or choose Not now.") and "YES" not in text
 
 
 def test_draft_endpoint_uses_the_live_plan():
@@ -230,7 +230,7 @@ def test_stocking_tips_from_the_last_30_days():
 def test_stocking_tips_show_their_basis_count_today_and_can_be_ordered():
     with TestClient(app) as client:
         tip = client.get("/insights/stocking", params={"store_id": 1}).json()[0]
-        assert (tip["history"], tip["today"]) == (4, 0) and tip["since"] < date.today().isoformat()
+        assert (tip["history"], tip["today"]) == (4, 0) and tip["since"] < clock._real_now().date().isoformat()
         assert tip["formula"] == "4 stalls in 30 days, halved and rounded up = keep 2 more" and tip["ordered"] is None
         _note(client)  # today's water-pump stall counts too: the tips aren't fixed
         tip = client.get("/insights/stocking", params={"store_id": 1}).json()[0]
@@ -346,7 +346,7 @@ def test_not_today_holds_the_text_and_overtime_gives_a_real_time(monkeypatch):
         pickup = datetime.fromisoformat(body["pickup_at"])
         assert pickup.date() == TODAY and pickup.time() > time(17, 0)  # past Ravi's 5 PM, within 2 hours
         text = body["draft_text"]
-        assert pickup.strftime("%I:%M %p").lstrip("0") in text and "Reply YES" in text
+        assert pickup.strftime("%I:%M %p").lstrip("0") in text and "Tap the link to approve" in text
         assert "Ravi" not in text and "shift" not in text and "overtime" not in text  # no internal reasons
         pump = next(j for j in body["schedule"]["jobs"] if j["job_id"] == "4521-1")
         assert pump["overtime"]
@@ -369,7 +369,7 @@ def test_not_today_booked_for_tomorrow_texts_tomorrows_time(monkeypatch):
         assert ready.date() == date.fromordinal(TODAY.toordinal() + 1)
         text = body["draft_text"]
         client.post("/messages", json={"ro_id": 4521, "text": text, "drafted_by": body["drafted_by"]})
-        assert f"ready tomorrow at {ready.strftime('%I:%M %p').lstrip('0')}" in text and "Reply YES" in text
+        assert f"ready tomorrow at {ready.strftime('%I:%M %p').lstrip('0')}" in text and "Tap the link to approve" in text
         assert "Ravi" not in text and "day is full" not in text
         plan = client.get("/schedule").json()
         assert [t["ro_id"] for t in plan["tomorrow"]] == [4521]

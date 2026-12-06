@@ -1,6 +1,6 @@
 import os
 import sys
-from datetime import date, timedelta
+from datetime import timedelta
 
 # Ensure backend/ is on sys.path and use an isolated SQLite test DB
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -13,6 +13,7 @@ os.environ["LLM_ENABLED"] = "false"
 import pytest
 from fastapi.testclient import TestClient
 
+import clock
 from config import settings
 from database import Base, engine, SessionLocal
 from main import app
@@ -121,7 +122,7 @@ def test_api_notes_stalls_and_night_check():
         assert any(p["status"] == "needs a person to check" for p in unrec_stall["parts_detail"])
 
         # Run night-before check for tomorrow
-        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        tomorrow = (clock._real_now().date() + timedelta(days=1)).isoformat()
         resp_night = client.post("/checks/night", json={"date": tomorrow})
         assert resp_night.status_code == 200
         night_data = resp_night.json()

@@ -4,7 +4,7 @@ import re
 import hmac
 import os
 import sys
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, time, timedelta
 
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BACKEND_DIR not in sys.path:
@@ -22,12 +22,12 @@ import source.router as source_router
 from config import settings
 from database import Base, SessionLocal, engine
 from main import app
-from models import ApprovalRequest, Message, Payment, RepairOrder, Stall, Stock
+from models import ApprovalRequest, Message, Payment, Plan, RepairOrder, Stall, Stock
 from seed import seed_database
 from trust import queue
 from trust.auto_text import flush_pickup_texts
 
-TODAY = date.today()
+TODAY = clock._real_now().date()
 RAVI, NEHA, ARJUN, SARAH, DAVID = 101, 201, 202, 4521, 4522
 
 
@@ -265,7 +265,7 @@ def test_payment_needs_test_keys_and_a_valid_signature(client, monkeypatch):
     assert car["bill"]["paid"] is True and car["bill"]["due"] == 0
     # Another customer can't verify Sarah's order.
     assert client.post("/payments/verify", json={"razorpay_order_id": "order_TEST1", "razorpay_payment_id": "pay_1",
-                                                  "razorpay_signature": sig}, headers=as_(DAVID)).status_code == 404
+                                                  "razorpay_signature": sig}, headers=as_(DAVID)).status_code == 409
 
 
 def test_a_payment_razorpay_took_is_recorded_even_if_the_checkout_never_called_back(client, monkeypatch):
@@ -451,7 +451,7 @@ def test_chat_takes_the_app_language(client):
 # ---------- The customer's text in the customer's language ----------
 
 SARAH_TEXT = ("Hi Sarah, while working on your car we found it also needs a new water pump. One is on its way, and your car "
-              "will be ready at 2:15 PM instead of 1:00 PM. Sorry for the delay. Reply YES to go ahead with the water pump.")
+              "will be ready at 2:15 PM instead of 1:00 PM. Sorry for the delay. Tap the link to approve, or choose Not now.")
 
 
 def _fake_translator(monkeypatch, keep_times=True):
@@ -472,16 +472,18 @@ def test_the_customer_gets_the_text_in_her_app_language_with_approve_not_reply_y
     calls = _fake_translator(monkeypatch)
     client.get("/me/car?lang=ta", headers=as_(SARAH))  # Sarah uses the app in Tamil
     preview = client.post("/messages/preview", json={"ro_id": SARAH, "text": SARAH_TEXT, "pickup_at": at(14, 15).isoformat()}).json()
-    assert preview["lang"] == "ta" and preview["by"] == "AI" and "YES" in preview["sms"]
+    assert preview["lang"] == "ta" and preview["by"] == "AI" and "இணைப்பைத் தட்டுங்கள்" in preview["sms"]
+    assert re.search(r"http://localhost:5173/#/c/[a-z2-9]{10}$", preview["sms"])  # the SMS carries her link
     client.post("/messages", json={"ro_id": SARAH, "text": SARAH_TEXT, "pickup_at": at(14, 15).isoformat()})
     assert calls == ["ta"]  # the preview's translation is the one sent
     note = next(n for n in client.get("/me/car?lang=ta", headers=as_(SARAH)).json()["notifications"] if n["kind"] == "text")
     assert note["text_local"].startswith("[ta] ") and "2:15 PM" in note["text_local"]
-    assert "ஒப்புதல் அளி" in note["text_local"] and "YES" not in note["text_local"]  # in the app: tap Approve
+    assert "ஒப்புதல் அளி" in note["text_local"] and "http" not in note["text_local"]  # in the app: tap Approve
     assert note["text"].endswith("Tap Approve below to go ahead with the water pump.") and note["asks"]
     with SessionLocal() as db:  # both kept on the message: the English the manager sent, the Tamil she got
         m = db.query(Message).filter(Message.ro_id == SARAH).one()
-        assert m.text == SARAH_TEXT and m.lang == "ta" and "YES" in m.translations["ta"]["sms"]
+        assert m.text.startswith(SARAH_TEXT[:-1] + ": http") and m.lang == "ta"
+        assert m.translations["ta"]["sms"] == preview["sms"]
     # She switches to Hindi: the message is translated again and kept
     note = next(n for n in client.get("/me/car?lang=hi", headers=as_(SARAH)).json()["notifications"] if n["kind"] == "text")
     assert note["text_local"].startswith("[hi] ") and calls == ["ta", "hi"]
@@ -558,7 +560,7 @@ def test_noahs_pads_are_approved_alone_when_the_shuffle_keeps_everyone_on_time(c
     assert r.status_code == 200, r.text
     assert pending(client, NEHA) == []
     log = [e for e in client.get("/manager/activity", headers=as_(NEHA)).json() if e["action"] == "auto_approved"]
-    assert len(log) == 1 and log[0]["reason"].startswith("Auto-approved: already-approved work, Noah's car is ready 2:00 PM, promised 3:30 PM")
+    assert len(log) == 1 and log[0]["reason"].startswith("Auto-approved: already-approved work, Noah's car is ready 2:00 PM, promised 5:30 PM")
     with SessionLocal() as db:  # the agent texts Noah itself: the part is coming, the car is on time
         texts = db.query(Message).filter(Message.ro_id == NOAH).all()
         assert len(texts) == 1 and texts[0].text.startswith("Hi Noah, an update on your") and "brake pads" in texts[0].text
@@ -572,17 +574,18 @@ def test_a_customer_pushed_past_the_time_they_were_texted_still_needs_the_manage
 
     with SessionLocal() as db:
         noah = db.query(RepairOrder).get(4525)
-        assert _still_on_time(noah.id, at(14), db)  # promised 3:30 PM, nothing texted yet
+        assert _still_on_time(noah.id, at(14), db)  # promised 5:30 PM, nothing texted yet
         db.add(Message(ro_id=noah.id, text="Your car will be ready at 1:30 PM.", sent_at=at(10)))
         db.flush()
         m = db.query(Message).filter(Message.ro_id == noah.id).one()
         record_told(noah.id, m.id, at(13, 30).isoformat(), db)
         assert not _still_on_time(noah.id, at(14), db)  # he was told 1:30 PM
-        assert not _still_on_time(noah.id, at(16), db)  # past the promise
+        assert not _still_on_time(noah.id, at(18), db)  # past the promise
 
 
-def test_an_earlier_pickup_is_texted_automatically_and_a_later_one_is_not(client):
-    from replan.service import record_told, replan
+def test_an_earlier_pickup_is_not_texted_automatically_the_manager_gets_an_alert(client):
+    """A pickup that moves because of another car is the manager's text: an alert with a Text button."""
+    from replan.service import record_told, replan, with_told
 
     with SessionLocal() as db:
         pickup = datetime.fromisoformat(replan(1, "test", db)["pickups"][str(4525)])
@@ -591,76 +594,12 @@ def test_an_earlier_pickup_is_texted_automatically_and_a_later_one_is_not(client
         db.flush()
         record_told(4525, m.id, (pickup + timedelta(minutes=45)).isoformat(), db)  # Noah was told 45 min later
         db.commit()
-        replan(1, "a slot opened up", db)
-        assert db.query(Message).filter(Message.ro_id == 4525).count() == 1  # queued: the plan may still move
-        assert flush_pickup_texts(db, clock.now() + timedelta(seconds=30)) == 0  # not settled yet
-        assert flush_pickup_texts(db, clock.now() + timedelta(seconds=91)) == 1
-        texts = db.query(Message).filter(Message.ro_id == 4525).order_by(Message.id).all()
-        assert len(texts) == 2 and texts[-1].text.startswith("Hi Noah, good news about your")
-        replan(1, "again", db)  # told the new time now: no second text
+        schedule = replan(1, "a slot opened up", db)
         flush_pickup_texts(db, clock.now() + timedelta(seconds=200))
-        assert db.query(Message).filter(Message.ro_id == 4525).count() == 2
+        assert db.query(Message).filter(Message.ro_id == 4525).count() == 1  # nothing sent by itself
+        alert = next(a for a in with_told(schedule, db)["alerts"] if a["ro_id"] == 4525)
+        assert "text_pending" not in alert
 
-
-def test_reshuffles_within_90_seconds_become_one_text_and_small_or_reversed_moves_none(client):
-    from replan.service import record_told, replan
-    from trust import auto_text
-
-    with SessionLocal() as db:
-        pickup = datetime.fromisoformat(replan(1, "test", db)["pickups"][str(4525)])
-        m = Message(ro_id=4525, text="Your car will be ready at a later time.", sent_at=at(10))
-        db.add(m)
-        db.flush()
-        record_told(4525, m.id, (pickup + timedelta(minutes=45)).isoformat(), db)
-        db.commit()
-        for i in range(3):  # three re-plans in a burst
-            replan(1, f"churn {i}", db)
-        assert len(auto_text.pending_texts(db)) == 1
-        assert flush_pickup_texts(db, clock.now() + timedelta(seconds=91)) == 1
-        assert db.query(Message).filter(Message.ro_id == 4525).count() == 2  # one merged text
-
-        # Told 10 minutes later than the plan: under 15 minutes, not worth a text
-        m = db.query(Message).filter(Message.ro_id == 4525).order_by(Message.id.desc()).first()
-        record_told(4525, m.id, (pickup + timedelta(minutes=10)).isoformat(), db)
-        db.commit()
-        replan(1, "small move", db)
-        assert auto_text.pending_texts(db) == {}
-
-        # Earlier, then back again before it settled: nothing is sent
-        record_told(4525, m.id, (pickup + timedelta(minutes=45)).isoformat(), db)
-        db.commit()
-        replan(1, "earlier", db)
-        assert 4525 in auto_text.pending_texts(db)
-        record_told(4525, m.id, pickup.isoformat(), db)  # e.g. the manager texted the time themselves
-        db.commit()
-        replan(1, "back", db)
-        assert flush_pickup_texts(db, clock.now() + timedelta(seconds=200)) == 0
-
-
-
-def test_no_earlier_pickup_text_while_another_stuck_job_is_still_being_sorted(client):
-    """Sarah's job stops: the bay time it frees is only on loan until her fix is decided, so Noah
-    isn't told "earlier" and then moved back a minute later. Once it's decided, he is told."""
-    from models import Stall
-    from replan.service import record_told, replan
-
-    report_pump(client)  # Sarah stuck: Arjun and Neha still to decide
-    with SessionLocal() as db:
-        m = Message(ro_id=NOAH, text="Your car will be ready at a later time.", sent_at=at(10))
-        db.add(m)
-        db.flush()
-        record_told(NOAH, m.id, at(16).isoformat(), db)  # Noah was told 4:00 PM: any earlier slot is good news
-        db.commit()
-        replan(1, "a slot opened up", db)
-        flush_pickup_texts(db, clock.now() + timedelta(seconds=91))  # still held: Sarah's fix isn't decided
-        kinds = [(x.facts or {}).get("kind") for x in db.query(Message).filter(Message.ro_id == NOAH).all()]
-        assert "update_sooner" not in kinds
-        db.query(Stall).filter(Stall.ro_id == SARAH, Stall.status == "open").update({Stall.status: "sourced"})
-        db.commit()
-        replan(1, "Sarah's fix decided", db)
-        flush_pickup_texts(db, clock.now() + timedelta(seconds=91))
-        kinds = [(x.facts or {}).get("kind") for x in db.query(Message).filter(Message.ro_id == NOAH).all()]
-        assert kinds.count("update_sooner") == 1
 
 # ---------- Part arrived, wrong or damaged part, approval reminders ----------
 
@@ -702,7 +641,7 @@ def test_the_technician_can_report_a_damaged_part_and_his_job_shows_it(client):
     assert client.post("/tech/part-problem", json={"ro_id": NOAH, "problem": "damaged"}, headers=as_(NEHA)).status_code == 403
     r = client.post("/tech/part-problem", json={"ro_id": NOAH, "problem": "damaged"}, headers=as_(RAVI))
     assert r.status_code == 200, r.text
-    assert "arrived damaged. Ravi found it in the bay." in r.json()["message"]
+    assert "arrived damaged. Ravi found them in the bay. Missing Piece is finding new ones." in r.json()["message"]
     job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == NOAH)
     assert job["problem"]["problem"] == "damaged" and job["problem"]["by"] == "Ravi"
     assert job["problem"]["category"].lower() == "brake pads"
@@ -1319,3 +1258,268 @@ def test_a_customer_is_reached_only_through_their_private_link(client):
     assert as_(SARAH) == as_(SARAH)  # the same link every time
     links = {c["id"]: c["link"] for c in client.get("/auth/users").json()["customer"]}
     assert links[SARAH] == as_(SARAH)["X-Customer-Token"] and str(SARAH) not in links[SARAH]
+
+
+def test_a_technician_ticks_a_part_fitted_only_once_it_is_at_the_bay(client):
+    report_pump(client)
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    pump = next(p for p in job["parts"] if p["category"] == "water pump")
+    assert pump["fitted"] is False
+    if pump["state"] not in ("on_shelf", "delivered"):
+        r = client.post("/tech/fitted", json={"ro_id": SARAH, "part_no": pump["part_no"]}, headers=as_(RAVI))
+        assert r.status_code == 409
+    client.post("/tech/report", json={"ro_id": SARAH, "parts": ["brake pads"]}, headers=as_(RAVI))
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    shelf = next((p for p in job["parts"] if p["state"] == "on_shelf"), None)
+    if shelf is None:
+        pytest.skip("no part on the shelf for this job in the seed")
+    r = client.post("/tech/fitted", json={"ro_id": SARAH, "part_no": shelf["part_no"]}, headers=as_(RAVI))
+    assert r.status_code == 200
+    assert next(p for p in r.json()["parts"] if p["part_no"] == shelf["part_no"])["fitted"] is True
+    r = client.post("/tech/fitted", json={"ro_id": SARAH, "part_no": shelf["part_no"], "fitted": False}, headers=as_(RAVI))
+    assert next(p for p in r.json()["parts"] if p["part_no"] == shelf["part_no"])["fitted"] is False
+    assert client.post("/tech/fitted", json={"ro_id": SARAH, "part_no": "NOPE"}, headers=as_(RAVI)).status_code == 404
+    assert client.post("/tech/fitted", json={"ro_id": SARAH, "part_no": shelf["part_no"]}, headers=as_(NEHA)).status_code == 403
+
+
+def test_the_tablet_follows_the_live_plan_not_the_booking(client):
+    from models import PlanNotice, Schedule
+
+    client.get("/schedule?store_id=1")  # the day as booked is saved as the live plan
+    with SessionLocal() as db:
+        latest = db.query(Schedule).filter(Schedule.store_id == 1).order_by(Schedule.id.desc()).first()
+        plan = dict(latest.schedule)
+        plan["jobs"] = [{**j, "tech_id": 3, "tech": "Carlos"} if j["ro_id"] == NOAH else j for j in plan["jobs"]]
+        db.add(Schedule(store_id=1, reason="test", schedule=plan))
+        now = clock.now()
+        db.add(PlanNotice(store_id=1, ro_id=SARAH, tech_id=1, old_bay="Bay 3", old_start=now - timedelta(hours=2),
+                          new_bay="Bay 3", new_start=now - timedelta(hours=1), reason="test"))
+        db.add(PlanNotice(store_id=1, ro_id=NOAH, tech_id=1, old_bay="Bay 1", old_start=now - timedelta(hours=2),
+                          new_bay=None, new_start=None, other_tech="Carlos", reason="test"))
+        db.commit()
+    ravi = [j["ro_id"] for j in client.get("/tech/jobs", headers=as_(RAVI)).json()]
+    carlos = client.get("/tech/jobs", headers=as_(RAVI + 2)).json()
+    assert NOAH not in ravi and NOAH in [j["ro_id"] for j in carlos]
+    noah = next(j for j in carlos if j["ro_id"] == NOAH)
+    assert noah["plan"]["start"] and noah["plan"]["end"]
+    kinds = [n["kind"] for n in client.get("/tech/notices", headers=as_(RAVI)).json()]
+    assert kinds.count("removed") == 1 and "moved" not in kinds  # a move that's all in the past is no news
+
+
+def test_a_booked_job_shows_its_own_parts_before_anything_is_reported(client):
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    own = {p["category"]: p for p in job["parts"] if p.get("booked")}
+    assert {"brake pads", "brake rotors"} <= set(own)
+    assert all(p["state"] in ("on_shelf", "not_in_stock") for p in own.values())
+    shelf = next(p for p in own.values() if p["state"] == "on_shelf")
+    r = client.post("/tech/fitted", json={"ro_id": SARAH, "part_no": shelf["part_no"]}, headers=as_(RAVI))
+    assert r.status_code == 200 and next(p for p in r.json()["parts"] if p["part_no"] == shelf["part_no"])["fitted"]
+    # the customer's tracker is only for extra repairs, not the booked job's parts
+    with SessionLocal() as db:
+        from workflow.views import car_status
+        ro = db.query(RepairOrder).filter(RepairOrder.id == SARAH).first()
+        assert car_status(ro, db)["extra_parts"] == []
+
+
+def test_a_found_repair_given_to_someone_else_says_which_job_and_why(client):
+    from models import Schedule
+    from workflow import notices
+
+    report_pump(client)
+    client.get("/schedule?store_id=1")
+    with SessionLocal() as db:
+        latest = db.query(Schedule).filter(Schedule.store_id == 1).order_by(Schedule.id.desc()).first()
+        plan = dict(latest.schedule)
+        booked = next(j for j in plan["jobs"] if j["ro_id"] == SARAH and j["idx"] == 0)
+        pump = {**booked, "idx": 1, "label": "Water pump", "tech_id": 3, "tech": "Carlos",
+                "was": {"bay": booked["bay"], "start": booked["end"], "tech_id": 1}}
+        plan["jobs"] = [j for j in plan["jobs"] if not (j["ro_id"] == SARAH and j["idx"] > 0)] + [pump]
+        db.add(Schedule(store_id=1, reason="test", schedule=plan))
+        db.flush()
+        notices.record(1, plan, "customer approved", db, note="Sarah approved the water pump.", focus_ro=SARAH)
+        db.commit()
+    note = next(n for n in client.get("/tech/notices", headers=as_(RAVI)).json() if n["ro_id"] == SARAH and n["job_idx"] == 1)
+    assert note["kind"] == "removed" and note["job"] == "water pump" and note["other_tech"] == "Carlos"
+    assert note["reason"] == "Sarah approved the water pump."
+    ravi = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    carlos = next(j for j in client.get("/tech/jobs", headers=as_(RAVI + 2)).json() if j["ro_id"] == SARAH)
+    assert "water pump" not in {p["category"] for p in ravi["parts"]}
+    assert {p["category"] for p in carlos["parts"]} == {"water pump"}
+
+
+def test_when_a_technician_finishes_the_next_piece_on_the_car_can_start(client, monkeypatch):
+    monkeypatch.setattr(settings, "DEMO_MODE", False)  # a real shop's clock: Done can come before the planned end
+    card = _alternator_found(client)
+    client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": True}, headers=as_(NEHA))
+    client.post("/me/approve-repair", headers=as_(SARAH))
+    plan = {j["idx"]: j for j in client.get("/schedule?store_id=1").json()["jobs"] if j["ro_id"] == SARAH}
+    assert 1 in plan, "the alternator should be planned after the brake job"
+    first, then = plan[0], plan[1]
+    who = 100 + first["tech_id"]
+    stranger = next(t for t in (1, 2, 3) if t not in (first["tech_id"], then["tech_id"]))
+    assert client.post("/tech/done", json={"ro_id": SARAH}, headers=as_(100 + stranger)).status_code in (403, 404)
+    r = client.post("/tech/done", json={"ro_id": SARAH}, headers=as_(who))
+    assert r.status_code == 200, r.text
+    mine = next(j for j in r.json() if j["ro_id"] == SARAH)["plan"]["jobs"][0]
+    assert mine["done_at"]
+    after = {j["idx"]: j for j in client.get("/schedule?store_id=1").json()["jobs"] if j["ro_id"] == SARAH}
+    assert after[0]["end"] < first["end"] and after[1]["start"] < then["start"]  # the next piece moves up
+    assert datetime.fromisoformat(after[1]["start"]) >= datetime.fromisoformat(after[0]["end"])
+    if after[1]["tech_id"] != first["tech_id"]:
+        told = [n for n in client.get("/tech/notices", headers=as_(100 + after[1]["tech_id"])).json() if n["ro_id"] == SARAH]
+        assert told and told[0]["reason"].endswith("finished the brake job on Sarah's car.")
+
+
+def test_the_last_piece_done_makes_the_car_ready_and_texts_the_customer(client):
+    from models import Message
+
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    for p in job["parts"]:
+        if p["state"] in ("on_shelf", "delivered"):
+            client.post("/tech/fitted", json={"ro_id": SARAH, "part_no": p["part_no"]}, headers=as_(RAVI))
+    r = client.post("/tech/done", json={"ro_id": SARAH}, headers=as_(RAVI))
+    assert r.status_code == 200, r.text
+    sarah = next(j for j in r.json() if j["ro_id"] == SARAH)  # still in Ravi's day, as finished
+    assert all(x["done_at"] for x in sarah["plan"]["jobs"])
+    with SessionLocal() as db:
+        assert db.query(RepairOrder).filter(RepairOrder.id == SARAH).first().status == "completed"
+        last = db.query(Message).filter(Message.ro_id == SARAH).order_by(Message.id.desc()).first()
+        assert last.text.endswith("is ready. You can pick it up now.") and last.facts["kind"] == "ready"
+    assert SARAH not in {j["ro_id"] for j in client.get("/schedule?store_id=1").json()["jobs"]}  # off the bay
+    r = client.post("/tech/done", json={"ro_id": SARAH, "done": False}, headers=as_(RAVI))
+    assert r.status_code == 200
+    with SessionLocal() as db:
+        assert db.query(RepairOrder).filter(RepairOrder.id == SARAH).first().status == "in_progress"
+
+
+def test_a_booked_part_not_on_the_shelf_is_found_without_anyone_reporting_it(client):
+    from workflow.booked import missing_booked, source_booked_parts
+
+    with SessionLocal() as db:
+        db.query(Stock).filter(Stock.store_id == 1, Stock.part_no == "TOY-BP-2021").update({"qty": 0})
+        db.commit()
+        ro = db.query(RepairOrder).filter(RepairOrder.id == SARAH).first()
+        assert missing_booked(ro, db) == ["brake pads"]
+        opened = source_booked_parts(db, run_now=True)
+        assert opened
+        assert missing_booked(ro, db) == []  # now being found: not opened twice
+        assert source_booked_parts(db, run_now=True) == []
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    pads = next(p for p in job["parts"] if p["category"] == "brake pads")
+    assert pads["state"] not in ("not_in_stock", "on_shelf")  # coming from a sister store or supplier, or waiting on a person
+
+
+def test_finishing_early_lets_the_next_car_start_sooner_in_a_free_bay(client):
+    from replan.service import replan
+
+    with SessionLocal() as db:
+        before = {j["ro_id"]: j for j in replan(1, "test", db)["jobs"] if j["idx"] == 0}
+    sarah = before[SARAH]
+    nxt = min((j for j in before.values() if j["tech_id"] == sarah["tech_id"] and j["start"] > sarah["start"]),
+              key=lambda j: j["start"], default=None)
+    if nxt is None:
+        pytest.skip("no second job for this technician in the seed")
+    with SessionLocal() as db:
+        db.query(RepairOrder).filter(RepairOrder.id == SARAH).first().status = "in_progress"
+        db.commit()
+    r = client.post("/tech/done", json={"ro_id": SARAH}, headers=as_(100 + sarah["tech_id"]))
+    assert r.status_code == 200, r.text
+    after = {j["ro_id"]: j for j in client.get("/schedule?store_id=1").json()["jobs"] if j["idx"] == 0}
+    start = datetime.fromisoformat(after[nxt["ro_id"]]["start"])
+    assert start <= clock.now() + timedelta(minutes=15)  # starts straight away (in a free bay), not idle until a later slot
+
+
+def test_pressing_done_twice_texts_the_customer_once(client):
+    from models import Message
+
+    job = next(j for j in client.get("/tech/jobs", headers=as_(RAVI)).json() if j["ro_id"] == SARAH)
+    for p in job["parts"]:
+        if p["state"] in ("on_shelf", "delivered"):
+            client.post("/tech/fitted", json={"ro_id": SARAH, "part_no": p["part_no"]}, headers=as_(RAVI))
+    assert client.post("/tech/done", json={"ro_id": SARAH}, headers=as_(RAVI)).status_code == 200
+    assert client.post("/tech/done", json={"ro_id": SARAH}, headers=as_(RAVI)).status_code == 200
+    with SessionLocal() as db:
+        ready = [m for m in db.query(Message).filter(Message.ro_id == SARAH).all() if (m.facts or {}).get("kind") == "ready"]
+    assert len(ready) == 1
+
+
+def test_in_a_demo_a_sister_store_part_arrives_by_itself_when_its_van_is_due(client, monkeypatch):
+    from replan import arrivals
+
+    monkeypatch.setattr(settings, "DEMO_MODE", True)
+    with SessionLocal() as db:
+        db.query(Stock).filter(Stock.store_id == 1, Stock.part_no == "TOY-BP-2021").first().qty = 0
+        sister = db.query(Stock).filter(Stock.store_id == 2, Stock.part_no == "TOY-BP-2021").first()
+        if sister is None:
+            db.add(Stock(store_id=2, part_no="TOY-BP-2021", qty=5, reserved=0))
+        else:
+            sister.qty = 5
+        db.query(RepairOrder).filter(RepairOrder.id == SARAH).first().promised_at = at(17, 30)
+        db.commit()
+    client.post("/tech/report", json={"ro_id": SARAH, "parts": ["brake pads"], "note": "Pads worn to the metal."}, headers=as_(RAVI))
+    pads = next(p for p in client.get("/tech/jobs", headers=as_(RAVI)).json()[0]["parts"] if p["category"] == "brake pads")
+    assert pads["state"] == "coming" and pads["source"].startswith("Store B")
+    due = datetime.fromisoformat(pads["arrives_at"])
+    assert due >= at(10, 18) + timedelta(minutes=55)  # a real courier run (22.5 km), not a demo shortcut
+    with SessionLocal() as db:
+        assert arrivals.arrive_due(db) == []  # not due yet
+    monkeypatch.setattr(replan_service, "_now", lambda: due + timedelta(minutes=1))
+    with SessionLocal() as db:
+        assert len(arrivals.arrive_due(db)) == 1
+    pads = next(p for p in client.get("/tech/jobs", headers=as_(RAVI)).json()[0]["parts"] if p["category"] == "brake pads")
+    assert pads["state"] == "delivered"
+
+
+def test_a_part_order_is_named_and_a_job_under_way_is_not_announced_as_moved(client):
+    with SessionLocal() as db:
+        db.query(Stock).filter(Stock.store_id == 1, Stock.part_no == "TOY-BP-2021").first().qty = 0
+        sister = db.query(Stock).filter(Stock.store_id == 2, Stock.part_no == "TOY-BP-2021").first()
+        if sister is None:
+            db.add(Stock(store_id=2, part_no="TOY-BP-2021", qty=5, reserved=0))
+        else:
+            sister.qty = 5
+        db.query(RepairOrder).filter(RepairOrder.id == SARAH).first().promised_at = at(17, 30)
+        db.commit()
+    client.get("/schedule?store_id=1")
+    client.post("/tech/report", json={"ro_id": SARAH, "parts": ["brake pads"], "note": "Pads worn to the metal."}, headers=as_(RAVI))
+    plan = {j["ro_id"]: j for j in client.get("/schedule?store_id=1").json()["jobs"] if j["idx"] == 0}
+    for tech in {j["tech_id"] for j in plan.values() if j["tech_id"]}:
+        for n in client.get("/tech/notices", headers=as_(100 + tech)).json():
+            assert "a part was ordered" not in n["reason"].lower(), n["reason"]
+            j = plan.get(n["ro_id"])
+            if j and j["state"] == "fixed" and n["kind"] == "moved" and n["old_bay"] == n["new_bay"]:
+                assert datetime.fromisoformat(j["start"]) > clock.now(), "a job already under way isn't news"
+
+
+def test_two_runs_at_once_ask_the_manager_only_once(client):
+    from workflow import pipeline
+
+    report_pump(client)
+    b = pending(client, ARJUN)
+    if b:
+        client.post(f"/manager/approvals/{b[0]['id']}/decide", json={"approve": True}, headers=as_(ARJUN))
+    cards = [x for x in pending(client, NEHA) if x["kind"] == "plan"]
+    assert len(cards) == 1
+    with SessionLocal() as db:
+        req = db.query(ApprovalRequest).filter(ApprovalRequest.id == cards[0]["id"]).first()
+        stall = db.query(Stall).filter(Stall.id == req.stall_id).first()
+        ro = db.query(RepairOrder).filter(RepairOrder.id == SARAH).first()
+        plan = db.query(Plan).filter(Plan.id == req.plan_id).first()
+        out = pipeline._ask_manager(db, ro, stall, plan, [], ["again"], None)
+        assert out["request"] == req.id
+    assert len([x for x in pending(client, NEHA) if x["kind"] == "plan"]) == 1
+
+
+def test_a_demo_reset_keeps_customer_links_and_tells_open_screens(client):
+    with SessionLocal() as db:
+        from workflow.links import token_for
+
+        token = token_for(SARAH, db)
+        db.commit()
+    before = client.get("/system/status").json()["demo_epoch"]
+    r = client.post("/demo/reset")
+    assert r.status_code == 200
+    after = client.get("/system/status").json()["demo_epoch"]
+    assert after and after != before and r.json()["demo_epoch"] == after
+    car = client.get("/me/car", headers={"X-Customer-Token": token})
+    assert car.status_code == 200 and car.json()["ro_id"] == SARAH  # Sarah's open link still shows her car

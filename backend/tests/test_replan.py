@@ -1,7 +1,7 @@
 import os
 import random
 import sys
-from datetime import date, datetime, time
+from datetime import datetime, time
 
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BACKEND_DIR not in sys.path:
@@ -13,6 +13,7 @@ os.environ["LLM_ENABLED"] = "false"
 import pytest
 from fastapi.testclient import TestClient
 
+import clock
 import replan.service as replan_service
 import source.router as source_router
 from config import settings
@@ -22,7 +23,7 @@ from models import Stock, RepairOrder, Technician
 from replan.scheduler import Job, Tech, eligible, solve
 from seed import seed_database
 
-TODAY = date.today()
+TODAY = clock._real_now().date()
 
 
 def at(h, m=0):

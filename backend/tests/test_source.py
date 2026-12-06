@@ -1,7 +1,7 @@
 import os
 import sys
 import threading
-from datetime import date, datetime, time
+from datetime import datetime, time
 
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BACKEND_DIR not in sys.path:
@@ -37,7 +37,7 @@ def reset_db(monkeypatch):
     settings.LLM_ENABLED = False
     settings.DEMO_CLOCK = "10:15"  # pin the story times: Sarah promised 1:00 PM, flagged 10:18
     # and pin "now" to the flag time, so arrivals count from 10:18 whatever the real clock says
-    monkeypatch.setattr(source_router, "_now", lambda: datetime.combine(date.today(), time(10, 18)))
+    monkeypatch.setattr(source_router, "_now", lambda: datetime.combine(clock._real_now().date(), time(10, 18)))
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
@@ -552,12 +552,12 @@ def test_approval_supersedes_other_proposals():
 
 
 def test_arrivals_count_from_now_not_an_old_flag_time(monkeypatch):
-    monkeypatch.setattr(source_router, "_now", lambda: datetime.combine(date.today(), time(12, 30)))
+    monkeypatch.setattr(source_router, "_now", lambda: datetime.combine(clock._real_now().date(), time(12, 30)))
     with TestClient(app) as client:
         stall = _post_hero(client)  # flagged 10:18, but the options are opened at 12:30
         opts = client.get(f"/stalls/{stall['id']}/options").json()["options"]
     sister = opts[0]
-    assert sister["arrives_at"].startswith(f"{date.today().isoformat()}T13:30")
+    assert sister["arrives_at"].startswith(f"{clock._real_now().date().isoformat()}T13:30")
     assert sister["wait_cost"] == 1250.0  # 1:30 PM is after Sarah's 1:00 PM promise
 
 
