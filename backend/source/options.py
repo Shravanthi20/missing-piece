@@ -19,6 +19,7 @@ from money import inr
 
 FLAG_NO_ETA = "call to confirm delivery time"
 FLAG_ALTERNATIVE = "approved alternative part"
+FLAG_RISKY_LEND = "unsafe to lend"
 
 
 def _money(x: float) -> float:
@@ -96,6 +97,8 @@ def find_options(part_no: str, store_id: int, db: Session, vehicle: Optional[Veh
         for stock, store in rows:
             # distance_km is measured from the home store (Store A); use the gap between the two.
             distance = abs(store.distance_km - home_km)
+            risk = lend_risk(store, part.part_no, stock.qty - stock.reserved)
+            flags = list(base_flags) + ([FLAG_RISKY_LEND] if risk and risk["unsafe"] else [])
             options.append(
                 {
                     "source": store.name,
@@ -110,7 +113,8 @@ def find_options(part_no: str, store_id: int, db: Session, vehicle: Optional[Veh
                     "eta_hours": transfer_eta_hours(distance),
                     "distance_km": round(distance, 1),
                     "available_qty": stock.qty - stock.reserved,
-                    "flags": list(base_flags),
+                    "lend_risk": risk,
+                    "flags": flags,
                 }
             )
 
@@ -137,6 +141,14 @@ def find_options(part_no: str, store_id: int, db: Session, vehicle: Optional[Veh
                 }
             )
     return options
+
+
+def lend_risk(store: Store, part_no: str, free: int) -> Optional[Dict[str, Any]]:
+    """How likely `store` is to run short itself if it lends one of its `free` units (lend_risk/model.py)."""
+    import clock
+    from lend_risk.model import assess
+
+    return assess(store.id, store.name, part_no, free, clock.now(), settings.LEND_RESTOCK_DAYS, settings.LEND_RISK_UNSAFE)
 
 
 def score(option: Dict[str, Any], ro: RepairOrder, reference_time: datetime) -> Dict[str, Any]:
@@ -166,11 +178,16 @@ def score(option: Dict[str, Any], ro: RepairOrder, reference_time: datetime) -> 
 
 
 def rank(options: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Known arrival time first (by total, then sooner), unknown arrival last (by total)."""
+    """
+    Known arrival time first (by total, then sooner), unknown arrival last (by total). A sister
+    store that would likely run short itself by lending goes below every safe source with a
+    known arrival time.
+    """
     ordered = sorted(
         options,
         key=lambda o: (
             o.get("eta_hours") is None,
+            bool((o.get("lend_risk") or {}).get("unsafe")),
             o["total"],
             o.get("eta_hours") or 0.0,
             o["is_alternative"],
@@ -216,6 +233,9 @@ def option_reason(option: Dict[str, Any], top: Dict[str, Any]) -> str:
         parts.append(f"arrives {_hours(-later)} sooner")
     if option["wait_cost"] > 0:
         parts.append("misses the promised time (loaner car)")
+    risk = option.get("lend_risk") or {}
+    if risk.get("unsafe"):
+        parts.insert(0, f"unsafe to lend: {round(risk['p'] * 100)}% chance {option['source'].split(' - ')[0]} runs short")
     text = ", ".join(parts) or "Same total as #1"
     return text[0].upper() + text[1:] + "."
 

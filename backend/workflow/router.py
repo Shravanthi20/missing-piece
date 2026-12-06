@@ -21,7 +21,7 @@ from models import (
 )
 from schemas import ApprovePlanIn, NoteIn
 from trust.audit import AGENT, audit, recent
-from workflow import assistant, pipeline, views, voice
+from workflow import assistant, handover, notices, pipeline, push, views, voice
 from workflow.billing import bill
 from workflow.people import can_see_ro, current_user, manager_of, require, store_label
 
@@ -70,8 +70,44 @@ def directory(db: Session = Depends(get_db)):
 
 
 @router.get("/auth/me")
-def me(user: User = Depends(current_user)):
-    return _user_out(user)
+def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    out = _user_out(user)
+    if user.role == "technician":
+        out.update(_availability(user, db))
+    return out
+
+
+def _availability(user: User, db: Session) -> Dict[str, Any]:
+    from models import Technician
+
+    t = db.query(Technician).filter(Technician.id == user.tech_id).first()
+    return {"available": t is None or t.available is not False, "away_reason": t.away_reason if t else None,
+            "away_since": t.away_since.isoformat() if t and t.away_since else None}
+
+
+# ------------------------------------------------------------------ phone notifications
+
+class PushSubIn(BaseModel):
+    subscription: Dict[str, Any]
+    page: str = ""
+
+
+@router.get("/push/key")
+def push_key(db: Session = Depends(get_db)):
+    """The server's public key, for the app to subscribe to Web Push. None: push is off (the app falls back)."""
+    return {"key": push.public_key(db)}
+
+
+@router.post("/push/subscribe")
+def push_subscribe(payload: PushSubIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    push.subscribe(user, payload.subscription, payload.page, db)
+    return {"ok": True}
+
+
+@router.post("/push/unsubscribe")
+def push_unsubscribe(payload: PushSubIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    push.unsubscribe((payload.subscription or {}).get("endpoint", ""), db)
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ technician
@@ -85,7 +121,82 @@ class ReportIn(BaseModel):
 @router.get("/tech/jobs")
 def my_jobs(user: User = Depends(current_user), db: Session = Depends(get_db)):
     require(user, "technician")
-    return views.tech_jobs(user.tech_id, db)
+    jobs = views.tech_jobs(user.tech_id, db)
+    for j in jobs:
+        j["handover"] = handover.latest_for(j["ro_id"], user.tech_id, db)  # how this job came to them, if handed over
+    return jobs
+
+
+@router.get("/tech/notices")
+def my_notices(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Jobs a re-plan moved for this technician that they haven't confirmed yet (oldest first)."""
+    require(user, "technician")
+    return notices.for_tech(user.tech_id, db)
+
+
+class AckIn(BaseModel):
+    ids: Optional[List[int]] = None  # None: all of them
+
+
+@router.post("/tech/notices/ack")
+def ack_notices(payload: AckIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """ "Got it": the technician has seen where their job moved."""
+    require(user, "technician")
+    n = notices.ack(user.tech_id, payload.ids, db)
+    return {"acked": n, "open": notices.for_tech(user.tech_id, db)}
+
+
+class DropIn(BaseModel):
+    ro_ids: List[int] = Field(default_factory=list)
+    all: bool = False  # hand over every job today (and go inactive)
+    reason: Literal["other_job", "skill", "unwell", "shift_end", "other"]
+    note: str = ""
+    go_inactive: bool = False  # stop taking new jobs too
+
+
+@router.post("/tech/drop")
+def drop_jobs(payload: DropIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Hand over one job, some, or all of them, with a reason; the day is re-planned to give them to others."""
+    from models import Technician
+
+    require(user, "technician")
+    tech = db.query(Technician).filter(Technician.id == user.tech_id).first()
+    if not payload.all and not payload.ro_ids and not payload.go_inactive:
+        raise HTTPException(status_code=422, detail="Pick a job to hand over")
+    out = handover.drop(tech, None if payload.all else payload.ro_ids, payload.reason, payload.note, payload.go_inactive, db)
+    return {**out, **_availability(user, db)}
+
+
+class AvailabilityIn(BaseModel):
+    available: bool
+
+
+@router.post("/tech/availability")
+def set_availability(payload: AvailabilityIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Back at work (active). Going inactive goes through /tech/drop, so a reason is always given."""
+    from models import Technician
+
+    require(user, "technician")
+    if not payload.available:
+        raise HTTPException(status_code=422, detail="Say why you're stepping away (hand over your jobs)")
+    handover.set_active(db.query(Technician).filter(Technician.id == user.tech_id).first(), db)
+    return _availability(user, db)
+
+
+@router.get("/tech/jobs/{ro_id}/history")
+def job_history(ro_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Everything said and done on this job so far: for the technician who took it over (and the manager)."""
+    from models import JobHandover
+
+    if user.role not in ("technician", "manager"):
+        raise HTTPException(status_code=403, detail="Only the shop can see this")
+    ro = _ro(ro_id, db)
+    can_see_ro(user, ro)
+    if user.role == "technician":
+        db.query(JobHandover).filter(JobHandover.ro_id == ro_id, JobHandover.to_tech_id == user.tech_id,
+                                     JobHandover.seen_at.is_(None)).update({"seen_at": clock.now()})
+        db.commit()
+    return {"ro_id": ro.id, "customer": ro.customer_name, "job_type": ro.job_type, "items": handover.history(ro, db)}
 
 
 @router.post("/tech/report")
@@ -250,7 +361,17 @@ def inbox(user: User = Depends(current_user), db: Session = Depends(get_db)):
     decided = [views.approval_out(r, db) for r in
                db.query(ApprovalRequest).filter(ApprovalRequest.store_id == user.store_id, ApprovalRequest.status != "pending")
                .order_by(ApprovalRequest.id.desc()).limit(12).all()]
-    return {"pending": pending, "decided": decided}
+    h = handover.report(user.store_id, db, days=1)
+    return {"pending": pending, "decided": decided,
+            "handovers": {"today": h["today"], "unassigned": h["unassigned"], "away": h["away"]},
+            "plan_reach": notices.for_manager(user.store_id, db)}
+
+
+@router.get("/manager/handovers")
+def handovers(days: int = Query(30, ge=1, le=365), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Jobs technicians handed over, with their reasons: counted by reason and by technician."""
+    require(user, "manager")
+    return handover.report(user.store_id, db, days=days)
 
 
 def _decide_new_work(req: ApprovalRequest, ro: RepairOrder, payload: DecideIn, user: User, db: Session) -> Dict[str, Any]:

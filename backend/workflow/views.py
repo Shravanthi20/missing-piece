@@ -232,6 +232,16 @@ def _category(part_no: Optional[str], db: Session) -> str:
     return p.category if p else ""
 
 
+def _lend_risk(r: ApprovalRequest, db: Session) -> Optional[Dict[str, Any]]:
+    from source.options import lend_risk
+    from workflow.pipeline import available
+
+    lender = db.query(Store).filter(Store.id == r.source_store_id).first() if r.source_store_id else None
+    if not lender or not r.part_no:
+        return None
+    return lend_risk(lender, r.part_no, max(1, available(lender.id, r.part_no, db)))
+
+
 def approval_out(r: ApprovalRequest, db: Session) -> Dict[str, Any]:
     from trust.holds import needs_customer, new_work
 
@@ -244,7 +254,7 @@ def approval_out(r: ApprovalRequest, db: Session) -> Dict[str, Any]:
             alternatives.append({"part_no": g["part_no"], "part_name": g.get("part_name", g["part_no"]),
                                  "category": g.get("category", ""),
                                  "options": [{k: o.get(k) for k in ("part_no", "source_type", "source_id", "source", "total",
-                                                                    "total_known", "arrives_at", "eta_hours", "reason", "rank")}
+                                                                    "total_known", "arrives_at", "eta_hours", "reason", "rank", "lend_risk", "order_key")}
                                              for o in g["options"]]})
     stall = db.query(Stall).filter(Stall.id == r.stall_id).first() if r.stall_id else None
     return {
@@ -276,6 +286,8 @@ def approval_out(r: ApprovalRequest, db: Session) -> Dict[str, Any]:
         # Rejecting can drop the repair only when it's work the customer didn't book
         "new_work": bool(ro and r.kind == "plan" and new_work(ro, [p.get("part_no") for p in (r.picks or [])]
                                                          or ([r.part_no] if r.part_no else []), db)),
+        # Asked for our last unit: how likely we are to run short ourselves if we send it
+        "lend_risk": _lend_risk(r, db) if r.kind == "last_unit" else None,
         # Nothing has the part: may the car go home without it?
         "safe_to_drive": (r.impact or {}).get("safe") if r.kind == "no_source" else None,
     }

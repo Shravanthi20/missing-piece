@@ -240,7 +240,12 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
     (same car). A job already under way is pinned where it is.
     """
     bays = db.query(Bay).filter(Bay.store_id == store_id).order_by(Bay.id).all()
-    techs = db.query(Technician).filter(Technician.store_id == store_id).order_by(Technician.id).all()
+    # Inactive technicians (they handed their jobs over) take no work until they're back
+    techs = (db.query(Technician).filter(Technician.store_id == store_id, Technician.available.isnot(False))
+             .order_by(Technician.id).all())
+    active_ids = {t.id for t in techs}
+    from workflow.handover import dropped_by
+
     ros = (
         db.query(RepairOrder)
         .filter(RepairOrder.store_id == store_id, RepairOrder.scheduled_date == _now().date(), RepairOrder.status.in_(OPEN_RO))
@@ -294,6 +299,9 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
             minutes = settings.ADDED_LABOR_MINUTES.get(cat, settings.DEFAULT_ADDED_LABOR_MINUTES)
             specs.append((cat.capitalize(), _job_type_for(cat, db), minutes, miss))
 
+        # Whoever handed this car over today doesn't get it back; the car keeps its bay
+        not_these = dropped_by(ro.id, db)
+        booked_tech = ro.tech_id if ro.tech_id in active_ids and ro.tech_id not in not_these else None
         before = None
         for idx, (label, skill, minutes, missing) in enumerate(specs):
             job_id = f"{ro.id}-{idx}"
@@ -309,7 +317,8 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
                 "vehicle": vehicle,
                 "skills": {skill} if skill else set(),
                 "minutes": minutes,
-                "booked": (ro.bay_id, ro.tech_id, booked_start, ro.promised_at) if idx == 0 else (ro.bay_id, ro.tech_id, None, None),
+                "booked": (ro.bay_id, booked_tech, booked_start, ro.promised_at) if idx == 0 else (ro.bay_id, booked_tech, None, None),
+                "exclude_techs": set(not_these),
                 # The same job in the last plan (matched by label too: a new find can shift the numbering)
                 "prev": prev_jobs.get(job_id) if (prev_jobs.get(job_id) or {}).get("label") in (None, label) else None,
                 "after": before["key"] if before else None,
@@ -332,15 +341,17 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
             if item["state"] != "waiting":
                 p = item["prev"]
                 p_start = datetime.fromisoformat(p["start"]) if p and p.get("start") else None
-                if p_start and p_start < now and p.get("bay_id") and (item["arrival"] is None or item["arrival"] <= p_start):
+                handed_over = bool(p and (p.get("tech_id") not in active_ids or p.get("tech_id") in not_these))
+                if p_start and p_start < now and p.get("bay_id") and not handed_over and (
+                        item["arrival"] is None or item["arrival"] <= p_start):
                     item["state"] = "fixed"  # already started under the previous plan
                     item["fixed"] = (p["bay_id"], p["tech_id"], p_start)
-                elif idx == 0 and not missing and under_way and ro.bay_id and ro.tech_id and (
+                elif idx == 0 and not missing and under_way and ro.bay_id and booked_tech and (
                         ro.status == "in_progress" or not (p_start and p_start >= now)):
                     # In progress: the car is in its bay with its technician, whatever the plan said.
                     # (A stalled job the last plan moved to start later hasn't begun: it isn't pinned.)
                     item["state"] = "fixed"  # under way: it stays in its bay with its technician
-                    item["fixed"] = (ro.bay_id, ro.tech_id, min(booked_start, floor_slot(now)))
+                    item["fixed"] = (ro.bay_id, booked_tech, min(booked_start, floor_slot(now)))
             items.append(item)
             before = item
     _unpin_clashes(items)
@@ -407,6 +418,7 @@ def _job_out(item, placement, base, bays_by_id, techs_by_id) -> Dict[str, Any]:
         "was": {
             "bay_id": was_bay,
             "bay": bays_by_id.get(was_bay, "") if was_bay else "",
+            "tech_id": was_tech,
             "tech": techs_by_id.get(was_tech, "") if was_tech else "",
             "start": was_start.isoformat() if was_start else None,
             "end": was_end.isoformat() if was_end else None,
@@ -604,6 +616,7 @@ def build(
                     # Where it was last planned, or booked if it hasn't been re-planned yet
                     prev_bay=(it["prev"] or {}).get("bay_id") or it["booked"][0],
                     prev_tech=(it["prev"] or {}).get("tech_id") or it["booked"][1],
+                    exclude_techs=it["exclude_techs"],
                 )
             )
         # Each technician's home bay: where their job under way is, else where most of their bookings are.
@@ -848,6 +861,9 @@ def replan(
             ro = db.query(RepairOrder).filter(RepairOrder.id == j["ro_id"]).first()
             ro.bay_id, ro.tech_id = j["bay_id"], j["tech_id"]
     db.add(Schedule(store_id=store_id, reason=reason, schedule=schedule))
+    from workflow.notices import record as record_notices
+
+    record_notices(store_id, schedule, reason, db)  # each technician whose job moved is told, and presses "Got it"
     from trust.auto_text import good_news
 
     good_news(schedule, db)  # an earlier pickup is safe to text without a person
@@ -906,6 +922,12 @@ def with_told(schedule: Dict[str, Any], db: Session) -> Dict[str, Any]:
                 "choices": ["tomorrow"] if u.get("overtime_tried") else ["overtime", "tomorrow"],
             }
         )
+    from trust.auto_text import pending_texts
+
+    queued = pending_texts(db)
+    for a in alerts:
+        if a["ro_id"] in queued:
+            a["text_pending"] = True  # an earlier-pickup text goes out by itself once the plan settles
     schedule["alerts"] = alerts
     return schedule
 

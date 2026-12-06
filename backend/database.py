@@ -18,6 +18,11 @@ _ADDITIVE_COLUMNS = {
         "notes": "JSON",
     },
     "messages": {"lang": "TEXT", "translations": "JSON", "facts": "JSON"},
+    "technicians": {
+        "available": "BOOLEAN NOT NULL DEFAULT TRUE",
+        "away_reason": "TEXT",
+        "away_since": "TIMESTAMP",
+    },
 }
 
 

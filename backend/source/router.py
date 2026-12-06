@@ -314,6 +314,41 @@ def preview_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Sess
     return {"plan_id": plan.id, "ro_id": ro.id, **result, "lines": [e["text"] for e in result["effects"]]}
 
 
+@router.get("/plans/{plan_id}/why-not")
+def why_not_others(plan_id: int, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """
+    Why not the other sources: the day re-planned for each source as if it were chosen (nothing is
+    saved), and one sentence on why each one below #1 lost.
+    """
+    from source.why_not import why_not
+
+    plan = db.query(Plan).filter(Plan.id == plan_id).first()
+    if not plan:
+        raise HTTPException(status_code=404, detail=f"Plan #{plan_id} not found")
+    return why_not(plan, db)
+
+
+_CARD: Dict[str, Any] = {}
+
+
+@router.get("/lend-risk")
+def lend_risk_card() -> Dict[str, Any]:
+    """The lending-risk model: what it learned and how well it did on 90 held-out days."""
+    from lend_risk.model import evaluate, trained
+
+    if not _CARD:
+        h, m = trained()
+        _CARD.update({
+            "history": {"from": h.start.isoformat(), "days": h.days, "series": len(h.series),
+                        "units": sum(sum(s) for s in h.series.values())},
+            "restock_days": settings.LEND_RESTOCK_DAYS, "unsafe_at": settings.LEND_RISK_UNSAFE,
+            "weekday": [round(x, 2) for x in m.weekday],
+            "burstiness": {c: round(k, 2) for c, k in sorted(m.shape.items())},
+            "holdout": evaluate(h),
+        })
+    return _CARD
+
+
 class NoSourceIn(BaseModel):
     choice: str
     manager_id: Optional[str] = None

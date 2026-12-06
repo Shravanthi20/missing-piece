@@ -3,6 +3,7 @@ import { api, fmtInr } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { useT } from "./i18n.jsx";
+import Roi from "./Roi.jsx";
 
 /**
  * The manager's reports: the last 7, 30 or 90 days at a store, against the period before.
@@ -360,6 +361,43 @@ function TopParts({ rows, onOpen, limit }) {
   );
 }
 
+/** Jobs technicians handed over, and why: counted by reason, with each one in the table view. */
+function HandoverCard({ days }) {
+  const { t, job } = useT();
+  const q = usePolling(() => api.handovers(days), 15000, [days]);
+  const h = q.data;
+  if (!h) return null;
+  const series = [{ key: "count", label: t("Jobs handed over"), color: SERIES[0] }];
+  return (
+    <Card
+      title={t("Jobs handed over, by reason")}
+      sub={t("A technician who can't carry on hands a job over with a reason; the day is re-planned around it.")}
+      table={{
+        head: [t("When"), t("Job"), t("From"), t("To"), t("Reason")],
+        rows: h.items.map((o) => [
+          new Date(o.at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }),
+          `RO #${o.ro_id} · ${job(o.job_type)}`,
+          o.from,
+          o.to || t("Not assigned"),
+          t(o.reason_label) + (o.note ? ` · “${o.note}”` : ""),
+        ]),
+      }}
+    >
+      {h.by_reason.length ? (
+        <>
+          <Bars rows={h.by_reason.map((r) => ({ ...r, label: t(r.reason) }))} series={series} labelOf={(r) => r.label} />
+          <p className="subtle">
+            {h.by_tech.map((x) => `${x.tech}: ${x.count}`).join(" · ")}
+            {h.away.length > 0 && ` · ${t("Inactive now")}: ${h.away.map((a) => a.name).join(", ")}`}
+          </p>
+        </>
+      ) : (
+        <p className="subtle">{t("No jobs handed over in this period.")}</p>
+      )}
+    </Card>
+  );
+}
+
 export default function Reports({ user, compact = false, onOpenPart }) {
   const { t, lang } = useT();
   const [days, setDays] = useState(30);
@@ -572,6 +610,9 @@ export default function Reports({ user, compact = false, onOpenPart }) {
             <p className="subtle">{t("No borrowing in this period.")}</p>
           )}
         </Card>
+
+        <HandoverCard days={days} />
+        <Roi r={r} />
       </div>
       <p className="subtle reports-foot">
         <Icon.Chart width={14} height={14} /> {t("Days before today are sample history for the demo; today comes from what happened in the app.")}{" "}

@@ -59,6 +59,10 @@ class Settings:
     TRANSFER_HANDLING_FEE: float = float(os.getenv("TRANSFER_HANDLING_FEE_INR", "500.0"))
     TRANSFER_DEFAULT_PART_PRICE: float = float(os.getenv("TRANSFER_DEFAULT_PART_PRICE_INR", "3750.0"))
     TRANSFER_COURIER_FEE: float = float(os.getenv("TRANSFER_COURIER_FEE_INR", "750.0"))
+    # Lending risk (lend_risk/): a sister store's next delivery is this many days away, and a lend
+    # that gives it this chance or more of running short before then is "unsafe to lend".
+    LEND_RESTOCK_DAYS: int = int(os.getenv("LEND_RESTOCK_DAYS", "3"))
+    LEND_RISK_UNSAFE: float = float(os.getenv("LEND_RISK_UNSAFE", "0.20"))
 
     # Customer bill and payment (Razorpay test mode only: keys must start with rzp_test_).
     BILL_CURRENCY: str = "INR"
@@ -79,6 +83,15 @@ class Settings:
 
     # Re-plan: the scheduler works in 15-minute slots and stops searching after 5 seconds.
     SLOT_MINUTES: int = 15
+    # Customer pickup texts: wait until the plan has been still this long (bay and technician
+    # reshuffles settle), then send one merged update, and only if the pickup moved this much
+    PICKUP_TEXT_SETTLE_SECONDS: int = int(os.getenv("PICKUP_TEXT_SETTLE_SECONDS", "90"))
+    PICKUP_TEXT_MIN_CHANGE_MINUTES: int = int(os.getenv("PICKUP_TEXT_MIN_CHANGE_MINUTES", "15"))
+
+    # Phone notifications (Web Push). Empty keys: a key pair is made once and kept in the database.
+    VAPID_PUBLIC_KEY: str = os.getenv("VAPID_PUBLIC_KEY", "")
+    VAPID_PRIVATE_KEY: str = os.getenv("VAPID_PRIVATE_KEY", "")
+    VAPID_SUBJECT: str = os.getenv("VAPID_SUBJECT", "mailto:service@example.com")
     SOLVER_TIME_LIMIT_SECONDS: float = float(os.getenv("SOLVER_TIME_LIMIT_SECONDS", "5"))
     # Extra labour when a technician finds another repair during a job (minutes, by part).
     # Sarah's water pump (105 min) runs after her brake job (120 min) once the pump arrives.

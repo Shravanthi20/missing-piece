@@ -38,6 +38,10 @@ class Technician(Base):
     skills = Column(JSON, nullable=False, default=list)
     shift_start = Column(Text, nullable=False)
     shift_end = Column(Text, nullable=False)
+    # Inactive: the technician handed their jobs over (held up, unwell, left). The planner skips them.
+    available = Column(Boolean, nullable=False, default=True)
+    away_reason = Column(Text, nullable=True)
+    away_since = Column(DateTime, nullable=True)
 
 
 class Vehicle(Base):
@@ -272,6 +276,67 @@ class ChatMessage(Base):
     author = Column(Text, nullable=False, default="")
     text = Column(Text, nullable=False)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class PushSubscription(Base):
+    """A phone or browser that asked for notifications (Web Push), for one signed-in user."""
+
+    __tablename__ = "push_subscriptions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    endpoint = Column(Text, nullable=False, unique=True)
+    p256dh = Column(Text, nullable=False)
+    auth = Column(Text, nullable=False)
+    page = Column(Text, nullable=False, default="")  # the app page it was turned on from (opened on tap)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class PlanNotice(Base):
+    """
+    A re-plan moved a technician's job (another bay, another time, onto or off their list). They
+    see the old and new place and time and press "Got it"; the manager sees who hasn't yet.
+    One open notice per job and technician: later re-plans update it, and it disappears if the
+    job goes back to where it was before they saw it.
+    """
+
+    __tablename__ = "plan_notices"
+
+    id = Column(Integer, primary_key=True, index=True)
+    store_id = Column(Integer, ForeignKey("stores.id"), nullable=False, index=True)
+    ro_id = Column(Integer, ForeignKey("repair_orders.id"), nullable=False, index=True)
+    job_idx = Column(Integer, nullable=False, default=0)  # 0: the booked job; 1+: a repair found during it
+    tech_id = Column(Integer, ForeignKey("technicians.id"), nullable=False, index=True)
+    old_bay = Column(Text, nullable=True)  # None: the job wasn't theirs
+    old_start = Column(DateTime, nullable=True)
+    new_bay = Column(Text, nullable=True)  # None: the job was taken off their list
+    new_start = Column(DateTime, nullable=True)
+    other_tech = Column(Text, nullable=True)  # who it went to, or came from
+    reason = Column(Text, nullable=False, default="")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    acked_at = Column(DateTime, nullable=True)
+
+
+class JobHandover(Base):
+    """
+    A technician handed a job over (one job, or all of theirs when going inactive): who, why, and
+    who took it. The new technician sees it on the job with everything said and done so far; the
+    store manager sees every handover and its reason in the reports.
+    """
+
+    __tablename__ = "job_handovers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    ro_id = Column(Integer, ForeignKey("repair_orders.id"), nullable=False, index=True)
+    store_id = Column(Integer, ForeignKey("stores.id"), nullable=False, index=True)
+    from_tech_id = Column(Integer, ForeignKey("technicians.id"), nullable=False, index=True)
+    to_tech_id = Column(Integer, ForeignKey("technicians.id"), nullable=True)  # None: nobody free with the skills
+    reason = Column(Text, nullable=False)  # other_job | skill | unwell | shift_end | other
+    note = Column(Text, nullable=False, default="")
+    scope = Column(Text, nullable=False, default="one")  # one | all
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    seen_at = Column(DateTime, nullable=True)  # the new technician opened the hand-over
 
 
 class Escalation(Base):

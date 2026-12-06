@@ -86,7 +86,50 @@ function CostBar({ option, scale, onSeg }) {
   );
 }
 
-function OptionCard({ option, promisedAt, selected, chosen, locked, onSelect, scale, idleRate, saves }) {
+/**
+ * What this source would really do to the day (the day re-planned as if it were chosen), and,
+ * for a source that lost, the one reason why. A sister store also shows its own risk of running
+ * short by lending (learned from two years of demand).
+ */
+function DayLine({ row, option }) {
+  const { t } = useT();
+  const risk = option.lend_risk;
+  if (!row && !risk) return null;
+  const d = row?.day;
+  return (
+    <div className="dayline" onClick={(e) => e.stopPropagation()}>
+      {d && (d.pickup_at || d.not_today) && (
+        <span className="dayline-day">
+          <Icon.Clock width={13} height={13} />{" "}
+          {d.not_today ? t("Car not ready today") : t("Car ready {time}", { time: fmtTime(d.pickup_at) })}
+          {" · "}
+          {d.missed.length === 0
+            ? t("every promise kept")
+            : d.missed.length === 1
+              ? t("1 promised pickup missed today ({name})", { name: d.missed[0] })
+              : t("{n} promised pickups missed today", { n: d.missed.length })}
+        </span>
+      )}
+      {risk && (
+        <span className={`dayline-risk ${risk.unsafe ? "is-unsafe" : ""}`} title={risk.text}>
+          {risk.unsafe ? <Icon.Alert width={13} height={13} /> : null}{" "}
+          {t("Lending risk {p}%", { p: Math.round(risk.p * 100) })}
+          <small>
+            {" · "}
+            {t("short in {n} of {m} past {d}-day spells", { n: risk.past_short, m: risk.past_windows, d: risk.days })}
+          </small>
+        </span>
+      )}
+      {row?.why && (
+        <p className={`dayline-why why-${row.kind}`}>
+          <strong>{row.kind === "better_promises" ? t("Worth a look") : t("Why not")}:</strong> {row.why}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function OptionCard({ option, promisedAt, selected, chosen, locked, onSelect, scale, idleRate, saves, whyRow }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const [seg, setSeg] = useState(null);
@@ -156,8 +199,9 @@ function OptionCard({ option, promisedAt, selected, chosen, locked, onSelect, sc
       {seg ? (
         <p className={`option-reason seg-caption seg-caption-${seg}`}>{segText(seg, option, idleRate, promisedAt)}</p>
       ) : (
-        !best && !unknown && <p className="option-reason">{option.reason}</p>
+        !best && !unknown && !whyRow?.why && <p className="option-reason">{option.reason}</p>
       )}
+      <DayLine row={whyRow} option={option} />
 
       <button
         type="button"
@@ -470,6 +514,7 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
   const [focusSeg, setFocusSeg] = useState(null);
   const [preview, setPreview] = useState(null);
   const [texting, setTexting] = useState(null); // the drafted text, opened straight after approval
+  const [whyNot, setWhyNot] = useState(null); // each source's re-planned day, and why the others lost
 
   useEffect(() => {
     setPicks({});
@@ -507,6 +552,22 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
       live = false;
     };
   }, [plan?.plan_id, approved, pickBody]);
+
+  // Why not the other sources: the day re-planned for each one (nothing saved), fetched once per plan.
+  const optionsSig = parts.map((g) => g.options.map((o) => `${optKey(o)}:${o.total}`).join(",")).join("|");
+  useEffect(() => {
+    setWhyNot(null);
+    if (!plan?.plan_id || approved || !parts.some((g) => g.options.length > 1)) return undefined;
+    let live = true;
+    api
+      .whyNot(plan.plan_id)
+      .then((w) => live && setWhyNot(w))
+      .catch(() => live && setWhyNot(null));
+    return () => {
+      live = false;
+    };
+  }, [plan?.plan_id, approved, optionsSig]); // eslint-disable-line react-hooks/exhaustive-deps
+  const whyRow = (g, o) => whyNot?.parts.find((p) => p.part_no === g.part_no)?.options.find((r) => r.order_key === o.order_key);
 
   // Headline: the winner for the first missing part, and what it saves against the next known option.
   const lead = parts[0];
@@ -789,6 +850,7 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
                   scale={scale}
                   idleRate={plan.idle_cost_per_hour}
                   saves={gi === 0 && o.rank === 1 ? saving : 0}
+                  whyRow={whyRow(g, o)}
                 />
               );
             })}

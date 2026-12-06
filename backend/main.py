@@ -14,6 +14,7 @@ from replan.router import router as replan_router
 from customer.router import router as customer_router
 from trust.router import router as trust_router
 from workflow.router import router as workflow_router
+import workflow.push  # noqa: F401  (phone notifications for customer texts and chat replies)
 
 scheduler = BackgroundScheduler()
 
@@ -33,6 +34,10 @@ async def lifespan(app: FastAPI):
         from trust.reminders import check_all
 
         scheduler.add_job(check_all, "interval", seconds=30, id="approval_reminders", replace_existing=True)
+        from trust.auto_text import flush_all
+
+        # Earlier-pickup texts wait for the plan to settle (90 s), then go out as one text
+        scheduler.add_job(flush_all, "interval", seconds=15, id="pickup_texts", replace_existing=True)
         scheduler.start()
     yield
     if scheduler.running:

@@ -189,7 +189,19 @@ def _part_arrived(ev: EventIn, db: Session) -> tuple:
     plan.chosen_option = decision  # reassign so the JSON change is saved
     part = _part_words(plan, db)
     was = "were" if part.endswith("s") or " and " in part else "was"
+    _tell_tech(ro, f"{part[:1].upper()}{part[1:]} {'are' if was == 'were' else 'is'} here",
+               f"RO #{ro.id} · {ro.customer_name}'s {ro.job_type}: delivered to {where}. You can carry on.", db)
     return ro.store_id, f"The {part} for {ro.customer_name}'s car {was} checked in at {fmt(now)} and delivered to {where}.", ro.id
+
+
+def _tell_tech(ro: RepairOrder, title: str, body: str, db: Session) -> None:
+    """A phone notification for the technician on the job (if they turned notifications on)."""
+    from models import User
+    from workflow import push
+
+    u = db.query(User).filter(User.role == "technician", User.tech_id == ro.tech_id).first() if ro.tech_id else None
+    if u:
+        push.notify(u.id, title, body, url=f"/#/tech/{u.id}", tag=f"part-{ro.id}", db=db)
 
 
 def _part_wrong(ev: EventIn, db: Session) -> tuple:

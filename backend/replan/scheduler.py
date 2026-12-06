@@ -59,6 +59,7 @@ class Job:
     overtime: int = 0  # slots this job may run past the technician's shift end (manager-approved)
     prev_bay: Optional[int] = None  # where the last plan had it
     prev_tech: Optional[int] = None
+    exclude_techs: Set[int] = field(default_factory=set)  # technicians who handed this job over today
 
 
 @dataclass
@@ -78,7 +79,7 @@ class Result:
 
 
 def eligible(job: Job, techs: List[Tech]) -> List[Tech]:
-    return [t for t in techs if job.skills <= t.skills]
+    return [t for t in techs if job.skills <= t.skills and t.id not in job.exclude_techs]
 
 
 def solve(

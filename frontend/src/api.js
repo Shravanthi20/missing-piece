@@ -11,16 +11,30 @@ export function setCustomerToken(token) {
   currentToken = token || null;
 }
 
+/** A request that never reached the server: the caller may queue it and try again on reconnect. */
+function offlineError() {
+  const e = new Error("You're offline");
+  e.offline = true;
+  return e;
+}
+
 async function request(path, { user, token, ...options } = {}) {
   const headers = { "Content-Type": "application/json" };
   const link = token ?? (user ? null : currentToken);
   const who = user ?? currentUserId;
   if (link) headers["X-Customer-Token"] = link;
   else if (who) headers["X-User-Id"] = String(who);
-  const res = await fetch(path, { headers, ...options });
+  let res;
+  try {
+    res = await fetch(path, { headers, ...options });
+  } catch {
+    throw offlineError(); // no connection at all
+  }
   if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    const detail = Array.isArray(body.detail) ? body.detail[0]?.msg : body.detail;
+    const body = await res.json().catch(() => null);
+    // The server (or the proxy in front of it) can't be reached: treat like a dropped connection
+    if (res.status >= 502 || (res.status === 500 && body === null)) throw offlineError();
+    const detail = Array.isArray(body?.detail) ? body.detail[0]?.msg : body?.detail;
     throw new Error(detail || `Request failed (${res.status})`);
   }
   return res.json();
@@ -67,6 +81,8 @@ export const api = {
   scenariosLatest: () => request("/scenarios/latest"),
   runScenarios: () => request("/scenarios/run", { method: "POST" }),
   queueStatus: () => request("/queue/status"),
+  whyNot: (planId) => request(`/plans/${planId}/why-not`),
+  lendRisk: () => request("/lend-risk"),
   previewPlan: (planId, body) =>
     request(`/plans/${planId}/preview`, { method: "POST", body: JSON.stringify(body) }),
   approvePlan: (planId, body) =>
@@ -87,6 +103,14 @@ export const api = {
   techPartProblem: (roId, problem) =>
     request("/tech/part-problem", { method: "POST", body: JSON.stringify({ ro_id: roId, problem }) }),
   voiceConfig: () => request("/tech/voice/config"),
+  techDrop: (body) => request("/tech/drop", { method: "POST", body: JSON.stringify(body) }),
+  techAvailable: () => request("/tech/availability", { method: "POST", body: JSON.stringify({ available: true }) }),
+  jobHistory: (roId) => request(`/tech/jobs/${roId}/history`),
+  techNotices: () => request("/tech/notices"),
+  ackNotices: (ids) => request("/tech/notices/ack", { method: "POST", body: JSON.stringify(ids ? { ids } : {}) }),
+  handovers: (days = 30) => request(`/manager/handovers?days=${days}`),
+  pushKey: () => request("/push/key"),
+  pushSubscribe: (subscription, page) => request("/push/subscribe", { method: "POST", body: JSON.stringify({ subscription, page }) }),
   techVoice: (body) => request("/tech/voice", { method: "POST", body: JSON.stringify(body) }),
   inbox: () => request("/manager/inbox"),
   noSource: (stallId, body) => request(`/stalls/${stallId}/no-source`, { method: "POST", body: JSON.stringify(body) }),

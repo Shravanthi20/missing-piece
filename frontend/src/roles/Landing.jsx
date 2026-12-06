@@ -4,6 +4,7 @@ import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { useToast } from "./shell.jsx";
 import { LangSwitch, useT } from "./i18n.jsx";
+import { HowToUseButton } from "./HowToUse.jsx";
 
 const STORY = {
   technician: 101,
@@ -59,11 +60,14 @@ export default function Landing() {
     <div className="landing">
       <header className="landing-top">
         <div className="brand">
-          <span className="brand-name">Missing Piece</span>
+          <a className="brand-name brand-home" href="#/" title={t("About Missing Piece")}>
+            Missing Piece
+          </a>
           <span className="concept-tag">{t("Concept for Tekion ARC")}</span>
         </div>
         <div className="landing-actions">
           <LangSwitch />
+          <HowToUseButton className="btn btn-ghost" />
           <a className="btn btn-secondary" href="#/story">
             {t("Guided story")}
           </a>

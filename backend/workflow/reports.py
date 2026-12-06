@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 import clock
+from config import settings
 from money import inr
 from models import ApprovalRequest, Escalation, OpsEvent, Part, Plan, RepairOrder, Stall, Store
 
@@ -223,6 +224,9 @@ def report(store_id: int, db: Session, days: int = 30) -> Dict[str, Any]:
         "totals": {k: totals.get(k, 0) for k in KINDS},
         "kpis": _window(events, saving),
         "previous": _window(previous, saving) if have_previous else None,
+        "saving_avg": {"hours": round(avg["hours"], 2), "rupees": round(avg["rupees"]), "scenarios": len(saving)},
+        "bay_hour_inr": settings.IDLE_BAY_COST_PER_HOUR,
+        "loaner_inr": settings.LOANER_CAR_COST,
         "saving_basis": (f"Per stall, what the matching scenario in the {len(saving)}-stall simulation saved against the usual way: "
                          f"on average {avg['hours']:.1f} idle bay hours and {inr(avg['rupees'])}."),
         "auto_share": round(totals["auto_approved"] / decided, 3) if decided else None,

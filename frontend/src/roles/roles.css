@@ -325,7 +325,7 @@ textarea.field { resize: vertical; }
 
 /* ------------------------------------------------------------------ small screens */
 @media (max-width: 1100px) {
-  .role-cards { grid-template-columns: 1fr; }
+  .role-cards { grid-template-columns: minmax(0, 1fr); }
   .mgr-grid, .cust-grid, .cdetail-cols { grid-template-columns: 1fr; }
   .mgr-side { position: static; }
   .live-panes { grid-template-columns: 1fr; overflow-y: auto; }
@@ -818,3 +818,123 @@ h1, h2, .ccar h2, .big-number { font-variant-numeric: normal; }
 .phone-stage-bar strong { font-size: 17px; }
 .phone-stage-bar a { margin-left: auto; }
 .phone-stage-device { flex: none; width: 390px; height: min(844px, calc(100dvh - 110px)); }
+
+/* ------------------------------------------------------------------ install app + notifications strip */
+.app-setup { display: flex; align-items: center; gap: 10px; margin: 8px 14px 0; padding: 8px 10px 8px 12px; border-radius: 12px;
+             font-size: 13px; color: var(--mp-text-2); background: var(--mp-recessed); border: 1px solid var(--mp-border); }
+.app-setup-text { flex: 1; min-width: 0; }
+.app-setup .btn { white-space: nowrap; }
+
+/* ------------------------------------------------------------------ technician: hand over, history */
+.tjob-more { display: flex; gap: 8px; justify-content: space-between; margin-top: -4px; }
+.tjob-more .btn { flex: 1; justify-content: center; font-size: 14px; }
+.tjob-handover { width: 100%; text-align: left; cursor: pointer; font: inherit; font-size: 14px; font-weight: 600; }
+.tjob-handover > span:first-of-type { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.tjob-handover em { font-weight: 500; }
+.tjob-handover u { font-size: 13px; font-weight: 700; color: var(--mp-text); }
+.tech-handall { align-self: flex-start; margin-top: 6px; font-size: 14px; }
+.tech-away { margin-top: 8px; }
+.tech-away > span { flex: 1; display: flex; flex-direction: column; }
+.tech-away small { font-weight: 500; }
+.seg { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 6px 0 4px; }
+.seg-btn { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 12px 14px; border-radius: 14px; cursor: pointer;
+           font: 700 15px/1.2 var(--font); color: var(--mp-text); background: var(--mp-card); border: 1px solid var(--mp-border); text-align: left; }
+.seg-btn small { font-weight: 500; font-size: 12px; color: var(--mp-text-3); }
+.seg-btn.on { border-color: transparent; box-shadow: 0 0 0 2px var(--mp-accent, #00c3b4) inset; background: var(--mp-recessed); }
+.reasons { display: flex; flex-wrap: wrap; gap: 8px; }
+.toggle-row { display: flex; gap: 12px; align-items: flex-start; padding: 10px 12px; border-radius: 12px; background: var(--mp-recessed); cursor: pointer; }
+.toggle-row input { width: 22px; height: 22px; margin-top: 2px; flex: none; accent-color: #00c3b4; }
+.toggle-row span { display: flex; flex-direction: column; font-weight: 600; font-size: 14px; }
+.toggle-row small { font-weight: 500; color: var(--mp-text-3); }
+.thist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; max-height: 55dvh; overflow: auto; }
+.thist li { display: flex; gap: 10px; font-size: 14px; }
+.thist li > span:last-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.thist small { color: var(--mp-text-3); font-size: 12px; }
+.thist-icon { width: 26px; height: 26px; flex: none; border-radius: 50%; display: grid; place-items: center; color: var(--mp-text-2); background: var(--mp-recessed); }
+.thist-handover .thist-icon { color: var(--warning-text); background: var(--warning-bg); }
+.thist-chat .thist-icon, .thist-text .thist-icon { color: var(--success-text); background: var(--success-bg); }
+
+/* Big, easy targets for gloved or greasy hands */
+.tech-app .btn, .tech-app .chip, .tech-app .tab, .tech-app .seg-btn { min-height: 48px; }
+.tech-app .icon-btn { min-width: 48px; min-height: 48px; }
+.tech-app .chip-sm { min-height: 40px; }
+.tech-app .tjob-problem .btn { padding: 10px 16px; font-size: 14px; }
+
+/* ------------------------------------------------------------------ technician on a tablet (768 px and wider) */
+.tech-wide.phone-app { max-width: none; height: 100dvh; min-height: 0; }
+.tech-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 36%) 1fr; gap: 0; }
+.tech-split-list { min-height: 0; overflow: auto; padding: 16px 14px 24px; display: flex; flex-direction: column; gap: 12px;
+                   border-right: 1px solid var(--mp-border); }
+.tech-split-detail { min-height: 0; overflow: auto; padding: 16px 20px 24px; }
+.tech-split-detail .tjob { max-width: 760px; }
+.tlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.tlist-row { width: 100%; min-height: 72px; display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; cursor: pointer; text-align: left;
+             font: inherit; color: var(--mp-text); background: var(--mp-card); border: 1px solid var(--mp-border); border-radius: 14px; }
+.tlist-row:hover { border-color: var(--mp-text-3); }
+.tlist-row.on { border-color: transparent; box-shadow: 0 0 0 2px #00c3b4 inset; background: var(--mp-recessed); }
+.tlist-top { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.tlist-top strong { font-size: 16px; }
+.tlist-sub { font-size: 13px; color: var(--mp-text-2); }
+.tlist-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.tlist-tags:empty { display: none; }
+/* Tablet mounted sideways at the bay: wider job column, shorter header */
+@media (min-width: 768px) and (orientation: landscape) {
+  .tech-split { grid-template-columns: minmax(300px, 32%) 1fr; }
+  .tech-wide .tech-hello h2 { font-size: 22px; }
+}
+@media (min-width: 768px) and (max-height: 520px) {
+  .tech-split-list, .tech-split-detail { padding-top: 10px; }
+  .tech-wide .tech-hello .eyebrow { display: none; }
+}
+
+/* ------------------------------------------------------------------ customer: offline */
+.offline-bar { display: flex; align-items: center; gap: 10px; margin: 8px 14px 0; padding: 10px 12px; border-radius: 12px; font-size: 13px;
+               color: var(--warning-text); background: var(--warning-bg); border: 1px solid var(--warning-border); }
+.offline-bar > span { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.offline-bar strong { font-size: 14px; }
+.offline-bar.back { color: var(--success-text); background: var(--success-bg); border-color: var(--success-border); }
+.queued-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; color: var(--warning-text); }
+.bubble-queued { opacity: .7; }
+.handovers-box summary { display: flex; align-items: center; gap: 8px; }
+
+/* A re-plan moved my job: old → new, and "Got it" */
+.tnotices { border: 1px solid var(--mp-warn, #c47f00); background: var(--mp-warn-bg, #fff7e6); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
+.tnotices-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.tnotices-head strong { display: inline-flex; align-items: center; gap: 6px; }
+.tnotices ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.tnotice { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 8px; border-top: 1px solid var(--mp-border-soft); }
+.tnotice:first-child { border-top: 0; padding-top: 0; }
+.tnotice-text { display: grid; gap: 2px; min-width: 0; }
+.tnotice-text s { color: var(--mp-text-3, #888); }
+.tnotice .btn { min-height: 44px; flex-shrink: 0; }
+.decided li > span > small + small { display: block; }
+.aopt-main .dayline-risk { margin-left: 8px; font-size: 12px; font-weight: 500; display: inline-flex; padding: 0 7px; border-radius: 999px; border: 1px solid var(--mp-border); }
+.aopt-main .dayline-why { display: block; margin-top: 2px; }
+
+/* ROI calculator: editable assumptions on the left, results with their sums on the right */
+.roi { grid-column: 1 / -1; }
+.roi-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
+@media (max-width: 900px) { .roi-grid { grid-template-columns: 1fr; } }
+.roi-inputs { display: grid; gap: 8px; }
+.roi-field { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 14px; }
+.roi-field > span:first-child { display: grid; gap: 1px; min-width: 0; }
+.roi-src { font-size: 11.5px; color: var(--mp-text-3); }
+.roi-src-data, .roi-src-sim, .roi-src-config { color: var(--mp-accent-text); }
+.roi-src-edited { color: var(--warning-text); }
+.roi-input { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--mp-border); border-radius: 10px; padding: 0 8px; background: var(--mp-card); flex-shrink: 0; }
+.roi-input i { font-style: normal; color: var(--mp-text-3); font-size: 13px; }
+.roi-input input { width: 86px; border: 0; background: transparent; color: var(--mp-text); font: inherit; padding: 8px 0; text-align: right; font-variant-numeric: tabular-nums; }
+.roi-input input:focus { outline: none; }
+.roi-input:focus-within { border-color: var(--mp-tint-border-strong); box-shadow: 0 0 0 3px var(--mp-focus-ring); }
+.roi-hero { display: grid; gap: 2px; padding: 12px 14px; border-radius: 14px; background: var(--mp-tint); border: 1px solid var(--mp-tint-border); margin-bottom: 10px; }
+.roi-hero span { font-size: 13px; color: var(--mp-text-2); }
+.roi-hero strong { font-size: 32px; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.roi-hero strong.neg { color: var(--error-text); }
+.roi-hero small { color: var(--mp-text-2); }
+.roi-rows { list-style: none; margin: 0; padding: 0; }
+.roi-rows li { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 8px 0; border-top: 1px solid var(--mp-border-soft); }
+.roi-rows li > span { display: grid; gap: 2px; min-width: 0; }
+.roi-rows code { font-family: var(--mono); font-size: 12px; color: var(--mp-text-3); white-space: normal; }
+.roi-rows b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.roi-rows .roi-sum { border-top: 2px solid var(--mp-border); }
+.roi-note { display: flex; gap: 6px; align-items: flex-start; margin-top: 8px; font-size: 12.5px; }

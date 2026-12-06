@@ -392,7 +392,7 @@ export default function LiveView() {
           <button className="btn btn-ghost" onClick={reset} disabled={!!running}>
             <Icon.Reset width={16} height={16} /> {t("Reset")}
           </button>
-          <a className="btn btn-ghost" href="#/">
+          <a className="btn btn-ghost" href="#/signin">
             {t("Sign-in page")}
           </a>
         </div>

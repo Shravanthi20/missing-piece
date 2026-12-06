@@ -17,14 +17,31 @@ const money = (n) => fmtInr(n);
 
 /* ------------------------------------------------------------------ inbox */
 
-function OptionLine({ o, selected, onPick, name }) {
+function OptionLine({ o, selected, onPick, name, why }) {
   const { t } = useT();
+  const d = why?.day;
+  const risk = o.lend_risk;
   return (
     <label className={`aopt ${selected ? "on" : ""}`}>
       <input type="radio" name={name} checked={selected} onChange={onPick} />
       <span className="aopt-main">
-        <strong>{o.source}</strong>
-        <small>{o.arrives_at ? t("Arrives {time}", { time: fmtTime(o.arrives_at) }) : t("No delivery time: call to confirm")}</small>
+        <strong>
+          {o.source}
+          {risk && (
+            <span className={`dayline-risk ${risk.unsafe ? "is-unsafe" : ""}`} title={risk.text}>
+              {t("Lending risk {p}%", { p: Math.round(risk.p * 100) })}
+            </span>
+          )}
+        </strong>
+        <small>
+          {o.arrives_at ? t("Arrives {time}", { time: fmtTime(o.arrives_at) }) : t("No delivery time: call to confirm")}
+          {d && (d.pickup_at || d.not_today) && ` · ${d.not_today ? t("Car not ready today") : t("Car ready {time}", { time: fmtTime(d.pickup_at) })}`}
+        </small>
+        {why?.why && (
+          <small className={`dayline-why why-${why.kind}`}>
+            <strong>{why.kind === "better_promises" ? t("Worth a look") : t("Why not")}:</strong> {why.why}
+          </small>
+        )}
       </span>
       <span className="aopt-total">{o.total_known === false ? `${money(o.total)}+` : money(o.total)}</span>
     </label>
@@ -48,6 +65,21 @@ function RequestCard({ r, onDone, notify, manager }) {
     ),
   );
   const late = r.reasons.some((x) => /late|not be ready/.test(x));
+  // Why not the other sources: the day re-planned for each (nothing saved)
+  const [whyNot, setWhyNot] = useState(null);
+  useEffect(() => {
+    if (r.kind !== "plan" || !r.plan_id || r.status !== "pending") return undefined;
+    let live = true;
+    api
+      .whyNot(r.plan_id)
+      .then((w) => live && setWhyNot(w))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [r.id, r.plan_id, r.kind, r.status]);
+  const whyFor = (g, o) =>
+    whyNot?.parts.find((p) => p.part_no === g.part_no)?.options.find((x) => (o.order_key ? x.order_key === o.order_key : x.source === o.source));
   // Who else the fix moves is shown on its own, after the reasons that are about this car
   const moves = ((r.impact || {}).effects || []).filter((e) => e.text);
   const reasons = r.reasons.filter((x) => !moves.some((m) => m.text === x));
@@ -205,6 +237,17 @@ function RequestCard({ r, onDone, notify, manager }) {
               when: firstPick?.arrives_at ? t("arrives {time}", { time: fmtTime(firstPick.arrives_at) }) : t("same day"),
             })}
           </p>
+          {r.lend_risk && (
+            <p className={r.lend_risk.unsafe ? "areq-warn" : "areq-sub"} title={r.lend_risk.text}>
+              {r.lend_risk.unsafe && <Icon.Alert width={14} height={14} />}{" "}
+              {t("If you send it: {p}% chance you run short before your next delivery in {d} days (it happened in {n} of {m} past spells).", {
+                p: Math.round(r.lend_risk.p * 100),
+                d: r.lend_risk.days,
+                n: r.lend_risk.past_short,
+                m: r.lend_risk.past_windows,
+              })}
+            </p>
+          )}
           {r.also_asked > 0 && (
             <p className="areq-warn">
               <Icon.Alert width={14} height={14} /> {t("{n} other job(s) want this same unit. Only one can have it.", { n: r.also_asked })}
@@ -265,6 +308,7 @@ function RequestCard({ r, onDone, notify, manager }) {
               <OptionLine
                 key={`${o.source_type}-${o.source_id}`}
                 o={o}
+                why={whyFor(g, o)}
                 name={`r${r.id}-${g.part_no}`}
                 selected={choice[g.part_no] === `${o.source_type}-${o.source_id}`}
                 onPick={() =>
@@ -406,6 +450,8 @@ function NeedsYou({ inboxQ, notify, manager }) {
           <RequestCard key={r.id} r={r} onDone={done} notify={notify} manager={manager} />
         ))}
       </div>
+      <Handovers h={inboxQ.data?.handovers} />
+      <PlanReach r={inboxQ.data?.plan_reach} />
       {decided.length > 0 && (
         <details className="decided-box">
           <summary>{t("Decided today ({n})", { n: decided.length })}</summary>
@@ -438,6 +484,91 @@ function NeedsYou({ inboxQ, notify, manager }) {
       )}
       {sheet && <TextSheet job={sheet.job} draft={sheet.draft} onClose={() => setSheet(null)} onSent={() => {}} notify={notify} />}
     </section>
+  );
+}
+
+/**
+ * Jobs technicians handed over today, with their reasons. A job nobody free could take (no one
+ * with the skill) is shown first: the manager assigns it or calls someone in.
+ */
+function Handovers({ h }) {
+  const { t, job } = useT();
+  if (!h || (!h.today.length && !h.away.length)) return null;
+  const items = [...h.today].sort((a, b) => (a.to ? 1 : 0) - (b.to ? 1 : 0));
+  return (
+    <details className="decided-box handovers-box" open={h.unassigned.length > 0}>
+      <summary>
+        {t("Jobs handed over today ({n})", { n: h.today.length })}
+        {h.unassigned.length > 0 && <span className="pill pill-bad">{t("{n} need a technician", { n: h.unassigned.length })}</span>}
+      </summary>
+      <ul className="decided">
+        {h.away.map((a) => (
+          <li key={`away-${a.id}`}>
+            <span className="pill pill-wait">{t("Inactive")}</span>
+            <span>
+              <strong>{a.name}</strong>
+              <small>
+                {a.reason ? t(a.reason.split(": ")[0]) + (a.reason.includes(": ") ? `: ${a.reason.split(": ").slice(1).join(": ")}` : "") : ""}
+                {a.since ? ` · ${t("since {time}", { time: fmtTime(a.since) })}` : ""}
+              </small>
+            </span>
+          </li>
+        ))}
+        {items.map((o) => (
+          <li key={o.id}>
+            <span className={`pill ${o.to ? "pill-ok" : "pill-bad"}`}>{o.to ? t("Reassigned") : t("Not assigned")}</span>
+            <span>
+              <strong>
+                RO #{o.ro_id} · {o.customer} · {job(o.job_type)}
+              </strong>
+              <small>
+                {o.to ? t("{from} → {to}", { from: o.from, to: o.to }) : t("{from} → nobody free has the skill", { from: o.from })} · {fmtTime(o.at)} ·{" "}
+                {t(o.reason_label)}
+                {o.note ? ` · “${o.note}”` : ""}
+              </small>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/**
+ * Did the plan change reach the floor? Each technician whose job a re-plan moved has to press
+ * "Got it"; this lists who hasn't yet, oldest first, so the manager can walk over or call.
+ */
+function PlanReach({ r }) {
+  const { t, job } = useT();
+  if (!r || (!r.unseen.length && !r.seen_today)) return null;
+  const byTech = {};
+  r.unseen.forEach((n) => (byTech[n.tech] = byTech[n.tech] || []).push(n));
+  const where = (bay, at) => (bay ? `${bay} ${fmtTime(at)}` : t("off their list"));
+  return (
+    <details className="decided-box handovers-box" open={r.unseen.length > 0}>
+      <summary>
+        {t("Plan changes not seen yet ({n})", { n: r.unseen.length })}
+        {r.seen_today > 0 && <span className="pill pill-ok">{t("{n} seen today", { n: r.seen_today })}</span>}
+      </summary>
+      {r.unseen.length === 0 && <p className="subtle">{t("Every technician has seen their changes.")}</p>}
+      <ul className="decided">
+        {Object.entries(byTech).map(([tech, items]) => (
+          <li key={tech}>
+            <span className="pill pill-wait">{t("Not seen")}</span>
+            <span>
+              <strong>
+                {tech} · {items.length === 1 ? t("1 change") : t("{n} changes", { n: items.length })} · {t("waiting since {time}", { time: fmtTime(items[0].at) })}
+              </strong>
+              {items.map((n) => (
+                <small key={n.id}>
+                  RO #{n.ro_id} · {n.customer} · {job(n.job_type)}: {where(n.old_bay, n.old_start)} → {where(n.new_bay, n.new_start)}
+                </small>
+              ))}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

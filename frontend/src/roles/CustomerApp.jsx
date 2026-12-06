@@ -3,7 +3,8 @@ import { api, fmtRupees, fmtTime } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { chime } from "../components/sound.js";
-import { RoleBar, SignInError, useSignedIn, useToast } from "./shell.jsx";
+import { AppSetup, RoleBar, SignInError, usePwa, useSignedIn, useToast } from "./shell.jsx";
+import { OutboxContext, useCarFeed, useOutbox } from "./outbox.js";
 import { billLabel, useT } from "./i18n.jsx";
 
 function loadRazorpay() {
@@ -41,17 +42,20 @@ function Note({ n, askHere, declinedHere, car, extra, onChanged, notify }) {
   const [english, setEnglish] = useState(false);
   const [busy, setBusy] = useState("");
   const [confirm, setConfirm] = useState(false);
+  const outbox = useOutbox();
   const local = n.text_local && !english;
   const name = extra ? part(extra.category || extra.name).toLowerCase() : "";
 
   async function act(kind) {
     setBusy(kind);
     try {
-      if (kind === "yes") await api.approveRepair();
-      if (kind === "no") await api.declineRepair();
-      if (kind === "call") await api.callMe();
-      await onChanged();
+      const res = await outbox.run(kind);
       setConfirm(false);
+      if (res?.queued) {
+        notify(t("You're offline. Your answer is saved and will be sent when you're back online."), "info");
+        return;
+      }
+      await onChanged();
       notify(
         kind === "yes"
           ? t("Thanks, we'll go ahead with the {part}", { part: name })
@@ -133,6 +137,7 @@ function StatusTab({ car, onChanged, notify }) {
   const [mode, setMode] = useState(car.handover.mode);
   const [address, setAddress] = useState(car.handover.address || "");
   const [busy, setBusy] = useState(false);
+  const outbox = useOutbox();
   const extra = car.extra_parts[0];
   // The newest text that asks to go ahead carries the Approve button, until the customer approves.
   const askText = car.notifications.find((n) => n.kind === "text" && n.asks);
@@ -143,7 +148,11 @@ function StatusTab({ car, onChanged, notify }) {
   async function save() {
     setBusy(true);
     try {
-      await api.handover(mode, address);
+      const res = await outbox.run("handover", { mode, address });
+      if (res?.queued) {
+        notify(t("You're offline. Your choice is saved and will be sent when you're back online."), "info");
+        return;
+      }
       await onChanged();
       notify(mode === "home" ? t("Home delivery booked") : t("You'll collect the car at the store"), "success");
     } catch (err) {
@@ -273,10 +282,12 @@ function ChatTab({ car, onChanged, notify }) {
   const { t, lang } = useT();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const outbox = useOutbox();
+  const pending = outbox.queue.filter((q) => q.kind === "chat");
   const end = useRef(null);
   useEffect(() => {
     end.current?.scrollIntoView({ block: "nearest" });
-  }, [car.chat.length, busy]);
+  }, [car.chat.length, busy, pending.length]);
 
   async function send(person = false, override) {
     const msg = (override ?? text).trim();
@@ -284,8 +295,8 @@ function ChatTab({ car, onChanged, notify }) {
     setBusy(true);
     setText("");
     try {
-      await api.chat(msg, person, lang);
-      await onChanged();
+      const res = await outbox.run("chat", { text: msg, person, lang });
+      if (!res?.queued) await onChanged();
     } catch (err) {
       notify(err.message, "error");
     } finally {
@@ -314,7 +325,15 @@ function ChatTab({ car, onChanged, notify }) {
             <small className="bubble-at">{fmtTime(m.at)}</small>
           </div>
         ))}
-        {busy && (
+        {pending.map((q) => (
+          <div key={q.id} className="bubble bubble-customer mine bubble-queued">
+            <span>{q.args.text || t("Talk to a person")}</span>
+            <small className="bubble-at queued-tag">
+              <Icon.Clock width={11} height={11} /> {t("Waiting for connection")}
+            </small>
+          </div>
+        ))}
+        {busy && outbox.online && (
           <div className="bubble bubble-bot is-typing">
             <span className="dots">
               <i />
@@ -357,6 +376,7 @@ function ChatTab({ car, onChanged, notify }) {
 
 function BillTab({ car, onChanged, notify }) {
   const { t, part, job } = useT();
+  const outbox = useOutbox();
   const { data: cfg } = usePolling(api.payConfig, 0);
   const [busy, setBusy] = useState(false);
   const b = car.bill;
@@ -448,7 +468,7 @@ function BillTab({ car, onChanged, notify }) {
         </div>
       ) : (
         <>
-          <button className="btn btn-primary btn-lg btn-block" onClick={pay} disabled={busy || !cfg?.enabled}>
+          <button className="btn btn-primary btn-lg btn-block" onClick={pay} disabled={busy || !cfg?.enabled || !outbox.online}>
             {busy ? <span className="spinner dark" /> : <Icon.Lock width={16} height={16} />} {t("Pay {amount}", { amount: fmtRupees(b.due) })}
           </button>
           <small className="subtle center">
@@ -467,8 +487,18 @@ export default function CustomerApp({ id }) {
   const { user, error } = useSignedIn(api, id, "customer");
   const [notify, toast] = useToast();
   const [tab, setTab] = useState("status");
-  const carQ = usePolling(() => (user ? api.myCar(lang) : null), user ? 3000 : 0, [user?.id, lang]);
-  const car = carQ.data;
+  const pwa = usePwa();
+  const [back, setBack] = useState(0); // queued actions just sent after reconnecting
+  // Opened without a connection: show the saved car and keep trying (the sign-in check failed offline)
+  const feed = useCarFeed(user || (error === "You're offline" ? "offline" : null), id, lang, {
+    onReplayed: (n) => {
+      setBack(n);
+      setTimeout(() => setBack(0), 5000);
+    },
+    onFailed: (item, e) => notify(t("Couldn't send what you did while offline: {why}", { why: e.message }), "error"),
+  });
+  const car = feed.car;
+  const carQ = { refresh: feed.refresh };
 
   // In-app notifications: a toast for anything new while the app is open.
   const seen = useRef(null);
@@ -478,10 +508,15 @@ export default function CustomerApp({ id }) {
     const ids = car.notifications.map((n) => n.id);
     if (seen.current) {
       const fresh = car.notifications.filter((n) => !seen.current.has(n.id));
-      if (fresh[0]) {
+      if (fresh.length > 1) {
+        // Several at once: usually what came in while the connection was down
+        notify(t("{n} new updates on your car", { n: fresh.length }), "info");
+        chime("ping");
+      } else if (fresh[0]) {
         notify(`${t(fresh[0].title)}: ${fresh[0].text.slice(0, 90)}${fresh[0].text.length > 90 ? "…" : ""}`, "info");
         chime("ping");
       }
+      if (fresh[0]) pwa.local(t(fresh[0].title), (fresh[0].text_local || fresh[0].text).slice(0, 200), `car-${car.ro_id}`);
     }
     seen.current = new Set(ids);
     const lastManager = [...car.chat].reverse().find((m) => m.sender === "manager");
@@ -492,11 +527,36 @@ export default function CustomerApp({ id }) {
     seenChat.current = car.chat.length ? car.chat[car.chat.length - 1].id : 0;
   }, [car, notify, tab]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (error) return <SignInError error={error} />;
+  if (error && !car) return <SignInError error={error} />;
 
   return (
+    <OutboxContext.Provider value={feed}>
     <div className="role-app phone-app cust-app">
       <RoleBar user={user} compact />
+      {!feed.online && (
+        <div className="offline-bar" role="status">
+          <Icon.Alert width={16} height={16} />
+          <span>
+            <strong>{t("You're offline")}</strong>
+            {feed.lastOk
+              ? t("Showing the last confirmed update, from {time}.", {
+                  time: new Date(feed.lastOk).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" }),
+                })
+              : t("Waiting for the connection.")}
+            {feed.queue.length > 0 && ` ${t(feed.queue.length === 1 ? "1 action will be sent when you're back." : "{n} actions will be sent when you're back.", { n: feed.queue.length })}`}
+          </span>
+        </div>
+      )}
+      {feed.online && back > 0 && (
+        <div className="offline-bar back" role="status">
+          <Icon.Check width={16} height={16} />
+          <span>
+            <strong>{t("Back online")}</strong>
+            {t(back === 1 ? "Sent the 1 action you did while offline." : "Sent the {n} actions you did while offline.", { n: back })}
+          </span>
+        </div>
+      )}
+      <AppSetup pwa={pwa} />
       <main className="phone-main">
         {!car && <div className="skeleton" style={{ height: 260, borderRadius: 20 }} />}
         {car && tab === "status" && <StatusTab car={car} onChanged={carQ.refresh} notify={notify} />}
@@ -518,5 +578,6 @@ export default function CustomerApp({ id }) {
       </nav>
       {toast}
     </div>
+    </OutboxContext.Provider>
   );
 }

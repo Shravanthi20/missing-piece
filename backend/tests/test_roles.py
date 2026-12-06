@@ -25,6 +25,7 @@ from main import app
 from models import ApprovalRequest, Message, Payment, RepairOrder, Stall, Stock
 from seed import seed_database
 from trust import queue
+from trust.auto_text import flush_pickup_texts
 
 TODAY = date.today()
 RAVI, NEHA, ARJUN, SARAH, DAVID = 101, 201, 202, 4521, 4522
@@ -591,10 +592,49 @@ def test_an_earlier_pickup_is_texted_automatically_and_a_later_one_is_not(client
         record_told(4525, m.id, (pickup + timedelta(minutes=45)).isoformat(), db)  # Noah was told 45 min later
         db.commit()
         replan(1, "a slot opened up", db)
+        assert db.query(Message).filter(Message.ro_id == 4525).count() == 1  # queued: the plan may still move
+        assert flush_pickup_texts(db, clock.now() + timedelta(seconds=30)) == 0  # not settled yet
+        assert flush_pickup_texts(db, clock.now() + timedelta(seconds=91)) == 1
         texts = db.query(Message).filter(Message.ro_id == 4525).order_by(Message.id).all()
         assert len(texts) == 2 and texts[-1].text.startswith("Hi Noah, good news about your")
         replan(1, "again", db)  # told the new time now: no second text
+        flush_pickup_texts(db, clock.now() + timedelta(seconds=200))
         assert db.query(Message).filter(Message.ro_id == 4525).count() == 2
+
+
+def test_reshuffles_within_90_seconds_become_one_text_and_small_or_reversed_moves_none(client):
+    from replan.service import record_told, replan
+    from trust import auto_text
+
+    with SessionLocal() as db:
+        pickup = datetime.fromisoformat(replan(1, "test", db)["pickups"][str(4525)])
+        m = Message(ro_id=4525, text="Your car will be ready at a later time.", sent_at=at(10))
+        db.add(m)
+        db.flush()
+        record_told(4525, m.id, (pickup + timedelta(minutes=45)).isoformat(), db)
+        db.commit()
+        for i in range(3):  # three re-plans in a burst
+            replan(1, f"churn {i}", db)
+        assert len(auto_text.pending_texts(db)) == 1
+        assert flush_pickup_texts(db, clock.now() + timedelta(seconds=91)) == 1
+        assert db.query(Message).filter(Message.ro_id == 4525).count() == 2  # one merged text
+
+        # Told 10 minutes later than the plan: under 15 minutes, not worth a text
+        m = db.query(Message).filter(Message.ro_id == 4525).order_by(Message.id.desc()).first()
+        record_told(4525, m.id, (pickup + timedelta(minutes=10)).isoformat(), db)
+        db.commit()
+        replan(1, "small move", db)
+        assert auto_text.pending_texts(db) == {}
+
+        # Earlier, then back again before it settled: nothing is sent
+        record_told(4525, m.id, (pickup + timedelta(minutes=45)).isoformat(), db)
+        db.commit()
+        replan(1, "earlier", db)
+        assert 4525 in auto_text.pending_texts(db)
+        record_told(4525, m.id, pickup.isoformat(), db)  # e.g. the manager texted the time themselves
+        db.commit()
+        replan(1, "back", db)
+        assert flush_pickup_texts(db, clock.now() + timedelta(seconds=200)) == 0
 
 
 
@@ -612,11 +652,13 @@ def test_no_earlier_pickup_text_while_another_stuck_job_is_still_being_sorted(cl
         record_told(NOAH, m.id, at(16).isoformat(), db)  # Noah was told 4:00 PM: any earlier slot is good news
         db.commit()
         replan(1, "a slot opened up", db)
+        flush_pickup_texts(db, clock.now() + timedelta(seconds=91))  # still held: Sarah's fix isn't decided
         kinds = [(x.facts or {}).get("kind") for x in db.query(Message).filter(Message.ro_id == NOAH).all()]
         assert "update_sooner" not in kinds
         db.query(Stall).filter(Stall.ro_id == SARAH, Stall.status == "open").update({Stall.status: "sourced"})
         db.commit()
         replan(1, "Sarah's fix decided", db)
+        flush_pickup_texts(db, clock.now() + timedelta(seconds=91))
         kinds = [(x.facts or {}).get("kind") for x in db.query(Message).filter(Message.ro_id == NOAH).all()]
         assert kinds.count("update_sooner") == 1
 

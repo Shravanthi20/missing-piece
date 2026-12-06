@@ -165,7 +165,9 @@ export default function App() {
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
-            <span className="brand-name">Missing Piece</span>
+            <a className="brand-name brand-home" href="#/signin" title="Back to the sign-in page">
+              Missing Piece
+            </a>
             <span className="concept-tag">Concept for Tekion ARC</span>
           </div>
 

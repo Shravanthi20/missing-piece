@@ -1,5 +1,5 @@
 from datetime import date as date_type, datetime
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
@@ -155,6 +155,8 @@ class OptionOut(BaseModel):
     distance_km: Optional[float] = None
     available_qty: Optional[int] = None
     order_key: str = ""
+    # A sister store's own risk of running short if it lends this one (lend_risk/model.py)
+    lend_risk: Optional[Dict[str, Any]] = None
 
 
 class PartOptionsOut(BaseModel):

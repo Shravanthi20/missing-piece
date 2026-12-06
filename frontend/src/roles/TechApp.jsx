@@ -3,7 +3,7 @@ import { api, fmtTime } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { chime } from "../components/sound.js";
-import { RoleBar, SignInError, useSignedIn, useToast } from "./shell.jsx";
+import { AppSetup, RoleBar, SignInError, useMedia, usePwa, useSignedIn, useToast } from "./shell.jsx";
 import { LANGS, useT } from "./i18n.jsx";
 
 const STATE = {
@@ -443,7 +443,7 @@ const PROBLEM = {
 };
 
 /** "Water pump delivered to Bay 3" when a part reaches the bay; a warning when one turns out wrong or damaged. */
-function useDeliveryPing(jobs, notify) {
+function useDeliveryPing(jobs, notify, pwa) {
   const { t, part } = useT();
   const seen = useRef(null);
   const problems = useRef(null);
@@ -461,14 +461,180 @@ function useDeliveryPing(jobs, notify) {
     const keys = delivered.map((p) => `${p.ro}-${p.part_no}`);
     if (seen.current) {
       const fresh = delivered.filter((p) => !seen.current.has(`${p.ro}-${p.part_no}`));
-      fresh.forEach((p) => notify(t("{part} delivered to {bay}", { part: part(p.category || p.name), bay: p.delivered_to }), "success"));
+      fresh.forEach((p) => {
+        const msg = t("{part} delivered to {bay}", { part: part(p.category || p.name), bay: p.delivered_to });
+        notify(msg, "success");
+        pwa?.local(msg, `RO #${p.ro}`, `part-${p.ro}`);
+      });
       if (fresh.length) chime("ping");
     }
     seen.current = new Set(keys);
   }, [jobs.map((j) => j.parts.map((p) => p.state).join()).join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
-function JobCard({ job, onReport, onProblem, onHere }) {
+/* ------------------------------------------------------------------ hand over a job */
+
+const REASONS = [
+  { code: "other_job", label: "Pulled onto other urgent work" },
+  { code: "skill", label: "Needs a skill or tool I don't have" },
+  { code: "unwell", label: "Unwell or must leave" },
+  { code: "shift_end", label: "End of shift or a long break" },
+  { code: "other", label: "Other" },
+];
+
+/**
+ * Hand over this job or all of them, with a reason. The day is re-planned: each job goes to the
+ * best free technician with the skill, who gets everything said and done on it so far. The
+ * manager sees the reason. Handing over everything also stops new jobs coming (inactive).
+ */
+function DropSheet({ job, jobs, onClose, onDone, notify }) {
+  const { t, job: jobName } = useT();
+  const [scope, setScope] = useState(job ? "one" : "all");
+  const [reason, setReason] = useState("");
+  const [note, setNote] = useState("");
+  const [inactive, setInactive] = useState(!job);
+  const [busy, setBusy] = useState(false);
+  const all = scope === "all";
+  const needNote = reason === "other" && !note.trim();
+  useEffect(() => {
+    const esc = (e) => e.key === "Escape" && onClose();
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [onClose]);
+
+  async function send() {
+    setBusy(true);
+    try {
+      const res = await api.techDrop({
+        ro_ids: all ? [] : [job.ro_id],
+        all,
+        reason,
+        note: note.trim(),
+        go_inactive: all || inactive,
+      });
+      const names = [...new Set(res.handed_over.map((h) => h.to).filter(Boolean))];
+      const nobody = res.handed_over.filter((h) => !h.to).length;
+      notify(
+        res.handed_over.length === 0
+          ? t("You're inactive. No new jobs will come to you.")
+          : (names.length ? t("Handed over to {names}", { names: names.join(", ") }) : t("Handed over")) +
+              (nobody ? ` · ${t("{n} waiting for the manager to assign", { n: nobody })}` : ""),
+        "success",
+      );
+      onDone(res);
+      onClose();
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="sheet tsheet" role="dialog" aria-modal="true" aria-labelledby="drop-title" onClick={(e) => e.stopPropagation()}>
+        <span className="eyebrow">{t("Hand over")}</span>
+        <h2 id="drop-title">{t("Can't carry on?")}</h2>
+        <div className="seg" role="radiogroup" aria-label={t("Which jobs")}>
+          {job && (
+            <button className={`seg-btn ${!all ? "on" : ""}`} role="radio" aria-checked={!all} onClick={() => setScope("one")}>
+              {t("This job")}
+              <small>
+                RO #{job.ro_id} · {jobName(job.job_type)}
+              </small>
+            </button>
+          )}
+          <button className={`seg-btn ${all ? "on" : ""}`} role="radio" aria-checked={all} onClick={() => setScope("all")}>
+            {t("All my jobs")}
+            <small>{t(jobs.length === 1 ? "{n} job" : "{n} jobs", { n: jobs.length })} · {t("and go inactive")}</small>
+          </button>
+        </div>
+        <span className="field-label">{t("Why?")}</span>
+        <div className="reasons" role="radiogroup" aria-label={t("Why?")}>
+          {REASONS.map((r) => (
+            <button key={r.code} className={`chip ${reason === r.code ? "on" : ""}`} role="radio" aria-checked={reason === r.code} onClick={() => setReason(r.code)}>
+              {reason === r.code && <Icon.Check width={14} height={14} />} {t(r.label)}
+            </button>
+          ))}
+        </div>
+        <label className="field-label" htmlFor="dropnote">
+          {reason === "other" ? t("What happened? (needed)") : t("Anything the next technician should know? (optional)")}
+        </label>
+        <textarea id="dropnote" className="field" rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)}
+          placeholder={t("e.g. Wheel is off, caliper bolts loosened, pads not fitted yet.")} />
+        {!all && (
+          <label className="toggle-row">
+            <input type="checkbox" checked={inactive} onChange={(e) => setInactive(e.target.checked)} />
+            <span>
+              {t("Stop taking new jobs (go inactive)")}
+              <small>{t("Switch back on when you're free again.")}</small>
+            </span>
+          </label>
+        )}
+        <p className="subtle">{t("The job goes to the best free technician with the skill, with all its notes, parts and messages. Your manager sees the reason.")}</p>
+        <div className="sheet-actions">
+          <button className="btn btn-secondary" onClick={onClose}>
+            {t("Cancel")}
+          </button>
+          <button className="btn btn-primary" onClick={send} disabled={busy || !reason || needNote}>
+            {busy ? <span className="spinner dark" /> : <Icon.Send width={16} height={16} />} {all ? t("Hand over all") : t("Hand over")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const KIND_ICON = { handover: "User", note: "Wrench", text: "Phone", chat: "Send", step: "Check" };
+
+/** Everything said and done on a job so far: for the technician who took it over. */
+function HistorySheet({ job, onClose }) {
+  const { t, job: jobName } = useT();
+  const q = usePolling(() => api.jobHistory(job.ro_id), 0, [job.ro_id]);
+  useEffect(() => {
+    const esc = (e) => e.key === "Escape" && onClose();
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [onClose]);
+  const items = q.data?.items || [];
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="sheet tsheet" role="dialog" aria-modal="true" aria-labelledby="hist-title" onClick={(e) => e.stopPropagation()}>
+        <span className="eyebrow">
+          RO #{job.ro_id} · {jobName(job.job_type)} · {job.customer}
+        </span>
+        <h2 id="hist-title">{t("What happened so far")}</h2>
+        {q.loading && <div className="skeleton" style={{ height: 120, borderRadius: 12 }} />}
+        {!q.loading && !items.length && <div className="empty">{t("Nothing logged on this job yet.")}</div>}
+        <ol className="thist">
+          {items.map((it, i) => {
+            const I = Icon[KIND_ICON[it.kind]] || Icon.Check;
+            return (
+              <li key={i} className={`thist-${it.kind}`}>
+                <span className="thist-icon" aria-hidden="true">
+                  <I width={14} height={14} />
+                </span>
+                <span>
+                  <small>
+                    {it.who} · {it.time_text || fmtTime(it.at)}
+                  </small>
+                  <span>{it.text}</span>
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+        <div className="sheet-actions">
+          <button className="btn btn-secondary" onClick={onClose}>
+            {t("Done")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function JobCard({ job, onReport, onProblem, onHere, onHandOver, onHistory }) {
   const { t, part, job: jobName } = useT();
   const [busy, setBusy] = useState(false);
   const report = async (problem) => {
@@ -494,6 +660,17 @@ function JobCard({ job, onReport, onProblem, onHere }) {
         {job.customer} · {job.vehicle}
         {job.vin && <code className="pno">VIN …{job.vin.slice(-8)}</code>}
       </p>
+      {job.handover && (
+        <button className="tjob-banner info tjob-handover" onClick={() => onHistory(job)}>
+          <Icon.User width={16} height={16} />
+          <span>
+            {t("Handed over by {name} · {reason}", { name: job.handover.from, reason: t(job.handover.reason_label) })}
+            {job.handover.note && <em> “{job.handover.note}”</em>}
+            <u>{t("See what happened so far")}</u>
+          </span>
+          {!job.handover.seen && <span className="pill pill-wait">{t("New")}</span>}
+        </button>
+      )}
       {stuck && job.problem && (
         <div className="tjob-banner">
           <Icon.Alert width={16} height={16} />{" "}
@@ -577,7 +754,133 @@ function JobCard({ job, onReport, onProblem, onHere }) {
           <Icon.Mic width={18} height={18} />
         </button>
       </div>
+      <div className="tjob-more">
+        <button className="btn btn-ghost" onClick={() => onHistory(job)}>
+          <Icon.Clock width={16} height={16} /> {t("History")}
+        </button>
+        <button className="btn btn-ghost" onClick={() => onHandOver(job)}>
+          <Icon.Reset width={16} height={16} /> {t("Hand over")}
+        </button>
+      </div>
     </article>
+  );
+}
+
+/** A job that just came over from another technician: a toast, a chime, and a phone notification if the app is in the background. */
+function useHandoverPing(jobs, notify, pwa) {
+  const { t, job: jobName } = useT();
+  const seen = useRef(null);
+  const key = jobs.map((j) => (j.handover ? `${j.ro_id}:${j.handover.id}` : "")).join("|");
+  useEffect(() => {
+    const now = jobs.filter((j) => j.handover).map((j) => ({ j, k: `${j.ro_id}:${j.handover.id}` }));
+    if (seen.current) {
+      const fresh = now.filter((x) => !seen.current.has(x.k));
+      fresh.forEach(({ j }) => {
+        const msg = t("New job from {name}: RO #{ro} · {job}", { name: j.handover.from, ro: j.ro_id, job: jobName(j.job_type) });
+        notify(msg, "info");
+        pwa.local(t("New job from {name}", { name: j.handover.from }), msg, `handover-${j.ro_id}`);
+      });
+      if (fresh.length) chime("ping");
+    }
+    seen.current = new Set(now.map((x) => x.k));
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+const STAGE_PILL = {
+  finding: ["Finding it…", "ai"],
+  waiting_approval: ["Waiting for approval", "wait"],
+  stuck: ["Stuck", "bad"],
+  no_source: ["No source yet", "bad"],
+  coming: ["On the way", "ok"],
+  delivered: ["Delivered", "ok"],
+  waiting_customer: ["Waiting for the customer", "wait"],
+};
+
+/**
+ * A re-plan moved one of my jobs: the old and new bay and time, and "Got it". The manager sees
+ * who hasn't confirmed yet. Shown until confirmed, oldest first.
+ */
+function PlanNotices({ items, onAck }) {
+  const { t, job: jobName } = useT();
+  if (!items.length) return null;
+  const where = (bay, at) => `${bay} · ${fmtTime(at)}`;
+  return (
+    <section className="tnotices" aria-label={t("Your plan changed")}>
+      <div className="tnotices-head">
+        <strong>
+          <Icon.Bell width={16} height={16} /> {t("Your plan changed")}
+        </strong>
+        {items.length > 1 && (
+          <button className="btn btn-primary" onClick={() => onAck(null)}>
+            <Icon.Check width={16} height={16} /> {t("Got it, all {n}", { n: items.length })}
+          </button>
+        )}
+      </div>
+      <ul>
+        {items.map((n) => (
+          <li key={n.id} className={`tnotice tnotice-${n.kind}`}>
+            <span className="tnotice-text">
+              <small>
+                RO #{n.ro_id} · {n.customer} · {jobName(n.job_type)}
+              </small>
+              {n.kind === "moved" && (
+                <strong>
+                  <s>{where(n.old_bay, n.old_start)}</s> <span aria-hidden="true">→</span> {where(n.new_bay, n.new_start)}
+                </strong>
+              )}
+              {n.kind === "added" && (
+                <strong>
+                  {t("New for you")}: {where(n.new_bay, n.new_start)}
+                  {n.other_tech ? ` · ${t("was with {name}", { name: n.other_tech })}` : ""}
+                </strong>
+              )}
+              {n.kind === "removed" && (
+                <strong>
+                  {t("Off your list")}
+                  {n.other_tech ? ` · ${t("now with {name}", { name: n.other_tech })}` : ""}
+                </strong>
+              )}
+              <small>{t("Because {why}", { why: t(n.reason) })}</small>
+            </span>
+            <button className="btn btn-secondary" onClick={() => onAck([n.id])}>
+              {t("Got it")}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** The tablet's left column: every job, one row each; tap to open it on the right. */
+function JobList({ jobs, selected, onSelect }) {
+  const { t, job: jobName } = useT();
+  return (
+    <ul className="tlist" role="listbox" aria-label={t("Your jobs")}>
+      {jobs.map((j) => {
+        const pill = STAGE_PILL[j.stage];
+        return (
+          <li key={j.ro_id}>
+            <button className={`tlist-row ${selected === j.ro_id ? "on" : ""}`} role="option" aria-selected={selected === j.ro_id} onClick={() => onSelect(j.ro_id)}>
+              <span className="tlist-top">
+                <strong>{jobName(j.job_type)}</strong>
+                <span className="tjob-time">
+                  <Icon.Clock width={13} height={13} /> {fmtTime(j.pickup_at)}
+                </span>
+              </span>
+              <span className="tlist-sub">
+                RO #{j.ro_id} · {j.bay} · {j.customer}
+              </span>
+              <span className="tlist-tags">
+                {pill && <span className={`pill pill-${pill[1]}`}>{t(pill[0])}</span>}
+                {j.handover && <span className={`pill ${j.handover.seen ? "" : "pill-wait"}`}>{t("Handed over")}</span>}
+                {j.delayed && <span className="pill pill-bad">{t("Late")}</span>}
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -585,12 +888,41 @@ export default function TechApp({ id }) {
   const { t } = useT();
   const { user, error } = useSignedIn(api, id, "technician");
   const [notify, toast] = useToast();
+  const pwa = usePwa();
+  const wide = useMedia("(min-width: 768px)");
   const jobsQ = usePolling(() => (user ? api.techJobs() : null), user ? 3000 : 0, [user?.id]);
+  const noticesQ = usePolling(() => (user ? api.techNotices() : null), user ? 4000 : 0, [user?.id]);
   const { data: voiceCfg } = usePolling(api.voiceConfig, 0);
   const [reporting, setReporting] = useState(null);
-  useDeliveryPing(jobsQ.data || [], notify);
+  const [dropping, setDropping] = useState(null); // { job } (null job = all of them)
+  const [history, setHistory] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [away, setAway] = useState(null); // { available, away_reason, away_since } once known
+  useDeliveryPing(jobsQ.data || [], notify, pwa);
+  useHandoverPing(jobsQ.data || [], notify, pwa);
   if (error) return <SignInError error={error} />;
   const jobs = jobsQ.data || [];
+  const status = away || user || {};
+  const inactive = status.available === false;
+  const current = jobs.find((j) => j.ro_id === selected) || jobs[0];
+  const notes = noticesQ.data || [];
+  const ackNotices = async (ids) => {
+    try {
+      await api.ackNotices(ids);
+      noticesQ.refresh();
+    } catch (e) {
+      notify(e.message, "error");
+    }
+  };
+  const backAtWork = async () => {
+    try {
+      setAway(await api.techAvailable());
+      notify(t("You're active again. New jobs can come to you."), "success");
+      jobsQ.refresh();
+    } catch (e) {
+      notify(e.message, "error");
+    }
+  };
   const waiting = jobs.filter((j) => j.stage === "finding" || j.stage === "waiting_approval").length;
   const partHere = async (job) => {
     try {
@@ -611,27 +943,91 @@ export default function TechApp({ id }) {
   };
   // Keep the open sheet's job fresh (its parts change while the sheet is open)
   const openJob = reporting && (jobs.find((j) => j.ro_id === reporting.job.ro_id) || reporting.job);
+  const card = (j) => (
+    <JobCard key={j.ro_id} job={j} onReport={(job, mode) => setReporting({ job, mode })} onProblem={partProblem} onHere={partHere}
+      onHandOver={(job) => setDropping({ job })} onHistory={setHistory} />
+  );
+
+  const hello = (
+    <div className="tech-hello">
+      <span className="eyebrow">
+        {t("Today")} · {user?.title && t(user.title)}
+      </span>
+      <h2>
+        {user ? t("Hi {name}", { name: user.name }) : "…"}
+        <span className="h1-soft"> · {t(jobs.length === 1 ? "{n} job" : "{n} jobs", { n: jobs.length })}</span>
+      </h2>
+      {waiting > 0 && <p className="subtle">{t("{n} waiting on a part", { n: waiting })}</p>}
+      {inactive ? (
+        <div className="tjob-banner wait tech-away">
+          <Icon.Clock width={16} height={16} />
+          <span>
+            {t("You're inactive: no new jobs come to you.")}
+            {status.away_reason && <small> {t(status.away_reason.split(": ")[0])}{status.away_reason.includes(": ") ? `: ${status.away_reason.split(": ").slice(1).join(": ")}` : ""} · {fmtTime(status.away_since)}</small>}
+          </span>
+          <button className="btn btn-primary" onClick={backAtWork}>
+            {t("I'm back")}
+          </button>
+        </div>
+      ) : (
+        user && (
+          <button className="btn btn-ghost tech-handall" onClick={() => setDropping({ job: null })}>
+            <Icon.Reset width={16} height={16} /> {jobs.length ? t("Hand over all & go inactive") : t("Go inactive")}
+          </button>
+        )
+      )}
+    </div>
+  );
+  const empty = !jobsQ.loading && !jobs.length && <div className="empty">{inactive ? t("You're inactive. Tap “I'm back” to take jobs again.") : t("No jobs for you today.")}</div>;
 
   return (
-    <div className="role-app phone-app">
-      <RoleBar user={user} compact />
-      <main className="phone-main">
-        <div className="tech-hello">
-          <span className="eyebrow">
-            {t("Today")} · {user?.title && t(user.title)}
-          </span>
-          <h2>
-            {user ? t("Hi {name}", { name: user.name }) : "…"}
-            <span className="h1-soft"> · {t(jobs.length === 1 ? "{n} job" : "{n} jobs", { n: jobs.length })}</span>
-          </h2>
-          {waiting > 0 && <p className="subtle">{t("{n} waiting on a part", { n: waiting })}</p>}
-        </div>
-        {jobsQ.loading && !jobs.length && <div className="skeleton" style={{ height: 160, borderRadius: 16 }} />}
-        {!jobsQ.loading && !jobs.length && <div className="empty">{t("No jobs for you today.")}</div>}
-        {jobs.map((j) => (
-          <JobCard key={j.ro_id} job={j} onReport={(job, mode) => setReporting({ job, mode })} onProblem={partProblem} onHere={partHere} />
-        ))}
-      </main>
+    <div className={`role-app phone-app tech-app ${wide ? "tech-wide" : ""}`}>
+      <RoleBar user={user} compact={!wide} />
+      <AppSetup pwa={pwa} />
+      {wide ? (
+        <main className="tech-split">
+          <aside className="tech-split-list">
+            {hello}
+            {jobsQ.loading && !jobs.length && <div className="skeleton" style={{ height: 160, borderRadius: 16 }} />}
+            <PlanNotices items={notes} onAck={ackNotices} />
+            {empty}
+            <JobList jobs={jobs} selected={current?.ro_id} onSelect={setSelected} />
+          </aside>
+          <section className="tech-split-detail" aria-label={t("Current job")}>
+            {current ? card(current) : <div className="empty">{t("Pick a job on the left.")}</div>}
+          </section>
+        </main>
+      ) : (
+        <main className="phone-main">
+          {hello}
+          <PlanNotices items={notes} onAck={ackNotices} />
+          {jobsQ.loading && !jobs.length && <div className="skeleton" style={{ height: 160, borderRadius: 16 }} />}
+          {empty}
+          {jobs.map(card)}
+        </main>
+      )}
+      {dropping && (
+        <DropSheet
+          job={dropping.job}
+          jobs={jobs}
+          onClose={() => setDropping(null)}
+          onDone={(res) => {
+            setAway({ available: res.available, away_reason: res.away_reason, away_since: res.away_since });
+            setSelected(null);
+            jobsQ.refresh();
+          }}
+          notify={notify}
+        />
+      )}
+      {history && (
+        <HistorySheet
+          job={history}
+          onClose={() => {
+            setHistory(null);
+            jobsQ.refresh();
+          }}
+        />
+      )}
       {reporting && (
         <ReportSheet
           job={openJob}

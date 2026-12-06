@@ -22,6 +22,24 @@ Missing Piece is an AI agent for dealership service departments. It spots a stal
 - **Speaks the customer's language.** Texts, chat, names and the whole technician and customer apps work in Tamil, Hindi or Kannada, and the pickup time is never mistranslated.
 - **Doesn't stop at "approved".** It chases a customer who hasn't answered, pings the technician when the part reaches the bay, and finds another part if the first one is wrong or damaged.
 - **Maths decides, AI explains, people approve what matters.** If the AI is down, everything still works.
+- **Shows its working.** Every source that lost says why, from a real re-plan of the day. Lending risk comes from a model you can check against held-out data. The ROI comes from a calculator where every assumption can be edited.
+
+## Hard questions, and where the app answers them
+
+| The question | The short answer | Where to see it |
+|---|---|---|
+| Why this source and not the others? | Each source's day is **re-planned for real** (the same OR-Tools solver, nothing saved), and every loser gets one sentence: more promises missed, more waiting, unsafe to lend, or higher cost. | Found screen and the manager's request card: *Why not* under each source, with the pickup time that source would give. [More](#why-not-the-other-sources) |
+| Isn't the cheapest part the best? | No: the total counts the idle bay and a loaner car. The ₹750-cheaper supplier costs ₹9,875 more. | Found screen: *How we got ₹8,375*. [More](#how-a-fix-is-ranked) |
+| Won't borrowing just move the shortage to the sister store? | Each lend is scored for the lender's own risk of running short before its next delivery, by a demand model trained on two years of data. Above 1 in 5 it is flagged *unsafe to lend* and ranked below safe sources. A store's last unit always needs that store's manager. | Lending-risk chip on each sister store; the lender's manager sees the same risk when asked. [More](#lending-risk-for-sister-stores) |
+| What if the AI is wrong or down? | The AI only reads notes and words the explanation. Numbers come from the maths, and keyword rules take over if the AI is off. | Story → Demo → AI switch. [More](#architecture) |
+| Who's accountable when the agent acts alone? | It acts alone only when nothing changes for any customer. Every step, by the agent or a person, is logged with its reason. | Reports → *Full record*. [More](#a-human-decides-whenever-someones-time-or-money-is-at-stake) |
+| Does the floor actually know the plan changed? | Every technician whose job moved gets *old bay/time → new bay/time* and presses **Got it**. The manager sees who hasn't yet. | Technician app banner; manager → Today → *Plan changes not seen yet*. [More](#technicians-confirm-plan-changes) |
+| What if a technician is sick or pulled away? | They hand the job over with a reason. The day is re-planned to a free technician with the skill, who gets the job's history; nothing is handed back to them that day. | Technician → *Hand over*. [More](#a-technician-who-cant-carry-on-hand-the-job-over) |
+| Can technicians use it with greasy hands, in their own language? | They can speak the problem in Hindi, Kannada, Tamil or English. The **"You said"** card shows what was heard, in their words and in English, with each part to approve or retry. | Technician → mic. [More](#three-people-three-apps) |
+| How does the customer know what's going on? | A private tracking page: live status and ready time, texts in her language, approve or decline new work, chat, bill and payment. It keeps working offline. | `#/c/<code>` from her text. [More](#when-the-customers-connection-drops) |
+| What's it worth to a dealer? | It depends on your numbers, so the calculator uses them. Stuck jobs, hours saved and promises kept come from the store's own data; everything else can be edited, and each result shows its sum. | Manager → Reports → *What it's worth a month*. [More](#what-its-worth-the-roi-calculator) |
+| Does it scale and survive failures? | Stock changes are queued per store (Redis Streams) and handled by stateless workers. Stock rows are locked, and orders have unique keys. | [Edge cases](#edge-cases-handled) |
+| How do you know it works? | 190 automated tests; 50 replayed stall scenarios against the usual way; the lending-risk model checked on 90 held-out days. | [Tests](#tests), [proof](#how-we-prove-it-works) |
 
 ---
 
@@ -70,6 +88,67 @@ Total cost = part + delivery + (idle bay hours × ₹3,125) + customer wait cost
 Supplier A's part is ₹750 cheaper, but the sister store saves **₹9,875** once the idle bay is counted.
 *Prices are illustrative, in rupees like the bill: ₹3,125 an hour = about ₹25,000 a bay-day ÷ 8 hours.*
 
+### Why not the other sources
+
+A ranking alone doesn't show what each choice does to the day. So for every source, Missing Piece **re-plans the whole day as if that source were chosen**. It uses the same OR-Tools solver as the live plan, nothing is saved, and sources that arrive at the same time share one plan. Under each source the Found screen shows the pickup time it would give and how many promised pickups it would miss. Each source that lost also gets **one sentence on why**, checked in this order:
+
+| Why it lost | When |
+|---|---|
+| **Unsafe to lend** | The sister store would likely run short itself ([lending risk](#lending-risk-for-sister-stores)) |
+| **More promises missed** | More customers would get their car after the time they were promised (named) |
+| **More waiting** | Customers would wait longer past their promised times, this car wouldn't be ready today, or it would be ready later |
+| **Higher cost** | The same day for every customer, but it costs more |
+
+For Sarah's water pump, Supplier A gets: *"Customers would wait 2 hours longer past their promised times, and it costs ₹9,875 more."* For a Honda alternator, Store C's part arrives 45 minutes after Store B's but the plan still has the car ready at 2:00 PM, so the honest answer is *"The same day for every customer, but it costs ₹2,344 more."* If a lower-ranked source would actually **keep more promises** than #1, the screen says so (*Worth a look*), since the ranking is by cost and the manager should see what the extra money buys. A supplier with no delivery time is never guessed: *"its effect on the day can't be worked out until someone calls."* The same lines appear on the manager's approval card. Re-planning for a typical part takes about 70 ms; `GET /plans/{id}/why-not`.
+
+### Lending risk for sister stores
+
+Borrowing from a sister store helps only if it doesn't leave that store short. Before, we protected only a store's **last** unit. Now every lend is scored:
+
+```
+risk = P(demand at the lending store before its next delivery > units it has left after lending)
+```
+
+**The data.** [`backend/lend_risk/demand_history.csv`](backend/lend_risk/demand_history.csv) is a synthetic dataset: two years (1 Dec 2024 to 30 Nov 2026) of daily demand for all 31 parts at the 3 stores, about 9,000 units. [`make_data.py`](backend/lend_risk/make_data.py) generates it from a fixed seed, with the patterns real parts demand has:
+
+- each part has its own rate (oil filters often, alternators rarely), and common cars need parts more often than rare ones
+- stores differ in size
+- Indian seasons: batteries and cooling parts in summer, brakes and struts in the monsoon, oil changes before the festive months
+- a busy Saturday and a nearly shut Sunday
+- about 6% growth a year
+- day-to-day bursts (gamma-Poisson noise)
+- a **Ford taxi fleet** that started servicing at Store C (Westside) in March 2025, wearing through brake parts
+
+**The model.** [`lend_risk/model.py`](backend/lend_risk/model.py) is a negative-binomial demand forecast in plain Python, trained in about 40 ms the first time it's needed:
+
+- a weekday pattern, learned across all stores
+- a season per part type and month, pulled towards "no season" where data is thin
+- each store's own rate for each part, with recent days counting more (half-life 120 days) so a new pattern like the fleet is picked up; a rarely sold part borrows strength from its category at that store
+- how bursty each part type is, fitted on real 3-day windows
+
+Next to the forecast it shows the plain record: in how many of the last 365 three-day spells the units left would not have been enough.
+
+**Is it any good?** It was trained on everything but the last 90 days, then asked about every store, part and day in those 90 days (24,552 cases, leaving 0, 1 or 2 units). Results:
+
+| | Brier score (lower is better) |
+|---|---:|
+| The model | **0.0883** |
+| The plain past record ("how often were they short last year") | 0.0896 |
+
+| The model said | Cases | It happened |
+|---|---:|---:|
+| 0–10% | 15,076 | 2.7% |
+| 20–30% | 2,283 | 26.4% |
+| 40–50% | 1,108 | 46.0% |
+| 60–70% | 471 | 67.7% |
+| 90–100% | 23 | 91.3% |
+
+It found the taxi fleet by itself: Ford brake rotors sell about 6× faster at Store C than at Store B. `GET /lend-risk` returns this model card.
+
+**In the app.** Each sister-store option carries a *Lending risk N%* chip with the past record ("short in 157 of 365 past 3-day spells"). At 20% or more (`LEND_RISK_UNSAFE`, with the next delivery `LEND_RESTOCK_DAYS` = 3 days away) the option is flagged **unsafe to lend** and ranked below every safe source with a known arrival. For a Ford brake rotor, Store C is ₹1,469 cheaper than Supplier A but is ranked below it: *"Unsafe to lend: 30% chance Store C runs short itself before its next delivery."* When a store's manager is asked for their last unit, the request shows their own risk: *"If you send it: 5% chance you run short before your next delivery in 3 days."* (The figures move with the season and the weekday.)
+
+*Swap in real data:* the model reads `date, store_id, part_no, category, units`. Point it at a DMS parts-sales export and nothing else changes. A public car-parts demand dataset would plug in the same way; we used synthetic data so the demo is reproducible and its patterns are known.
+
 ### A human decides whenever someone's time or money is at stake
 
 The agent fixes a stuck job on its own only when nothing changes for anyone: the part belongs to work the customer already agreed to (brake pads for a brake job), the car is still ready by the promised time, no other customer's pickup moves and every delivery time is confirmed. The decision rests on impact, not price. Everything else goes to a person:
@@ -101,13 +180,75 @@ Every step, by the agent or a person, is logged with its reason.
 
 | App | Who | What they do |
 |-----|-----|--------------|
-| **Technician** (phone) | Ravi | Sees today's jobs, reports a missing part by **voice** (Hindi, Kannada, Tamil or English) or by picking parts that fit the car, sees each part's state (finding, waiting for approval, on the way, delivered to the bay, on the shelf), gets a ping when a part reaches the bay, and can report it as wrong or damaged |
+| **Technician** (phone or bay tablet) | Ravi | Sees today's jobs, reports a missing part by **voice** (Hindi, Kannada, Tamil or English) or by picking parts that fit the car, sees each part's state (finding, waiting for approval, on the way, delivered to the bay, on the shelf), gets a ping when a part reaches the bay, and can report it as wrong or damaged. Can **hand over** one job or all of them with a reason and go inactive; a job handed to him shows who handed it over, why, and its full history. On a tablet, two columns: jobs on the left, the current job on the right |
 | **Service manager** (desk) | Neha (Store A), Arjun (Store B) | Four sections. **Today**: what needs a decision (with a count), then the bay timeline (now to six hours ahead) and pickup times. **Customers**: search by name, phone, RO, plate or car; filter chips with counts (Needs your OK, Waiting on part, Late, Ready); late cars first; a row opens a side panel with messages, approvals, parts and the bill. **Parts**: one row per part to keep on the shelf: on the shelf now vs suggested, a 30-day strip of stalls, what stocking costs against what the stalls cost in idle bays, *Why N?* for the formula, and an *Order* button (a sister-store transfer if one has spare units, else the cheapest supplier) that then shows when it arrives; then the shelf and tomorrow's check. **Reports**: 7, 30 or 90 days for any store, against the period before: idle bay hours and money saved, promises kept, stalls resolved, time to a plan; stalls per day by how they were solved; the parts behind the most stalls (tap one to open it in Parts); the 50-scenario proof; and the *Full record*, one log filterable by car, by who acted and by type. The same person approves their own store's fixes and is asked when another store wants their last unit |
-| **Customer** (phone) | Sarah | Live status and ready time, in-app updates, chat assistant (answers in the app's language) with hand-over to a person, store pickup or home delivery, bill and Razorpay checkout (test mode) |
+| **Customer** (phone) | Sarah | Live status and ready time, in-app updates, chat assistant (answers in the app's language) with hand-over to a person, store pickup or home delivery, bill and Razorpay checkout (test mode). Keeps working through a dropped connection: shows the last confirmed update time and sends what she did once she's back online |
 
 `#/live` shows all three side by side on one backend, for presenting. **Expand** opens the manager screen full width over the page (Esc goes back), the **Demo** menu sends a sample technician's note, and **Sound on/off** toggles a short chime for new requests, deliveries and customer updates. In the narrow middle panel Parts and Reports show short versions; Expand shows the full ones. Customers open their car only from the private link in their text (`#/c/<random code>`, never the RO number). On a computer, the technician page and the customer link show the app inside a phone frame; on a real phone it fills the screen; for a demo on other phones, set `APP_URL` to a public tunnel URL so the links in texts work. `#/story` keeps the guided single-screen walkthrough. Every role app has a language switch (English, हिन्दी, ಕನ್ನಡ, தமிழ்); the choice carries across all open apps.
 
+### The front door, and a guide to every flow
+
+| Route | What it is |
+|-------|-----------|
+| `#/` | **Landing page.** The pitch in motion: a live bay board that loops through *moving → stuck → found → re-planned*, an idle-bay meter, the four-step flow, a cost race (cheapest part vs cheapest fix), the feature grid, the three apps in device frames and the judges' questions. Every animation stops when the device asks for reduced motion. |
+| `#/signin` | **Sign in as someone** (no password in the demo), with **How to use**, **Guided story** and **Live demo** at the top. |
+| `#/how` | **How to use.** 25 walkthroughs in six groups, each with numbered steps tagged by *whose screen* (Ravi, Carlos, Neha, Arjun, Sarah, Guided story), *what you should see* and links that open the right screen. It covers every flow and edge case: Store B's last unit (it shows its lending risk; if Arjun sends it the plan carries on, if he keeps it the next source is used and the request says why), Neha's approve / reject / *I'll get the part myself*, an unsafe lender ranked below a supplier, the agent approving alone, a customer saying *Not now* or not answering, wrong, damaged or late parts with the overtime choice, hand-over and going inactive, plan-change notices, no-shows and walk-ins, voice, offline, languages, install and notifications, AI switched off, and Reports with ROI. |
+
 **Voice notes.** On a job, the technician taps the mic and says what the car needs: "वाटर पंप लीक हो रहा है और ब्रेक पैड भी घिस गए हैं". Sarvam's speech-to-text (`saaras`) hears the clip twice in parallel, once as said and once translated to English, with the car's part names as key terms. The AI (or keyword rules that also know the common words in Devanagari, Kannada and Tamil script) turns it into a list of parts. Each part has its own approve and retry buttons, and there are **Approve all** and **Retry all** for the batch. Parts that don't fit the car, aren't known, or were already reported are flagged and never logged. Approved parts go through exactly the same report as a picked part.
+
+### A technician who can't carry on: hand the job over
+
+A technician can be pulled onto urgent work, find a job needs a skill or tool they don't have, fall ill or reach the end of a shift. On any job, **Hand over** asks two things:
+
+1. **Which jobs:** this job, or **all my jobs** (which also makes them inactive).
+2. **Why:** pulled onto other urgent work · needs a skill or tool I don't have · unwell or must leave · end of shift or a long break · other (a few words are then required). An optional note tells the next technician where the job stands ("wheel off, caliper bolts loosened, pads not fitted").
+
+For a single job there is also **Stop taking new jobs (go inactive)**. Then:
+
+- **The day is re-planned** without them. Each job goes to the best free technician with the skill (the same OR-Tools plan as every other change), and it never comes back to the technician who handed it over that day. A job they had under way is no longer pinned to them, and the car keeps its bay. A job waiting for a part goes to the skilled technician with the fewest jobs. If nobody free has the skill, it is left **unassigned** and flagged to the manager.
+- **The new technician gets everything:** a "Handed over by Ravi · reason" banner on the job (marked *New* until opened), and **History**: the hand-over, every note and voice note, the parts and their states, the texts to the customer, the customer's chat and every logged step, newest first. They also get a phone notification.
+- **The manager gets a report:** *Jobs handed over today* in **Today** (unassigned jobs first, and who is inactive and why) and a phone notification. **Reports** has *Jobs handed over, by reason*: a chart by reason, counts by technician, and in the table view every hand-over with when, the job, from, to, the reason and the note. Each one is also in the audit log (`job_dropped`, `tech_inactive`, `tech_active`).
+- **Coming back:** an inactive technician sees "You're inactive" with **I'm back**, which re-plans the day so new jobs can come to them again. Jobs they handed over stay with the new technician.
+
+Nothing is texted to the customer about who works on the car. If the new plan moves the pickup time, the usual texting rules apply.
+
+### Technicians confirm plan changes
+
+A re-plan is only as good as the floor knowing about it. After every re-plan, each technician whose job moved gets a notice at the top of their app, and on their phone if notifications are on:
+
+| What changed | What they see |
+|---|---|
+| Another bay, or a start 15 minutes or more away | RO #4525 · Noah · Brake job<br/>~~Bay 1 · 10:30 AM~~ → **Bay 1 · 2:00 PM**<br/>Because a customer didn't turn up |
+| A job added to their list | **New for you:** Bay 3 · 10:30 AM · was with Ravi |
+| A job taken off their list | **Off your list** · now with Maya |
+
+They press **Got it**, or **Got it, all 3**. The manager's **Today** shows *Plan changes not seen yet*, one row per technician with what changed and how long it has waited, plus how many were seen today, so they can walk over or call.
+
+- **No noise.** Each job and technician has one open notice. A later re-plan updates it but keeps "before" as what the technician last saw. A reshuffle that puts the job back before they look closes the notice quietly.
+- **No double telling.** A job handed over is announced by the hand-over banner, not a second notice.
+- It reuses the "seen" idea from hand-overs (`GET /tech/notices`, `POST /tech/notices/ack`; the manager's view is in `/manager/inbox` as `plan_reach`).
+
+### Installable apps and phone notifications
+
+The technician and customer apps install like phone apps (a Progressive Web App): each has its own manifest, icon and name ("MP Tech", "My car"), opens full screen without the browser bar, and reopens on the page it was installed from. A strip under the bar offers **Install app** and **Turn on notifications** (on an iPhone: Share → Add to Home Screen, iOS 16.4 or later).
+
+With notifications on, the phone's **notification bar** shows updates even when the app is closed (Web Push, through the service worker):
+
+- **Customer:** every text from the service team (in her app language) and every reply in her chat from the manager or the assistant. Tapping one opens her car's page.
+- **Technician:** a job handed over to you, a part delivered to your bay, and *Your plan changed* when a re-plan moves one of your jobs.
+- **Manager:** a technician handed over jobs (and how many still need someone).
+
+The server makes its VAPID key pair once and keeps it in the database (or set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` in `backend/.env`). Pushes go out on a background thread after the change is saved, so a rolled-back change never notifies anyone, and a phone that unsubscribed is forgotten. If the server can't push, the open app still shows a notification while it's in the background. Push needs HTTPS or `localhost`: for other phones, open the app through an HTTPS tunnel. Everything else (voice, payments, chat, language switch) works the same in the installed app.
+
+**On a tablet** (768 px and wider, portrait or landscape) the technician app uses two columns: the list of today's jobs on the left, the selected job on the right with its note, voice button, part states and arrival time. Every button is at least 48 px tall for gloved or greasy hands. A tablet mounted sideways at the bay gets a wider job column and a shorter header. On a computer, **Tablet view** in the phone frame (or `#/tech/101/full`) shows this layout.
+
+### When the customer's connection drops
+
+The customer page keeps working when the phone loses signal:
+
+- A yellow bar says **You're offline** and shows the **last confirmed update** time ("Showing the last confirmed update, from 11:42:08 AM"), so she knows how fresh the page is. The last confirmed state is saved on the phone, so even reopening the page offline shows it.
+- What she does is **queued**, not lost: approving or declining the repair, "Call me", choosing pickup or home delivery, and chat messages (shown in the chat as *Waiting for connection*). Paying waits for the connection, since checkout needs it.
+- When the connection is back, the queue is **replayed in order**. A green bar says how many were sent, the page refreshes, and anything that came in meanwhile is shown ("3 new updates on your car"). An action the server no longer accepts (say, the repair was already decided) is dropped with a message, never retried forever.
 
 ### In the customer's own language
 
@@ -191,7 +332,14 @@ flowchart LR
 | A bay sits free but the job waits for a busier one | The plan says why: "with Ravi, the only technician who does alternators" |
 | The agent could approve alone, but it's new work | It still asks, unless the customer already tapped **Approve** in the app. Parts for the booked job (pads for a brake job) don't count as new |
 | Another customer's pickup moves but stays on time | Not a reason to ask a person; it's only a reason if they'd be later than promised or than they were told |
-| A re-plan makes a car ready sooner | The customer is texted the earlier time automatically |
+| A re-plan makes a car ready sooner | The customer is texted the earlier time automatically, once the plan settles: see the next row |
+| Bay and technician reshuffles come in bursts | Not every small reshuffle is texted. An earlier pickup is queued; the text goes out only after that car's time has been still for **90 seconds** (`PICKUP_TEXT_SETTLE_SECONDS`), as **one** text with the latest time, and only if it is still at least **15 minutes** (`PICKUP_TEXT_MIN_CHANGE_MINUTES`) earlier than what the customer was told. A time that moves back first is never texted. The manager's plan marks a queued text as going out. A customer who just declined a repair hears back at once: that text answers her own tap |
+| A technician can't carry on with a job | They hand it over with a reason; the day is re-planned to the best free technician with the skill, who gets the job's whole history. Never handed back to them that day. Nobody free with the skill: left unassigned and flagged to the manager |
+| A technician leaves for the day | **Hand over all** makes them inactive: no new jobs until they tap **I'm back** |
+| A re-plan moves a technician's job | They get old → new bay and time and press **Got it**; the manager sees who hasn't. A move that undoes itself before they look leaves no notice |
+| Borrowing would leave the sister store short | Its risk of running short before its next delivery is forecast; at 20% or more it is *unsafe to lend* and ranked below safe sources, and its manager sees the risk when asked for a last unit |
+| A source has no delivery time | Its day isn't guessed: *Why not* says it can't be worked out until someone calls |
+| The customer's connection drops | The page shows the last confirmed update time; what she does is queued and replayed in order on reconnect |
 | A translation drops or changes a time | It's thrown away and the hand-written template is used |
 | The customer doesn't answer | Reminder at 15 minutes, call task at 30. The reminder keeps the pickup time they were already told, so no false "hasn't been told" alert |
 | A part arrives wrong or damaged | The unit is returned or written off and its stock fixed; that store or supplier is never offered again for this car |
@@ -226,6 +374,8 @@ flowchart LR
 | **Re-plan**: OR-Tools scheduler, one job per skill, pinned jobs under way, approval re-plan, no-shows, walk-ins, late parts, Moving screen | Done, 41 automated tests |
 | **Follow-through**: impact-based auto-approve, automatic texts, translated texts and apps, approve in the app, approval reminders and call tasks, part delivered to the bay, wrong or damaged parts (manager or technician) | Done, part of the 140-test suite |
 | **Trust**: approval gate (reserve → re-plan → text → approve, all-or-nothing), knock-on preview, audit log, customer texts and updates, the manager's overtime-or-tomorrow choice, Redis Streams queue, fail-safe AI, stocking tips, 50-scenario test | Done, 18 automated tests |
+| **People and phones**: job hand-over with reasons and a manager report, inactive technicians, installable apps with Web Push notifications, tablet layout for the bay, 90-second / 15-minute pickup-text debounce, offline customer page with a replayed queue | Done, 5 new automated tests (`tests/test_handover.py`, `tests/test_roles.py`) |
+| **Showing its working**: why not the other sources (a real re-plan per source), lending risk from a demand model trained on synthetic history, technicians confirming plan changes, ROI calculator | Done, 7 new automated tests (`tests/test_why_not.py`, `tests/test_handover.py`) |
 
 ### The Stuck screen
 
@@ -275,7 +425,7 @@ Open http://localhost:5173.
 
 ### Try it: the three roles
 
-Open http://localhost:5173 and pick **Live demo: all roles side by side** (or sign in as one person).
+Open http://localhost:5173 for the landing page, then **Live demo: all roles** (or **Open the app** to sign in as one person). For a step-by-step check of every flow and edge case, open **How to use** (`#/how`).
 
 1. **Ravi** (left): on Sarah's brake job tap the **mic** and say "the water pump is leaking" (any of the four languages), then **Approve**. Or tap **Report a missing part** and pick **Water pump**. The part shows "Finding it…", then "Waiting for approval".
 2. Store B has only one water pump left, so switch the middle pane to **Arjun · Store B** and tap **Send it**.
@@ -293,6 +443,23 @@ Open http://localhost:5173 and pick **Live demo: all roles side by side** (or si
 4. **Bad part:** on Ravi's job, under the green banner, tap **Damaged**. He gets the red warning, and the agent picks another store and texts Noah the new time.
 5. **Reminders:** run Sarah's water pump to the point where Neha sends the text. Press **+15 min** by the shop clock: Sarah gets a reminder. Press it again: a call task appears in **Customers**. Tap **Approve** in Sarah's app and it closes.
 6. **Tamil:** switch Ravi's or Sarah's app to **தமிழ்**. Everything, including names, switches.
+
+### Try it: hand over a job, install, go offline
+
+1. **Hand over:** open `#/tech/101` (Ravi). On Sarah's brake job tap **Hand over**, pick **Pulled onto other urgent work**, add a note, **Hand over**. The toast names who took it. Open that technician (e.g. `#/tech/103` for Carlos): the job has the *Handed over by Ravi* banner; tap it for the history. Neha's **Today** lists it under *Jobs handed over today*, and **Reports** counts it by reason.
+2. **Go inactive:** in Ravi's app tap **Hand over all & go inactive**, pick a reason. His list empties and shows **I'm back**.
+3. **Tablet:** in the phone frame tap **Tablet view**, or open the app on a tablet, in portrait or landscape.
+4. **Install and notify:** on a phone (through an HTTPS tunnel) or in desktop Chrome at `localhost`, tap **Install app**, then **Turn on notifications**. Close the app and send Sarah a text from Neha: it appears in the notification bar.
+5. **Offline:** open Sarah's link, then turn off the network (DevTools → Network → Offline, or airplane mode). The yellow bar shows the last confirmed update time. Send a chat message and tap **Call me**: both are queued. Turn the network back on: the bar turns green, says 2 actions were sent, and the chat shows the reply.
+6. **Debounce:** report a no-show and a walk-in within a minute. A car that becomes ready earlier gets one text about 90 seconds after the last change, and only if it moved 15 minutes or more.
+
+### Try it: why not, lending risk, plan changes, ROI
+
+1. **Why not:** in `#/story`, tap **Ravi's note**, **Send note**, then **Found**. Under each source: the pickup time it would give, the promises it would miss, and *Why not*. Store B carries its *Lending risk* chip.
+2. **Unsafe to lend:** open Carlos (`#/tech/103`), on Liam's 2020 Ford F-150 tap **Report a missing part** → **Brake Rotors** → **Send**. Neha's request card lists Store C (₹10,719) below Supplier A (₹12,188), flagged *unsafe to lend* at 30%, with *Why not* under each source.
+3. **Plan changes:** in Neha's **Today** → *Something changed?* → mark a **no-show**. Open `#/tech/101/full` (Ravi): *Your plan changed*, with the old and new bay and time. Neha's *Plan changes not seen yet* lists who hasn't pressed **Got it**.
+4. **ROI:** Neha → **Reports** → *What it's worth a month*. Change any number; each result shows its sum. **Reset** goes back to the store's own figures.
+5. **The model card:** `GET http://localhost:8000/lend-risk`, or `python -m lend_risk.make_data` from `backend/` to regenerate the dataset.
 
 ### Try it: the guided story (`#/story`)
 
@@ -328,7 +495,7 @@ $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
 python -m pytest -q
 ```
 
-Tests use their own SQLite file and switch the AI off, so they need no network or keys.
+Tests use their own SQLite file and switch the AI off, so they need no network or keys. The full suite is **190 passing, 5 skipped** (the 5 need PostgreSQL: set `TEST_POSTGRES_URL`) and takes about 3 minutes.
 
 ---
 
@@ -369,6 +536,14 @@ The hero case is **RO #4521**: Sarah's 2021 Toyota RAV4 2.5L in Bay 3 for a brak
 | `POST` | `/stalls/{id}/no-source` | Nobody has the part: the manager picks send home, loaner, call the supplier or escalate (follow-up task, text drafted) |
 | `POST` | `/tech/part-here` | The part the manager got another way has reached the bay; the job goes on |
 | `POST` | `/me/chat` | The customer's assistant; `lang` = `en`, `hi`, `kn` or `ta` |
+| `POST` | `/tech/drop` | Hand over jobs: `ro_ids` (or `all: true`), `reason` (`other_job`, `skill`, `unwell`, `shift_end`, `other`), `note`, `go_inactive`. Re-plans the day; returns who took each job |
+| `POST` | `/tech/availability` | `{"available": true}`: the technician is back and can take jobs again |
+| `GET` | `/tech/jobs/{id}/history` | Everything on a job so far, newest first: hand-overs, notes, texts, chat and logged steps (marks a hand-over as seen) |
+| `GET` | `/manager/handovers?days=` | Hand-overs with reasons, counted by reason and by technician, and who is inactive. Today's are also in `/manager/inbox` |
+| `GET` | `/push/key` · `POST /push/subscribe` · `POST /push/unsubscribe` | Web Push: the server's public key, and this phone's subscription for the signed-in person |
+| `GET` | `/plans/{id}/why-not` | Every source's re-planned day (pickup time, promises missed, hours late) and one sentence on why each one below #1 lost; nothing is saved |
+| `GET` | `/lend-risk` | The lending-risk model card: the history it learned from, weekday and burstiness, and its score on 90 held-out days |
+| `GET` | `/tech/notices` · `POST /tech/notices/ack` | A technician's open plan-change notices (old → new bay and time), and **Got it** (`ids`, or all) |
 
 The full contracts, including the Stall and Option hand-over objects, are in [docs/04-api-contracts.md](docs/04-api-contracts.md).
 
@@ -381,6 +556,7 @@ The full contracts, including the Stall and Option hand-over objects, are in [do
 | AI | LLM with tool calling (Gemini or OpenAI), keyword fallback |
 | Indian languages | Sarvam: speech-to-text (`saaras`), translation (`mayura`), transliteration of names |
 | Optimisation | Google OR-Tools CP-SAT |
+| Forecasting | Negative-binomial demand model in plain Python (lending risk), no extra packages |
 | Events | Redis Streams |
 | Scheduling | APScheduler (night-before check at 7 PM, approval reminders every 30 seconds) |
 | Vehicle data | NHTSA VIN decoder |
@@ -397,7 +573,8 @@ missing-piece/
 │   ├── seed.py            demo dealer group
 │   ├── schema.sql         plain PostgreSQL schema
 │   ├── spot/              note reader, VIN fitment, stock check, night check, routes
-│   ├── source/            options, cost scoring, stock locks, sources to avoid
+│   ├── source/            options, cost scoring, stock locks, sources to avoid, why not the others
+│   ├── lend_risk/         synthetic demand history, its generator, and the lending-risk model
 │   ├── replan/            OR-Tools scheduler, events, what changed and why
 │   ├── trust/             approval gate, audit, texts, translation, automatic texts, reminders, queue
 │   ├── workflow/          role apps' API, agent pipeline and auto-approve rules, voice, chat assistant
@@ -412,6 +589,20 @@ missing-piece/
 ## How we prove it works
 
 We replay **50 stall scenarios** twice, the usual way (first supplier with the part, car left in the bay) and with Missing Piece. Then we compare idle bay hours, promises kept, cost per fix, time to a plan, and how many of 20 labelled notes are read correctly. A fixed random seed makes every run give the same numbers.
+
+## What it's worth: the ROI calculator
+
+Manager → **Reports** → *What it's worth a month*. Every assumption can be edited, and each one says where it came from:
+
+| Assumption | Default |
+|---|---|
+| Stuck jobs a month | **from the store's last 30, 7 or 90 days** |
+| Idle bay hours saved per stuck job | **from the 50-stall simulation** |
+| What an hour of a bay earns · loaner car cost | **from the store's settings** |
+| Cars late with Missing Piece | **from the store's promises kept** |
+| Minutes of calls saved, advisor cost, cars late without it, late customers who don't come back, what a customer spends in future, running cost | assumptions, marked *change it* |
+
+Each result shows its sum with the numbers in it, for example `74 × 4.5 h × ₹3,125` for bay time back. The results are bay time back, staff time back, loaner cars not needed and customers who come back. Together they give net value a month, how many times it covers its cost, and the days to pay for itself. Lent parts, overtime and better bay use aren't counted, so it errs low. Edits stay in that browser.
 
 ## Expected impact
 
@@ -432,11 +623,13 @@ Illustrative estimate for three stores, each with 2 stalled repairs a day wastin
 - Live integration with the dealer management system and supplier inventories
 - Dealers outside the group as a source, when no sister store or supplier has the part
 - A payment-type rule: aftermarket parts only on customer-paid jobs, never on warranty or insurance work
-- Learning which parts stall most often and suggesting what to keep on the shelf
+- Training the lending-risk model on a real DMS parts-sales export, and adding each store's actual delivery days
 - Moving idle stock between stores before it is needed (a part sitting unused at Store C that Store A keeps running out of)
 - A deposit or pre-authorisation for expensive special-order parts, taken in the customer app
 - Demand forecasting across the dealer group
 - Service performance analytics for managers
+- Hand-over with shift rosters: suggest who to call in when nobody free has the skill, and warn a manager when one technician hands over unusually often
+- Offline for the technician too: queue voice reports in the bay when the Wi-Fi drops
 
 ## Documentation
 
