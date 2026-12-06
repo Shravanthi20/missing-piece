@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from config import settings
-from llm import call_llm
+from llm import call_llm_named
 from spot.note_reader import FUZZY_VOCAB, KEYWORD_MAP
 
 SARVAM_STT_URL = "https://api.sarvam.ai/speech-to-text"
@@ -151,8 +151,8 @@ def rules_parts(text: str) -> List[Dict[str, Any]]:
     return out
 
 
-def ai_parts(text: str, catalogue: List[str], said: str = "") -> Optional[List[Dict[str, Any]]]:
-    """The AI's reading: every part the technician says the car needs. None = AI off or failed.
+def ai_parts(text: str, catalogue: List[str], said: str = "") -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
+    """(parts, which AI read it): every part the technician says the car needs. (None, None) = AI off or failed.
     `said` is the note as spoken (Hindi, Kannada or Tamil); `text` its machine translation, which
     can be loose ("water pipe" for a water pump), so the AI reads both."""
     known = sorted(set(catalogue) | set(KEYWORD_MAP.values()))
@@ -167,14 +167,14 @@ def ai_parts(text: str, catalogue: List[str], said: str = "") -> Optional[List[D
         + 'Reply with JSON only: {"parts": [{"category": "<name or null>", "heard": "<the words they used>"}]}\n'
         + (f"AS SPOKEN: {said}\nTRANSLATION: {text}" if both else f"NOTE: {text}")
     )
-    raw = call_llm(prompt, timeout=settings.VOICE_AI_TIMEOUT_SECONDS)
+    raw, reader = call_llm_named(prompt, timeout=settings.VOICE_AI_TIMEOUT_SECONDS)
     if not raw:
-        return None
+        return None, None
     m = re.search(r"\{.*\}", raw, re.S)
     try:
         items = json.loads(m.group(0) if m else raw).get("parts", [])
     except (ValueError, AttributeError):
-        return None
+        return None, None
     out, seen = [], set()
     for it in items if isinstance(items, list) else []:
         if not isinstance(it, dict):
@@ -188,23 +188,23 @@ def ai_parts(text: str, catalogue: List[str], said: str = "") -> Optional[List[D
         if key and key not in seen:
             seen.add(key)
             out.append({"category": cat, "heard": heard})
-    return out
+    return out, reader
 
 
-def read_parts(english: str, transcript: str, catalogue: List[str]) -> Tuple[List[Dict[str, Any]], str]:
-    """(parts, read_by). Each part: category (None = not a part we know), heard, fits (this car)."""
+def read_parts(english: str, transcript: str, catalogue: List[str]) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
+    """(parts, read_by "AI" or "keywords", which AI). Each part: category (None = not a part we know), heard, fits."""
     text = english or transcript
-    parts, by = None, "keywords"
+    parts, by, reader = None, "keywords", None
     if text.strip():
-        parts = ai_parts(text, catalogue, said=transcript)
+        parts, reader = ai_parts(text, catalogue, said=transcript)
         by = "AI" if parts is not None else "keywords"
     if parts is None or not any(p["category"] for p in parts):
         rules = rules_parts(english) or rules_parts(transcript)
         if rules or parts is None:
-            parts, by = rules, "keywords"
+            parts, by, reader = rules, "keywords", None
     for p in parts:
         p["fits"] = bool(p["category"]) and (not catalogue or p["category"] in catalogue)
-    return parts, by
+    return parts, by, reader
 
 
 # ------------------------------------------------------------------ text translation

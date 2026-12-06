@@ -73,7 +73,7 @@ def stocking_tips(db: Session, store_id: Optional[int] = None, days: int = 30, t
     for stall, ro in (
         db.query(Stall, RepairOrder)
         .join(RepairOrder, RepairOrder.id == Stall.ro_id)
-        .filter(Stall.status.in_(COUNTED), Stall.created_at >= since)
+        .filter(Stall.status.in_(COUNTED), Stall.created_at >= clock.to_utc(since))
         .all()
     ):
         if store_id is not None and ro.store_id != store_id:
@@ -81,13 +81,14 @@ def stocking_tips(db: Session, store_id: Optional[int] = None, days: int = 30, t
         for pno in stall.missing or []:
             k = (ro.store_id, pno)
             counts[k] += 1
-            first[k] = min(first.get(k, stall.created_at), stall.created_at)
-            ago = (now.date() - stall.created_at.date()).days
+            day = clock.from_utc(stall.created_at).date()  # created_at is UTC; the day is the store's
+            first[k] = min(first.get(k, day), day)
+            ago = (now.date() - day).days
             strip = per_day.setdefault(k, [0] * days)
             if 0 <= ago < days:
                 strip[days - 1 - ago] += 1
             waited[k] += _waited_hours(stall, pno, db)
-            if stall.created_at.date() >= now.date():
+            if day >= now.date():
                 today[k] += 1
     tips = []
     for (sid, pno), n in counts.most_common(top):
@@ -113,7 +114,7 @@ def stocking_tips(db: Session, store_id: Optional[int] = None, days: int = 30, t
                 "keep_more": more,
                 "tip": f"Keep {more} more {_count_noun(category, more)}" + (f" for the {car}" if car else "") + f" at {store_name}",
                 "why": f"{n} {'stall' if n == 1 else 'stalls'} in the last {days} days {'was' if n == 1 else 'were'} waiting on {pno}",
-                "since": first[(sid, pno)].date().isoformat(),
+                "since": first[(sid, pno)].isoformat(),
                 "today": today[(sid, pno)],
                 "history": n - today[(sid, pno)],
                 "formula": f"{n} {'stall' if n == 1 else 'stalls'} in {days} days, halved and rounded up = keep {more} more",

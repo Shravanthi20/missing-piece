@@ -8,8 +8,9 @@ the app in (Hindi, Kannada or Tamil), made when the text is sent and saved on th
    only if every time in the English (2:15 PM) is still in it.
 2. If neither gives one, a fixed template in that language is filled in from the same facts.
 
-"Reply YES" is only for SMS. In the app the same line says to tap Approve, which is shown
-right under the message. Each version is kept twice: `sms` (as texted) and `app` (as shown).
+A text that needs the customer's OK ends "Tap the link to approve, or choose Not now: <link>" in
+the SMS. In the app the same line says to tap Approve, which is shown right under the message.
+Older texts that end "Reply YES ..." are still read as asking. Each version is kept twice: `sms` (as texted) and `app` (as shown).
 """
 import re
 from datetime import datetime
@@ -20,7 +21,8 @@ from llm import call_llm
 LANGS = ("hi", "kn", "ta")
 LANG_NAMES = {"hi": "Hindi", "kn": "Kannada", "ta": "Tamil"}
 
-YES_RE = re.compile(r"\s*Reply YES\b(?:[^.]*?\bwith the ([^.]+?))?\s*\.?\s*$", re.I)
+YES_RE = re.compile(r"\s*(?:Reply YES\b(?:[^.]*?\bwith the ([^.]+?))?|Tap the link to approve, or choose Not now)"
+                    r"\s*[.:]?\s*(https?://\S+)?\s*$", re.I)
 CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}\b")
 
 PART_NAMES = {
@@ -35,12 +37,18 @@ PART_NAMES = {
 # The same words as the Approve button in each language (frontend/src/roles/strings.js)
 APPROVE = {"en": "Approve", "hi": "मंज़ूर करें", "kn": "ಅನುಮೋದಿಸಿ", "ta": "ஒப்புதல் அளி"}
 
+# The SMS's closing line, with the "Not now" words of the app's button (frontend/src/roles/strings.js)
 YES_LINE = {
-    "en": "Reply YES to go ahead with the {part}.",
-    "hi": "{part} का काम शुरू करने के लिए YES लिखकर जवाब दें।",
-    "kn": "{part} ಕೆಲಸ ಮುಂದುವರಿಸಲು YES ಎಂದು ಉತ್ತರಿಸಿ.",
-    "ta": "{part} வேலையைத் தொடர YES என்று பதில் அனுப்புங்கள்.",
+    "en": "Tap the link to approve, or choose Not now",
+    "hi": "मंज़ूरी देने के लिए लिंक पर टैप करें, या \"अभी नहीं\" चुनें",
+    "kn": "ಅನುಮೋದಿಸಲು ಲಿಂಕ್ ಟ್ಯಾಪ್ ಮಾಡಿ, ಅಥವಾ \"ಈಗ ಬೇಡ\" ಆಯ್ಕೆಮಾಡಿ",
+    "ta": "ஒப்புதல் அளிக்க இணைப்பைத் தட்டுங்கள், அல்லது \"இப்போது வேண்டாம்\" என்பதைத் தேர்ந்தெடுங்கள்",
 }
+
+
+def yes_line(lang: str, link: Optional[str]) -> str:
+    line = YES_LINE.get(lang, YES_LINE["en"])
+    return f"{line}: {link}" if link else f"{line}{'।' if lang == 'hi' else '.'}"
 APP_LINE = {
     "en": "Tap {approve} below to go ahead with the {part}.",
     "hi": "{part} का काम शुरू करने के लिए नीचे \"{approve}\" दबाएँ।",
@@ -71,6 +79,7 @@ TEMPLATES: Dict[str, Dict[str, str]] = {
                      "पिकअप का समय बताएँगे। देरी के लिए हमें खेद है।",
         "update_later": "नमस्ते {customer}, आपकी {vehicle} के बारे में अपडेट: अब यह {told} की जगह {pickup} तक तैयार होगी। "
                         "ज़्यादा इंतज़ार के लिए क्षमा करें।",
+        "ready": "नमस्ते {customer}, आपकी {vehicle} तैयार है। आप इसे अभी ले जा सकते हैं।",
         "update_sooner": "नमस्ते {customer}, आपकी {vehicle} के बारे में अच्छी खबर: यह अब {pickup} तक तैयार हो जाएगी, "
                          "हमारे बताए {told} से पहले।",
         "declined_sooner": "नमस्ते {customer}, बताने के लिए धन्यवाद। {part} के बिना आपकी {vehicle} {pickup} तक तैयार होगी, "
@@ -92,6 +101,7 @@ TEMPLATES: Dict[str, Dict[str, str]] = {
                      "ಪಿಕಪ್ ಸಮಯ ತಿಳಿಸುತ್ತೇವೆ. ವಿಳಂಬಕ್ಕೆ ಕ್ಷಮಿಸಿ.",
         "update_later": "ನಮಸ್ಕಾರ {customer}, ನಿಮ್ಮ {vehicle} ಕುರಿತು ಅಪ್‌ಡೇಟ್: ಅದು ಈಗ {told} ಬದಲು {pickup}ಕ್ಕೆ ಸಿದ್ಧವಾಗುತ್ತದೆ. "
                         "ಹೆಚ್ಚುವರಿ ಕಾಯುವಿಕೆಗೆ ಕ್ಷಮಿಸಿ.",
+        "ready": "ನಮಸ್ಕಾರ {customer}, ನಿಮ್ಮ {vehicle} ಸಿದ್ಧವಾಗಿದೆ. ನೀವು ಈಗಲೇ ಅದನ್ನು ತೆಗೆದುಕೊಂಡು ಹೋಗಬಹುದು.",
         "update_sooner": "ನಮಸ್ಕಾರ {customer}, ನಿಮ್ಮ {vehicle} ಕುರಿತು ಒಳ್ಳೆಯ ಸುದ್ದಿ: ಅದು ನಾವು ಹೇಳಿದ {told}ಕ್ಕಿಂತ ಮೊದಲೇ, "
                          "{pickup}ಕ್ಕೆ ಸಿದ್ಧವಾಗುತ್ತದೆ.",
         "declined_sooner": "ನಮಸ್ಕಾರ {customer}, ತಿಳಿಸಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು. {part} ಇಲ್ಲದೆ ನಿಮ್ಮ {vehicle} ನಾವು ಹೇಳಿದ {told}ಕ್ಕಿಂತ "
@@ -113,6 +123,7 @@ TEMPLATES: Dict[str, Dict[str, str]] = {
                      "பிக்அப் நேரத்தைச் சொல்வோம். தாமதத்திற்கு மன்னிக்கவும்.",
         "update_later": "வணக்கம் {customer}, உங்கள் {vehicle} பற்றிய புதுப்பிப்பு: அது இப்போது {told}க்கு பதிலாக {pickup}க்கு தயாராகும். "
                         "கூடுதல் காத்திருப்புக்கு மன்னிக்கவும்.",
+        "ready": "வணக்கம் {customer}, உங்கள் {vehicle} தயாராக உள்ளது. நீங்கள் இப்போதே அதை எடுத்துச் செல்லலாம்.",
         "update_sooner": "வணக்கம் {customer}, உங்கள் {vehicle} பற்றி நல்ல செய்தி: நாங்கள் சொன்ன {told}ஐ விட முன்னதாக, "
                          "{pickup}க்கே தயாராகிவிடும்.",
         "declined_sooner": "வணக்கம் {customer}, தெரிவித்ததற்கு நன்றி. {part} இல்லாமல் உங்கள் {vehicle} நாங்கள் சொன்ன {told}ஐ "
@@ -134,11 +145,25 @@ def part_name(category: str, lang: str) -> str:
 
 
 def split_yes(text: str) -> tuple:
-    """(body, asks_yes, part): the text without its closing "Reply YES to go ahead with the <part>." line."""
+    """(body, asks_yes, part): the text without its closing line asking for the OK (part only if the line names it)."""
     m = YES_RE.search(text or "")
     if not m:
         return (text or "").strip(), False, None
     return text[:m.start()].rstrip(), True, (m.group(1) or "").strip().lower() or None
+
+
+def consent_link(text: str) -> Optional[str]:
+    """The link after the closing "Tap the link to approve" line, if it has one."""
+    m = YES_RE.search(text or "")
+    return m.group(2) if m else None
+
+
+def with_link(text: str, link: str) -> str:
+    """A text that asks for the OK, with the customer's link after its closing line (once)."""
+    m = YES_RE.search(text or "")
+    if not m or m.group(2) or m.group(0).strip().lower().startswith("reply yes"):
+        return text
+    return f"{text[:m.start()].rstrip()} {yes_line('en', link)}"
 
 
 def facts(customer: str, vehicle: str, part: str, pickup: Optional[datetime], promised: Optional[datetime],
@@ -209,7 +234,10 @@ def versions(text_en: str, lang: str, f: Optional[Dict[str, Any]]) -> Optional[D
     m = LINK_RE.search(text_en or "")
     link = m.group(1) if m else None
     body, asks, named = split_yes(text_en[:m.start()] if m else text_en)
-    part = named or (f or {}).get("part") or "part"
+    ok_link = consent_link(text_en)
+    said = re.search(r"\bneeds a new ([^.,;]+?)[.,;]", body)
+    known = (f or {}).get("part")
+    part = named or (known if known and known != "part" else None) or (said.group(1).strip().lower() if said else "part")
     if lang == "en":
         local, by = body, "original"
     elif lang in LANGS:
@@ -223,7 +251,7 @@ def versions(text_en: str, lang: str, f: Optional[Dict[str, Any]]) -> Optional[D
     if not asks:
         return {"sms": local, "app": local, "by": by, "asks": False}
     p = part_name(part, lang)
-    return {"sms": f"{local} {YES_LINE[lang].format(part=p)}",
+    return {"sms": f"{local} {yes_line(lang, ok_link)}",
             "app": f"{local} {APP_LINE[lang].format(part=p, approve=APPROVE[lang])}", "by": by, "asks": True}
 
 

@@ -69,6 +69,9 @@ def send_message(payload: MessageIn, db: Session = Depends(get_db)):
     from replan.service import record_told, told_pickup
     from trust import translate
 
+    from workflow.links import customer_link
+
+    text = translate.with_link(text, customer_link(ro.id, db))  # "Tap the link to approve": the link goes in
     before = (told_pickup(ro.id, db) or {}).get("told")
     lang = translate.customer_lang(ro.id, db)
     m = Message(ro_id=ro.id, text=text, sent_at=clock.now(), lang=lang,
@@ -106,8 +109,12 @@ def preview_message(payload: PreviewIn, db: Session = Depends(get_db)):
     lang = translate.customer_lang(ro.id, db)
     if lang == "en":
         return {"lang": "en"}
+    from workflow.links import customer_link
+
+    link = customer_link(ro.id, db)
+    db.commit()  # the car's link is kept, so the preview shows the one that will be sent
     f = translate.message_facts(ro, payload.pickup_at, (told_pickup(ro.id, db) or {}).get("told"), db)
-    v = translate.versions(payload.text.strip(), lang, f)
+    v = translate.versions(translate.with_link(payload.text.strip(), link), lang, f)
     db.rollback()
     return {"lang": lang, "sms": v["sms"] if v else None, "by": v["by"] if v else None}
 

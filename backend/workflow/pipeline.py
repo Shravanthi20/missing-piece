@@ -19,6 +19,7 @@ act on its own.
 
 Every step is written to the decision log, including the rule that sent it to a person.
 """
+import threading
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -91,7 +92,19 @@ def available(store_id: int, part_no: str, db: Session) -> int:
 
 
 def run(stall_id: int, db: Session) -> Dict[str, Any]:
-    """Advance one stuck job as far as the rules allow. Safe to call again at any time."""
+    """Advance one stuck job as far as the rules allow. Safe to call again at any time: runs for the
+    same car wait their turn (workflow.locks), and each one starts from what the last one left."""
+    from workflow.locks import ro_lock
+
+    stall = db.query(Stall).filter(Stall.id == stall_id).first()
+    if stall is None:
+        return {"state": "nothing_to_do"}
+    with ro_lock(stall.ro_id):
+        db.expire_all()  # read what the run before this one committed
+        return _run(stall_id, db)
+
+
+def _run(stall_id: int, db: Session) -> Dict[str, Any]:
     from source.router import _picked_arrival, approve_plan, get_options
     from replan.service import knock_on
 
@@ -206,11 +219,21 @@ def run(stall_id: int, db: Session) -> Dict[str, Any]:
                   else "already-approved work")
     moved = "".join(f" {e['customer']}'s pickup moves {e['was']} → {e['now']}, still on time."
                     for e in shuffled)
-    audit(db, AGENT, "auto_approved",
-          {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id, "total": total},
-          f"Auto-approved: {agreed_how}, {ro.customer_name}'s car is ready {_fmt(out.pickup_at or pickup)}, promised {_fmt(ro.promised_at)}, "
-          "no other customer is later than promised and the delivery time is confirmed. The customer is texted "
-          "automatically: the car is still on time." + moved)
+    from trust.auto_text import already_told_on_time
+
+    texted = ("No new text: the customer already has this pickup time." if already_told_on_time(db, ro, out.pickup_at)
+              else "The customer is texted automatically: the car is still on time.")
+    why = (f"Auto-approved: {agreed_how}, {ro.customer_name}'s car is ready {_fmt(out.pickup_at or pickup)}, promised {_fmt(ro.promised_at)}, "
+           f"no other customer is later than promised and the delivery time is confirmed. {texted}" + moved)
+    # One approval entry, where the tap goes (before the part is reserved), with the agent's reasons
+    tap = (db.query(AuditLog).filter(AuditLog.action == "plan_approved", AuditLog.actor == AUTO_ACTOR)
+           .order_by(AuditLog.id.desc()).all())
+    tap = next((r for r in tap if (r.input or {}).get("plan_id") == plan.id), None)
+    if tap is not None:
+        tap.action, tap.actor, tap.reason = "auto_approved", AGENT, why
+        tap.input = {**(tap.input or {}), "total": total}
+    else:
+        audit(db, AGENT, "auto_approved", {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id, "total": total}, why)
     if out.pickup_at:
         from trust.auto_text import after_auto_approval
 
@@ -271,6 +294,13 @@ def _ask_store(db: Session, ro: RepairOrder, stall: Stall, plan: Plan, o: Dict[s
 
 def _ask_manager(db: Session, ro: RepairOrder, stall: Stall, plan: Plan, picks: List[Dict[str, Any]], reasons: List[str],
                  impact: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    # One card per job: two runs at once (a decision's follow-up and the "nobody on it" check) ask only once
+    db.query(Stall).filter(Stall.id == stall.id).with_for_update().first()
+    same = (db.query(ApprovalRequest).filter(ApprovalRequest.stall_id == stall.id, ApprovalRequest.kind == "plan",
+                                             ApprovalRequest.status == "pending").first())
+    if same is not None:
+        db.commit()
+        return {"state": "waiting_manager", "request": same.id}
     req = ApprovalRequest(
         kind="plan", status="pending", store_id=ro.store_id, ro_id=ro.id, plan_id=plan.id, stall_id=stall.id,
         part_no=picks[0]["part_no"] if picks else None, picks=[_pick_summary(o) for o in picks], reasons=reasons,
@@ -289,7 +319,10 @@ def _ask_manager(db: Session, ro: RepairOrder, stall: Stall, plan: Plan, picks: 
 def send_text(db: Session, ro: RepairOrder, text: str, actor: str, pickup_at: Optional[str] = None, how: str = "") -> Message:
     """Save a text to the customer (shown in their app as a notification; no real SMS in the demo)."""
     from replan.service import record_told
+    from trust.translate import with_link
+    from workflow.links import customer_link
 
+    text = with_link(text, customer_link(ro.id, db))
     m = Message(ro_id=ro.id, text=text, sent_at=clock.now())
     db.add(m)
     db.flush()
@@ -339,8 +372,42 @@ def ask_about_shelf(ro: RepairOrder, stall: Stall, db: Session) -> Optional[Appr
     return req
 
 
+_queued: set = set()  # stalls with a run waiting to start
+_queued_guard = threading.Lock()
+
+
 def run_in_background(stall_id: int) -> None:
-    """Background-task entry point: its own session, and never raises into the server."""
+    """Background-task entry point: its own session, and never raises into the server.
+
+    The run key is the stall: if a run for it is already waiting to start, this one is dropped,
+    because the waiting run reads the latest state when it starts. One event, one run."""
+    with _queued_guard:
+        if stall_id in _queued:
+            return
+        _queued.add(stall_id)
+    try:
+        _run_in_background(stall_id)
+    finally:
+        with _queued_guard:
+            _queued.discard(stall_id)
+
+
+def _run_in_background(stall_id: int) -> None:
+    from workflow.locks import ro_lock
+
+    with SessionLocal() as db:
+        stall = db.query(Stall).filter(Stall.id == stall_id).first()
+        if stall is None:
+            return
+        ro_id = stall.ro_id
+        db.rollback()
+    with ro_lock(ro_id):
+        with _queued_guard:
+            _queued.discard(stall_id)  # started: a new event from here on gets its own run
+        _run_locked(stall_id)
+
+
+def _run_locked(stall_id: int) -> None:
     with SessionLocal() as db:
         try:
             run(stall_id, db)

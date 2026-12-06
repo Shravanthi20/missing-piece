@@ -128,10 +128,10 @@ def my_jobs(user: User = Depends(current_user), db: Session = Depends(get_db)):
 
 
 @router.get("/tech/notices")
-def my_notices(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """Jobs a re-plan moved for this technician that they haven't confirmed yet (oldest first)."""
+def my_notices(seen: bool = False, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Jobs a re-plan moved for this technician that they haven't confirmed yet (oldest first); seen=1 adds today's confirmed ones."""
     require(user, "technician")
-    return notices.for_tech(user.tech_id, db)
+    return notices.for_tech(user.tech_id, db, seen=seen)
 
 
 class AckIn(BaseModel):
@@ -211,14 +211,23 @@ def report(payload: ReportIn, background: BackgroundTasks, user: User = Depends(
     ro = _ro(payload.ro_id, db)
     can_see_ro(user, ro)
     note = payload.note.strip()
-    texts = [f"Needs a new {p}." + (f" {note}" if note and i == 0 else "") for i, p in enumerate(payload.parts)]
-    if not texts:
-        if not note:
-            raise HTTPException(status_code=422, detail="Pick a part or write a note")
-        texts = [note]
+    if not payload.parts and not note:
+        raise HTTPException(status_code=422, detail="Pick a part or write a note")
+    from workflow.locks import ro_lock
+
     stall = None
-    for t in texts:
-        stall = post_note(NoteIn(ro_id=ro.id, note=t), db)
+    with ro_lock(ro.id):  # the booked-parts check can't post its own note for this car meanwhile
+        db.expire_all()
+        # A part already being found, held or on its way for this car (the booked-parts check may
+        # have started on it a moment ago) is not sourced a second time
+        in_hand = {p.get("category") for p in views.part_states(ro, db)["parts"]}
+        parts = [p for p in payload.parts if p not in in_hand]
+        if payload.parts and not parts:
+            return {"stall": None, "already_in_hand": payload.parts, **views.part_states(ro, db)}
+        texts = [f"Needs a new {p}." + (f" {note}" if note and i == 0 else "") for i, p in enumerate(parts)] or [note]
+        for t in texts:
+            stall = post_note(NoteIn(ro_id=ro.id, note=t), db)
+        db.commit()
     if stall and stall.status == "open" and stall.missing:
         background.add_task(pipeline.run_in_background, stall.id)
     elif stall and stall.status == "clear":
@@ -273,6 +282,124 @@ def part_here(payload: PartHereIn, user: User = Depends(current_user), db: Sessi
     return {"message": message, **views.part_states(ro, db)}
 
 
+class FittedIn(BaseModel):
+    ro_id: int
+    part_no: str
+    fitted: bool = True
+
+
+@router.post("/tech/fitted")
+def part_fitted(payload: FittedIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The technician ticks a part as fitted (or unticks a mistake). Only a part at the bay can be fitted."""
+    from models import AuditLog
+
+    require(user, "technician")
+    ro = _ro(payload.ro_id, db)
+    can_see_ro(user, ro)
+    part = next((p for p in views.with_booked(ro, views.part_states(ro, db), db)["parts"] if p["part_no"] == payload.part_no), None)
+    if part is None:
+        raise HTTPException(status_code=404, detail="That part isn't on this job")
+    if payload.fitted and part["state"] not in ("on_shelf", "delivered"):
+        raise HTTPException(status_code=409, detail="That part isn't at the bay yet")
+    if payload.fitted != part["fitted"]:
+        db.add(AuditLog(time=clock.now(), actor=user.name, action="part_fitted" if payload.fitted else "part_unfitted",
+                        input={"ro_id": ro.id, "part_no": payload.part_no, "at": clock.now().isoformat()},
+                        reason=f"{part['name']} {'fitted' if payload.fitted else 'not fitted after all'} on RO #{ro.id}"))
+        db.commit()
+    db.expire_all()
+    return views.with_booked(ro, views.part_states(ro, db), db)
+
+
+def _log_replan(db: Session, ro: RepairOrder, schedule: dict, cause: str) -> None:
+    """The re-plan a Done caused, in the log right after it: any text that follows has its cause."""
+    from trust.audit import AGENT, audit
+
+    changes = schedule.get("changes") or []
+    audit(db, AGENT, "bays_replanned", {"ro_id": ro.id, "store_id": ro.store_id, "changes": changes[:6]},
+          f"Re-planned after {cause}: " + (changes[0] if changes else "no other change to the day's plan"))
+
+
+class DoneIn(BaseModel):
+    ro_id: int
+    idx: int = 0
+    done: bool = True
+
+
+def _finish_on_plan(piece: dict, db: Session) -> None:
+    """Demo: the shop clock is simulated, so a job tapped Done ahead of its planned end moves the clock
+    to that end first. Nothing is ever ready before the plan says the work can be finished."""
+    if not settings.DEMO_MODE or not piece.get("end"):
+        return
+    end = datetime.fromisoformat(piece["end"]).replace(tzinfo=None)
+    ahead = (end - clock.now()).total_seconds()
+    if ahead > 0:
+        clock.set_offset(clock.offset_seconds() + ahead, db=db)
+
+
+@router.post("/tech/done")
+def job_done(payload: DoneIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """
+    The technician says their piece of this car's work is finished (or not, after all). The day is
+    re-planned from that: whoever does the next piece on the car, and their own next job, can start now.
+    """
+    from models import AuditLog
+    from replan.service import current, replan
+
+    require(user, "technician")
+    ro = _ro(payload.ro_id, db)
+    can_see_ro(user, ro)
+    # One "done" at a time per car: a double tap (or the tablet and the phone together) can't finish it twice
+    ro = db.query(RepairOrder).filter(RepairOrder.id == ro.id).with_for_update().first()
+    piece = next((j for j in current(ro.store_id, db)["jobs"]
+                  if j["ro_id"] == ro.id and j.get("idx", 0) == payload.idx and j.get("tech_id") == user.tech_id), None)
+    did = views.done_pieces(ro.id, db).get(payload.idx)
+    if piece is None and did and did.get("tech_id") == user.tech_id:
+        piece = did  # finished already (the car may be off the plan, ready for pickup)
+    if piece is None:
+        raise HTTPException(status_code=404, detail="That job isn't yours on today's plan")
+    tech = user.name
+    what = ro.job_type if payload.idx == 0 else (piece.get("label") or "repair").lower()
+    changed = payload.done != bool(views.done_pieces(ro.id, db).get(payload.idx))
+    if changed and payload.done:
+        _finish_on_plan(piece, db)
+    if changed:
+        db.add(AuditLog(time=clock.now(), actor=tech, action="job_done" if payload.done else "job_undone",
+                        input={"ro_id": ro.id, "idx": payload.idx, "at": clock.now().isoformat(), "tech_id": user.tech_id,
+                               "label": piece.get("label"), "bay": piece.get("bay"), "start": piece.get("start")},
+                        reason=f"{tech} {'finished' if payload.done else 'is still on'} the {what} on RO #{ro.id}"))
+        db.flush()
+    # Checked on every "done", not only the first: a car whose work is all finished is never left in its bay
+    finished_car = False
+    if payload.done and ro.status != "completed":
+        plan = current(ro.store_id, db)
+        done = views.done_pieces(ro.id, db)
+        rest = [j for j in plan["jobs"] if j["ro_id"] == ro.id and j.get("idx", 0) not in done]
+        pending = any(w["ro_id"] == ro.id for w in plan.get("waiting", []) + plan.get("unscheduled", []))
+        finished_car = not rest and not pending
+    if finished_car:
+        # The last piece of the car's work: it's ready, leaves its bay, and the customer hears now
+        from trust.auto_text import car_ready
+
+        ro.status = "completed"
+        line = f"{tech} finished the {what} on {ro.customer_name}'s car. It's ready for pickup."
+        schedule = replan(ro.store_id, "job_done", db, commit=False, note=line, focus_ro=ro.id,
+                          free_tech=user.tech_id if payload.done else None)
+        _log_replan(db, ro, schedule, f"{tech} finished the {what}")
+        car_ready(db, ro)
+        db.commit()
+    elif changed:
+        if not payload.done and ro.status == "completed":
+            ro.status = "in_progress"  # not finished after all: back in its bay
+        line = (f"{tech} finished the {what} on {ro.customer_name}'s car." if payload.done
+                else f"{tech} is still on the {what} on {ro.customer_name}'s car.")
+        schedule = replan(ro.store_id, "job_done", db, commit=False, note=line, focus_ro=ro.id,
+                          free_tech=user.tech_id if payload.done else None)
+        _log_replan(db, ro, schedule, f"{tech} finished the {what}" if payload.done else f"{tech} is still on the {what}")
+        db.commit()
+    db.expire_all()
+    return views.tech_jobs(user.tech_id, db)
+
+
 class VoiceIn(BaseModel):
     ro_id: int
     audio_b64: str = Field(default="", max_length=4_200_000)  # base64 of the recorded clip (webm/ogg/wav)
@@ -314,11 +441,11 @@ def voice_note(payload: VoiceIn, user: User = Depends(current_user), db: Session
             heard["english"] = payload.text.strip()
     else:
         raise HTTPException(status_code=422, detail="Say or type which parts the car needs")
-    parts, read_by = voice.read_parts(heard["english"], heard["transcript"], cat)
+    parts, read_by, reader = voice.read_parts(heard["english"], heard["transcript"], cat)
     already = set(views.reported_categories(ro, db))
     for p in parts:
         p["already"] = p["category"] in already
-    return {**heard, "parts": parts, "read_by": read_by, "catalogue": cat}
+    return {**heard, "parts": parts, "read_by": read_by, "reader": reader, "catalogue": cat}
 
 
 # ------------------------------------------------------------------ manager
@@ -575,6 +702,34 @@ def manager_call(ro_id: int, payload: TextIn, user: User = Depends(current_user)
     return views.car_status(ro, db)
 
 
+@router.post("/manager/ro/{ro_id}/handed-over")
+def manager_handed_over(ro_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The customer has the car back (collected, or delivered home). Only a finished car can be handed over."""
+    from models import AppState
+
+    require(user, "manager")
+    ro = _ro(ro_id, db)
+    can_see_ro(user, ro)
+    if ro.status != "completed":
+        raise HTTPException(status_code=409, detail="The work on this car isn't finished yet")
+    if views.handed_over(ro.id, db) is None:
+        db.add(AppState(key=f"handed_over:{ro.id}", value=clock.now().isoformat()))
+        ready = views.ready_at(ro, db)
+        late = int((ready - ro.promised_at).total_seconds() // 60) if ready and ro.promised_at else None
+        audit(db, user.name, "car_handed_over",
+              {"ro_id": ro.id, "store_id": ro.store_id, "ready_at": ready.isoformat() if ready else None,
+               "promised_at": ro.promised_at.isoformat() if ro.promised_at else None, "late_minutes": max(0, late or 0)},
+              f"Handed {ro.customer_name}'s car back"
+              + (f". It was ready at {_t(ready)}, " + ("on its promised time" if late <= 0 else f"{late} min after")
+                 + f" ({_t(ro.promised_at)})" if late is not None else ""))
+        db.commit()
+    return views.car_status(ro, db)
+
+
+def _t(d) -> str:
+    return d.strftime("%I:%M %p").lstrip("0")
+
+
 @router.post("/manager/ro/{ro_id}/adjust")
 def manager_adjust(ro_id: int, payload: AdjustIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Change what the customer pays. Every change needs a reason and is logged."""
@@ -670,7 +825,7 @@ def my_car(lang: str = Query("en", pattern="^(en|hi|kn|ta)$"), user: User = Depe
 
 @router.post("/me/approve-repair")
 def my_approve_repair(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """The customer agrees to the found repair in the app (the SMS asks them to reply YES)."""
+    """The customer agrees to the found repair in the app (the SMS links here)."""
     from trust import translate
 
     from trust.deferred import declined
@@ -785,11 +940,30 @@ class VerifyIn(BaseModel):
     razorpay_signature: str
 
 
+PAY_METHODS = {"upi": "UPI", "netbanking": "netbanking", "card": "card", "wallet": "wallet", "emi": "EMI", "paylater": "pay later"}
+
+
+def _method_of(payment_id: str) -> Optional[str]:
+    """How the customer paid (upi, netbanking, card…), from Razorpay. None if it can't be asked."""
+    try:
+        resp = httpx.get(f"https://api.razorpay.com/v1/payments/{payment_id}",
+                         auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET), timeout=6)
+        if getattr(resp, "status_code", 200) >= 400:
+            return None
+        method = resp.json().get("method")
+        return method if isinstance(method, str) else None
+    except Exception:  # noqa: BLE001 - the payment is recorded either way; only the method is missing
+        return None
+
+
 def _mark_paid(db: Session, ro: RepairOrder, pay: Payment, payment_id: str, by: str) -> None:
     pay.status, pay.provider_payment_id, pay.paid_at = "paid", payment_id, clock.now()
+    method = _method_of(payment_id)
+    how = PAY_METHODS.get(method or "", method)
     _chat(db, ro, "system", "Payments", f"Payment of ₹{pay.amount_paise / 100:,.2f} received. Thank you!")
-    audit(db, by, "payment_received", {"ro_id": ro.id, "store_id": ro.store_id, "amount": pay.amount_paise / 100, "payment_id": payment_id},
-          f"{ro.customer_name} paid ₹{pay.amount_paise / 100:,.2f} (Razorpay test mode)")
+    audit(db, by, "payment_received", {"ro_id": ro.id, "store_id": ro.store_id, "amount": pay.amount_paise / 100,
+                                       "payment_id": payment_id, "method": method},
+          f"Paid ₹{pay.amount_paise / 100:,.2f}" + (f" by {how}" if how else "") + f" (test mode) · {payment_id}")
 
 
 def _reconcile(ro: RepairOrder, db: Session, by: str) -> int:
@@ -854,13 +1028,41 @@ def create_order(user: User = Depends(current_user), db: Session = Depends(get_d
             "customer": ro.customer_name}
 
 
+class PayFailIn(BaseModel):
+    order_id: Optional[str] = None
+    reason: str = ""
+    cancelled: bool = False  # closed the checkout without paying, rather than a payment that failed
+
+
+@router.post("/payments/failed")
+def payment_failed(payload: PayFailIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """A payment that didn't go through, or a checkout closed without paying: logged, the bill stays unpaid."""
+    ro = _my_ro(user, db)
+    if payload.order_id and not db.query(Payment).filter(Payment.provider_order_id == payload.order_id, Payment.ro_id == ro.id).first():
+        # A checkout left open from before a demo reset: it belongs to a day that no longer exists
+        return views.car_status(ro, db)
+    _reconcile(ro, db, user.name)  # it may have gone through after all (a bank page in another window)
+    b = bill(ro, db)
+    if b["paid"]:
+        return views.car_status(ro, db)
+    reason = payload.reason.strip()[:160]
+    audit(db, user.name, "payment_cancelled" if payload.cancelled else "payment_failed",
+          {"ro_id": ro.id, "store_id": ro.store_id, "amount": b["due"], "order_id": payload.order_id, "reason": reason},
+          (f"Closed the checkout without paying ₹{b['due']:,.2f}" if payload.cancelled
+           else f"Payment of ₹{b['due']:,.2f} didn't go through" + (f": {reason}" if reason else ""))
+          + ". The bill is still unpaid (test mode)")
+    db.commit()
+    return views.car_status(ro, db)
+
+
 @router.post("/payments/verify")
 def verify_payment(payload: VerifyIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Check Razorpay's signature (HMAC-SHA256 of order_id|payment_id with the key secret) before marking it paid."""
     ro = _my_ro(user, db)
     pay = db.query(Payment).filter(Payment.provider_order_id == payload.razorpay_order_id, Payment.ro_id == ro.id).first()
     if pay is None:
-        raise HTTPException(status_code=404, detail="Unknown payment order")
+        # Usually a checkout opened before a demo reset and finished after it
+        raise HTTPException(status_code=409, detail="That checkout was opened before the demo was reset. Tap Pay to start a new one.")
     expected = hmac.new(settings.RAZORPAY_KEY_SECRET.encode(), f"{payload.razorpay_order_id}|{payload.razorpay_payment_id}".encode(),
                         hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, payload.razorpay_signature):

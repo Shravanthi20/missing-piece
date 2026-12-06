@@ -3,18 +3,13 @@ Texts the agent sends on its own, from fixed templates. Only news that is safe w
 reading it first: nothing that delays the car or asks the customer to agree or pay.
 
   - After the agent approves a fix alone: the part is on its way and the car is still on time.
-  - After any re-plan: a car that will be ready earlier than the customer was texted. Held while
-    another job at the store is stuck and its part is still being found: the time that job freed
-    is only on loan until its fix is decided, and texting "earlier" now could mean taking it back
-    a minute later. The re-plan after that decision texts whoever is still earlier.
+  - The technician presses Done and every part is fitted: the car is ready.
+  - A customer who just declined a repair: the earlier time, straight away (it answers their own tap).
+  - The ready time they were last told moved later (even if still inside the promise): one text with
+    the new time, which becomes what they were told, so the same slip is never texted twice.
 
-    Not every small reshuffle is texted. Bay and technician moves come in bursts (a no-show, then a
-    walk-in, then a hand-over), so an earlier pickup is queued, not sent: the queue waits until that
-    car's time has been still for PICKUP_TEXT_SETTLE_SECONDS (90 s), then sends ONE text with the
-    latest time, and only if it is still at least PICKUP_TEXT_MIN_CHANGE_MINUTES (15) earlier than
-    what the customer was told. A time that moves back in the meantime is never texted.
-    flush_pickup_texts() runs every 15 seconds. (A customer who just declined a repair hears back
-    straight away: that text answers their own tap, it isn't a reshuffle.)
+A pickup that moves earlier because of another car is not texted here: the manager gets an alert
+with a Text button and decides.
 
 Each is saved like a manager's text (English plus the customer's language, see trust/translate.py),
 remembered as what the customer was told, and logged as sent automatically.
@@ -56,8 +51,69 @@ def send(db, ro: RepairOrder, text: str, pickup_at: Optional[str], how: str,
     return m
 
 
-def after_auto_approval(db, ro: RepairOrder, part: str, arrival: Optional[datetime], pickup: datetime) -> Message:
+def car_ready(db, ro: RepairOrder) -> Optional[Message]:
+    """Every piece of the work is finished: tell the customer straight away, no person needed (once)."""
+    from trust.customer_text import ready_text
+    from workflow.views import vehicle_label
+
+    last = db.query(Message).filter(Message.ro_id == ro.id).order_by(Message.id.desc()).first()
+    if last is not None and (last.facts or {}).get("kind") == "ready":
+        return None  # already told it's ready (a second tap, or two screens at once)
+
+    queued = _pending(db).get(ro.id)
+    if queued is not None:
+        db.delete(queued)  # an "earlier pickup" text would only be overtaken by this one
+    return send(db, ro, ready_text(ro.customer_name, vehicle_label(ro, db)), clock.now().isoformat(),
+                "sent automatically: the work is finished", kind="ready")
+
+
+def already_told_on_time(db, ro: RepairOrder, pickup: Optional[datetime]) -> bool:
+    """The last text was already "still on time" with this same pickup: another one would say nothing new."""
+    from replan.service import pickup_words, told_pickup
+
+    if pickup is None:
+        return False
+    last = db.query(Message).filter(Message.ro_id == ro.id).order_by(Message.id.desc()).first()
+    if last is None or (last.facts or {}).get("kind") != "on_time":
+        return False
+    return (told_pickup(ro.id, db) or {}).get("told") == pickup_words(pickup.isoformat(), clock.now().date())
+
+
+def text_if_later(db, ro: RepairOrder, pickup_iso: Optional[str], why: str = "") -> Optional[Message]:
+    """The ready time the customer was last told moved later: text them once with the new time.
+    Not while the car's part is still being found, nor while they have a found repair to decide on
+    (the manager's text with both times covers that)."""
+    from replan.service import told_pickup
+    from trust.customer_text import update_text
+    from workflow.views import _asking, vehicle_label
+
+    if not pickup_iso or ro.status == "completed":
+        return None
+    told = (told_pickup(ro.id, db) or {}).get("told")
+    if not told or told == "not today":
+        return None
+    today = clock.now().date()
+    was, new = _told_at(told, today), datetime.fromisoformat(pickup_iso)
+    if was is None or new <= was:
+        return None
+    if ro.id in _being_sourced(ro.store_id, today, db) or _asking(ro, db):
+        return None
+    text = update_text(ro.customer_name, vehicle_label(ro, db), new, told)
+    return send(db, ro, text, pickup_iso, "sent automatically: the time they were told moved later",
+                kind="update_later", told=told,
+                reason=f"Told {ro.customer_name} the new ready time, {new.strftime('%I:%M %p').lstrip('0')} instead of {told}"
+                       + (f": {why}" if why else "") + f". Sent: \"{text}\"")
+
+
+def after_auto_approval(db, ro: RepairOrder, part: str, arrival: Optional[datetime], pickup: datetime) -> Optional[Message]:
+    from replan.service import told_pickup
     from trust.customer_text import on_time_text
+
+    if already_told_on_time(db, ro, pickup):
+        return None
+    if (told_pickup(ro.id, db) or {}).get("told"):
+        # Already told a time: only a later one is news (a new source that keeps the time says nothing new)
+        return text_if_later(db, ro, pickup.isoformat(), f"the agent found the {part} elsewhere")
     from workflow.views import vehicle_label
 
     text = on_time_text(ro.customer_name, vehicle_label(ro, db), part, arrival, pickup)
@@ -105,15 +161,14 @@ def _pending(db) -> Dict[int, AppState]:
 
 def good_news(schedule: Dict[str, Any], db) -> int:
     """
-    After a re-plan: answer a customer who just declined a repair straight away; queue the good
-    news for everyone else whose car is now earlier (flush_pickup_texts sends it once it settles).
+    After a re-plan: answer a customer who just declined a repair straight away. Anyone else whose
+    car is now earlier is not texted here: the manager sees an alert with a Text button.
     """
     from replan.service import told_pickup
     from trust.customer_text import declined_text
     from trust.deferred import declined
 
     today = datetime.fromisoformat(schedule["now"]).date()
-    at = clock.now()
     waiting = _pending(db)
     sent = 0
     for ro_id, iso in (schedule.get("pickups") or {}).items():
@@ -139,14 +194,15 @@ def good_news(schedule: Dict[str, Any], db) -> int:
                 db.delete(row)
             sent += 1
             continue
-        if row is None:
-            db.add(AppState(key=f"{_PENDING}{rid}", value=json.dumps(
-                {"iso": iso, "store_id": ro.store_id, "first_at": at.isoformat(), "last_at": at.isoformat(), "moves": 1})))
-        else:
-            p = json.loads(row.value)
-            if p["iso"] != iso:  # this car moved again: wait for it to settle
-                p.update(iso=iso, last_at=at.isoformat(), moves=p.get("moves", 1) + 1)
-                row.value = json.dumps(p)
+        if row is not None:
+            db.delete(row)  # an earlier pickup caused by another car is the manager's text (alert + Text button)
+    # A ready time that moved later than what the customer was told: one text with the new time.
+    # Not on the manager's overtime / tomorrow choice: her own text with the new time goes out from that.
+    manager_texts = schedule.get("reason") in ("overtime approved", "booked for tomorrow")
+    for ro_id, iso in ({} if manager_texts else (schedule.get("pickups") or {})).items():
+        ro = db.query(RepairOrder).filter(RepairOrder.id == int(ro_id)).first()
+        if ro is not None and text_if_later(db, ro, iso, schedule.get("note") or ""):
+            sent += 1
     db.flush()
     return sent
 

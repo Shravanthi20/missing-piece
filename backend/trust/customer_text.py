@@ -3,7 +3,7 @@ The text to the customer about a new pickup time.
 
 The language model drafts it from the facts (old and new pickup time, the part, the car).
 It is used only if it keeps every time exactly as given, mentions the new time and asks the
-customer to reply YES; otherwise, or with the AI off, a fixed template is used.
+customer to approve (the closing CONSENT line); otherwise, or with the AI off, a fixed template is used.
 """
 import re
 from datetime import datetime
@@ -12,6 +12,8 @@ from typing import Optional, Tuple
 from llm import call_llm
 
 MAX_WORDS = 60
+# The closing line of a text that needs the customer's OK; the link to the app is added when it is sent
+CONSENT = "Tap the link to approve, or choose Not now."
 TIME_RE = re.compile(r"\b(\d{1,2}:\d{2})\s?([AaPp])\.?[Mm]\.?")
 
 
@@ -25,7 +27,7 @@ def template_text(customer: str, vehicle: str, part: str, pickup: datetime, prom
         f"Hi {customer}, while working on your {vehicle} we found it also needs a new {part}. "
         f"We can have one here today, and your car will be ready at {_fmt(pickup)}"
         + (f" instead of {_fmt(promised)}. Sorry for the delay" if late else "")
-        + f". Reply YES to go ahead with the {part}."
+        + f". {CONSENT}"
     )
 
 
@@ -41,7 +43,7 @@ def tomorrow_text(customer: str, vehicle: str, part: str, ready: datetime) -> st
     return (
         f"Hi {customer}, while working on your {vehicle} we found it also needs a new {part}. We've ordered it, "
         f"and your car will be ready tomorrow at {_fmt(ready)}. We're sorry for the delay. "
-        f"Reply YES to go ahead with the {part}."
+        f"{CONSENT}"
     )
 
 
@@ -53,7 +55,7 @@ def not_today_text(customer: str, vehicle: str, part: str) -> str:
     return (
         f"Hi {customer}, while working on your {vehicle} we found it also needs a new {part}. We've ordered it, "
         f"but your car won't be ready today. We'll call you first thing tomorrow with a pickup time, and we're sorry "
-        f"for the delay. Reply YES to go ahead with the {part}."
+        f"for the delay. {CONSENT}"
     )
 
 
@@ -62,7 +64,7 @@ def _times_in(text: str) -> set:
 
 
 def text_ok(text: str, pickup: datetime, promised: datetime) -> bool:
-    if not text or len(text.split()) > MAX_WORDS or "YES" not in text:
+    if not text or len(text.split()) > MAX_WORDS or not text.rstrip().endswith(CONSENT):
         return False
     allowed = {_fmt(pickup), _fmt(promised)}
     found = _times_in(text)
@@ -79,7 +81,7 @@ def draft_text(
         f"Customer: {customer}. Car: {vehicle}. During a booked repair the technician found the car also needs "
         f"a new {part}; we can have the part here today (it is set aside, not yet sent, until the customer agrees; do not say it is on its way or ordered). New pickup time if she agrees: {_fmt(pickup)}. "
         + (f"Originally promised: {_fmt(promised)}; apologise briefly for the delay. " if late else "It is still on time. ")
-        + f"Write the times exactly as given. End with: Reply YES to go ahead with the {part}. No emojis, no sign-off."
+        + f"Write the times exactly as given. End with exactly: {CONSENT} No emojis, no sign-off."
     )
     text = call_llm(prompt)
     if text:
@@ -89,10 +91,15 @@ def draft_text(
     return template_text(customer, vehicle, part, pickup, promised), "template"
 
 
+def ready_text(customer: str, vehicle: str) -> str:
+    """The work is finished: the car can be picked up."""
+    return f"Hi {customer}, your {vehicle} is ready. You can pick it up now."
+
+
 def update_text(customer: str, vehicle: str, pickup: datetime, told: str) -> str:
     """
     A later text, when the customer was already told a time: only what changed. The part was
-    already explained and agreed, so it isn't announced again and no YES is asked for.
+    already explained and agreed, so it isn't announced again and no OK is asked for.
     """
     new = _fmt(pickup)
     told_dt = None

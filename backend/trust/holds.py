@@ -96,10 +96,14 @@ def is_held(plan: Optional[Plan]) -> bool:
 
 
 def hold_line(c: Dict[str, Any], customer: str) -> str:
-    """The log line for one held part."""
+    """The log line for one held part. No clock time: the courier only leaves once the customer says yes."""
+    from source.options import _hours
+
+    eta = c.get("eta_hours")
+    after = f" It arrives about {_hours(eta).replace('about ', '')} after {customer} approves." if eta else ""
     if c.get("source_type") == "sister_store":
-        return f"Held at {c['source']}, not shipped: {c['part_no']}, {inr(c['total'])}. Waiting for {customer} to approve"
-    return f"{c['source']}: order not placed yet ({c['part_no']}, {inr(c['total'])}). Waiting for {customer} to approve"
+        return f"Held at {c['source']}, not shipped: {c['part_no']}, {inr(c['total'])}. Waiting for {customer} to approve.{after}"
+    return f"{c['source']}: order not placed yet ({c['part_no']}, {inr(c['total'])}). Waiting for {customer} to approve.{after}"
 
 
 def confirm(ro: RepairOrder, db, by: str) -> Optional[str]:

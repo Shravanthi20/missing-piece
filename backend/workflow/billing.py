@@ -78,6 +78,13 @@ def bill(ro: RepairOrder, db: Session) -> Dict[str, Any]:
     paid_amount = round(sum(p.amount_paise for p in payments) / 100, 2)
     due = round(max(0.0, total - paid_amount), 2)
     last = payments[-1] if payments else None
+    method = None
+    if last:
+        from models import AuditLog
+
+        for row in db.query(AuditLog).filter(AuditLog.action == "payment_received").all():
+            if (row.input or {}).get("payment_id") == last.provider_payment_id:
+                method = (row.input or {}).get("method")
     return {
         "ro_id": ro.id,
         "currency": settings.BILL_CURRENCY,
@@ -93,4 +100,5 @@ def bill(ro: RepairOrder, db: Session) -> Dict[str, Any]:
         "paid": bool(payments) and due == 0,
         "paid_at": last.paid_at.isoformat() if last and last.paid_at else None,
         "payment_id": last.provider_payment_id if last else None,
+        "payment_method": method,
     }

@@ -49,10 +49,10 @@ def dropped_by(ro_id: int, db: Session) -> Set[int]:
 
 
 def _open_jobs(tech_id: int, db: Session) -> List[RepairOrder]:
-    return (db.query(RepairOrder)
-            .filter(RepairOrder.tech_id == tech_id, RepairOrder.scheduled_date == clock.now().date(),
-                    RepairOrder.status != "completed")
-            .order_by(RepairOrder.promised_at).all())
+    """Their cars today as the live plan has them (the same list as their app)."""
+    from workflow.views import plan_jobs
+
+    return [ro for ro, _ in plan_jobs(tech_id, db)]
 
 
 def _fallback(ro: RepairOrder, db: Session) -> Optional[Technician]:

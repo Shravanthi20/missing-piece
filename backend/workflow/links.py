@@ -39,6 +39,31 @@ def ro_for(token: str, db: Session) -> Optional[int]:
     return _get(f"link:{token}", db) if token else None
 
 
+_public_origin: Optional[str] = None  # the address the app was last opened at, if not this computer
+
+
+def _local(url: str) -> bool:
+    host = url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
+    # A name without a dot ("localhost", a machine name, the test client's "testserver") isn't public
+    return host in ("127.0.0.1", "0.0.0.0", "::1", "[::1]") or "." not in host or host.startswith(("192.168.", "10."))
+
+
+def saw_request(origin: Optional[str], host: Optional[str], proto: Optional[str]) -> None:
+    """Remember the public address (a tunnel) the app is being used through, from a request's headers."""
+    global _public_origin
+    url = origin or (f"{(proto or 'https').split(',')[0].strip()}://{host}" if host else None)
+    if url and url != "null" and not _local(url):
+        _public_origin = url.rstrip("/")
+
+
+def app_url() -> str:
+    """APP_URL if it is set to a public address; else the public address the app was opened at;
+    else APP_URL (localhost), so a text never carries a link only this computer can open."""
+    if not _local(settings.APP_URL) or not _public_origin:
+        return settings.APP_URL.rstrip("/")
+    return _public_origin
+
+
 def customer_link(ro_id: int, db: Session) -> str:
     """The address in texts. Set APP_URL to the public address (e.g. the tunnel) for the demo."""
-    return f"{settings.APP_URL.rstrip('/')}/#/c/{token_for(ro_id, db)}"
+    return f"{app_url()}/#/c/{token_for(ro_id, db)}"

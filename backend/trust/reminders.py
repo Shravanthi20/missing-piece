@@ -1,7 +1,7 @@
 """
 Chasing a customer who hasn't approved the extra repair. The bay waits on their OK, so:
 
-  - APPROVAL_NUDGE_MINUTES after the text that asks them (Reply YES / tap Approve) with no answer,
+  - APPROVAL_NUDGE_MINUTES after the text that asks them (tap the link / tap Approve) with no answer,
     the agent sends one reminder (a template, in their language);
   - APPROVAL_CALL_MINUTES after that text, the store manager gets a call task (shown with the
     other customers who need a person). It closes by itself when the customer approves.
@@ -82,7 +82,7 @@ def check(db, store_id: Optional[int] = None) -> List[str]:
         if st.get("message_id") != asked.id:
             st = {"message_id": asked.id}
         waited = now - asked.sent_at
-        part = split_yes(asked.text)[2] or "part"
+        part = split_yes(asked.text)[2] or (asked.facts or {}).get("part") or "part"
         if not st.get("nudged_at") and waited >= timedelta(minutes=settings.APPROVAL_NUDGE_MINUTES):
             text = nudge_text(ro.customer_name, vehicle_label(ro, db), part, approve_link(ro.id, db))
             auto_text.send(db, ro, text, None, "", kind="nudge", action="customer_nudged",
@@ -135,6 +135,9 @@ def unattended(db, store_id: Optional[int] = None) -> List[str]:
         if db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == stall.ro_id, ApprovalRequest.status == "pending",
                                             ApprovalRequest.kind != "new_work").first():
             continue
+        if db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == stall.ro_id, ApprovalRequest.decided_at.isnot(None),
+                                            ApprovalRequest.decided_at > settling).first():
+            continue  # a person just decided: the agent's own follow-up run is still going
         covered = set()
         for plan in db.query(Plan).filter(Plan.ro_id == stall.ro_id, Plan.status == "approved",
                                           Plan.created_at >= stall.created_at).all():

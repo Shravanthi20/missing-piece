@@ -120,6 +120,52 @@ def _searching(ro: RepairOrder, stall: Stall, db: Session) -> bool:
     return not rejected and not any((a.input or {}).get("stall_id") == stall.id for a in stopped)
 
 
+def source_phone(option: Dict[str, Any]) -> Optional[str]:
+    """A demo phone number for where a part comes from, fixed per sister store or supplier."""
+    sid = option.get("source_id")
+    if sid is None:
+        return None
+    return f"+91 80 {'4150' if option.get('source_type') == 'sister_store' else '4290'} {int(sid):04d}"
+
+
+FIT_ACTIONS = ("part_fitted", "part_unfitted")
+
+
+DONE_ACTIONS = ("job_done", "job_undone")
+
+
+def done_pieces(ro_id: int, db: Session) -> Dict[int, Dict[str, Any]]:
+    """Pieces of this car's work a technician said are finished: idx -> {at, by} (the last say wins)."""
+    from models import AuditLog
+
+    out: Dict[int, Dict[str, Any]] = {}
+    rows = (db.query(AuditLog).filter(AuditLog.action.in_(DONE_ACTIONS), AuditLog.input["ro_id"].as_integer() == ro_id)
+            .order_by(AuditLog.id).all())
+    for r in rows:
+        idx = int((r.input or {}).get("idx", 0))
+        if r.action == "job_done":
+            out[idx] = {**(r.input or {}), "at": (r.input or {}).get("at"), "by": r.actor}
+        else:
+            out.pop(idx, None)
+    return out
+
+
+def fitted(ro_id: int, db: Session) -> Dict[str, Dict[str, Any]]:
+    """Parts the technician has ticked as fitted on this job: part_no -> {at, by} (the last tick wins)."""
+    from models import AuditLog
+
+    out: Dict[str, Dict[str, Any]] = {}
+    rows = (db.query(AuditLog).filter(AuditLog.action.in_(FIT_ACTIONS), AuditLog.input["ro_id"].as_integer() == ro_id)
+            .order_by(AuditLog.id).all())
+    for r in rows:
+        part_no = (r.input or {}).get("part_no")
+        if r.action == "part_fitted":
+            out[part_no] = {"at": (r.input or {}).get("at"), "by": r.actor}
+        else:
+            out.pop(part_no, None)
+    return out
+
+
 def part_states(ro: RepairOrder, db: Session) -> Dict[str, Any]:
     """Every part the job is waiting on, with where it stands: finding, waiting for a manager, coming."""
     stall = _latest_stall(ro.id, db)
@@ -145,7 +191,7 @@ def part_states(ro: RepairOrder, db: Session) -> Dict[str, Any]:
                           "state": "held" if on_hold else "delivered" if c.get("arrived_at") else "coming",
                           "waiting_for": ro.customer_name if on_hold else None,
                           "waiting_minutes": waiting_minutes(plan) if on_hold else None,
-                          "source": c["source"], "arrives_at": c.get("arrives_at"),
+                          "source": c["source"], "source_phone": source_phone(c), "arrives_at": c.get("arrives_at"), "eta_hours": c.get("eta_hours"),
                           "delivered_to": c.get("delivered_to"), "arrived_at": c.get("arrived_at"),
                           "approved_by": (plan.chosen_option or {}).get("approved_by", "")})
         stage = ("waiting_customer" if on_hold else
@@ -189,8 +235,12 @@ def part_states(ro: RepairOrder, db: Session) -> Dict[str, Any]:
             parts.append({"part_no": p, "name": part_name(p, db), "state": "no_source", "follow_up": follow_up})
         stage = "no_source"
     cats = {p.part_no: p.category for p in db.query(Part).filter(Part.part_no.in_([x["part_no"] for x in parts + held])).all()} if parts or held else {}
+    done = fitted(ro.id, db)
     for x in parts + held:
         x["category"] = cats.get(x["part_no"], "")
+        x["fitted"] = x["part_no"] in done
+        x["fitted_at"] = done.get(x["part_no"], {}).get("at")
+        x["fitted_by"] = done.get(x["part_no"], {}).get("by")
     if problem:
         problem = {**problem, "category": _category(problem["part_no"], db)}
     return {"stage": stage, "parts": parts + held, "stall_id": stall.id, "problem": problem,
@@ -199,15 +249,103 @@ def part_states(ro: RepairOrder, db: Session) -> Dict[str, Any]:
 
 # ---------------------------------------------------------------- technician
 
-def tech_jobs(tech_id: int, db: Session) -> List[Dict[str, Any]]:
-    today = clock.now().date()
-    ros = (db.query(RepairOrder).filter(RepairOrder.tech_id == tech_id, RepairOrder.scheduled_date == today,
-                                        RepairOrder.status != "completed")
-           .order_by(RepairOrder.promised_at).all())
+def plan_jobs(tech_id: int, db: Session, finished: bool = False) -> List[Any]:
+    """
+    The technician's repair orders today as the live plan has them, with their placed jobs:
+    [(ro, [plan job, ...])]. A car whose jobs the plan gives to someone else is not theirs any
+    more, even if the booking still names them; a car the plan hasn't placed (waiting for a part)
+    stays with whoever it is booked to. With finished, cars this technician finished today (ready
+    for pickup, so off the plan) are listed too, with the pieces they did.
+    """
+    from models import Technician
+
+    tech = db.query(Technician).filter(Technician.id == tech_id).first()
+    if tech is None:
+        return []
+    q = db.query(RepairOrder).filter(RepairOrder.store_id == tech.store_id, RepairOrder.scheduled_date == clock.now().date())
+    if not finished:
+        q = q.filter(RepairOrder.status != "completed")
+    ros = q.order_by(RepairOrder.promised_at).all()
+    from replan.service import current
+
+    placed: Dict[int, List[Dict[str, Any]]] = {}
+    for j in current(tech.store_id, db).get("jobs", []):  # the live plan (saved as booked if nobody re-planned yet)
+        placed.setdefault(j["ro_id"], []).append(j)
     out = []
     for ro in ros:
-        out.append({**ro_card(ro, db), **part_states(ro, db), "catalogue": catalogue(ro, db)})
+        if ro.status == "completed":
+            did = sorted(({"idx": i, "label": d.get("label"), "state": "done", "bay": d.get("bay"), "tech_id": tech_id,
+                           "start": d.get("start") or d["at"], "end": d["at"], "done_at": d["at"]}
+                          for i, d in done_pieces(ro.id, db).items() if d.get("tech_id") == tech_id), key=lambda j: j["start"])
+            if did:
+                out.append((ro, did))
+            continue
+        js = placed.get(ro.id)
+        mine = sorted((j for j in js if j.get("tech_id") == tech_id), key=lambda j: j["start"]) if js else []
+        if (js and not mine) or (not js and ro.tech_id != tech_id):
+            continue
+        out.append((ro, mine))
     return out
+
+
+def booked_parts(ro: RepairOrder, db: Session) -> List[Dict[str, Any]]:
+    """
+    The parts the booked job itself uses on this car (a brake job: pads and rotors), from the
+    job's parts list and the store's shelf: on the shelf, or not in stock.
+    """
+    from spot.parts_map import parts_for_job
+    from spot.stock_check import check_stock
+
+    v = db.query(Vehicle).filter(Vehicle.vin == ro.vin).first()
+    if not v:
+        return []
+    nos = []
+    for cat in parts_for_job(ro.job_type, db):
+        p = (db.query(Part).filter(Part.category == cat, Part.make == v.make, Part.model == v.model, Part.year_from <= v.year,
+                                   Part.year_to >= v.year, Part.engine == v.engine).first())
+        if p:
+            nos.append((p.part_no, cat))
+    stock = check_stock(ro.store_id, [n for n, _ in nos], db=db)
+    done = fitted(ro.id, db)
+    return [{"part_no": n, "name": part_name(n, db), "category": cat, "booked": True,
+             "state": "on_shelf" if n in stock["held"] else "not_in_stock", "waiting_for": None,
+             "fitted": n in done, "fitted_at": done.get(n, {}).get("at"), "fitted_by": done.get(n, {}).get("by")}
+            for n, cat in nos]
+
+
+def with_booked(ro: RepairOrder, states: Dict[str, Any], db: Session) -> Dict[str, Any]:
+    """Part states for the technician: the booked job's own parts first, then anything reported on top."""
+    have = {p.get("category") for p in states["parts"]} | {p["part_no"] for p in states["parts"]}
+    own = [b for b in booked_parts(ro, db) if b["category"] not in have and b["part_no"] not in have]
+    return {**states, "parts": own + states["parts"]}
+
+
+def _owner(part: Dict[str, Any], found: Dict[str, int]) -> int:
+    """Which piece of the car's work a part is for: a repair found during the job if the plan has one by that name, else the booked job."""
+    cat = (part.get("category") or "").lower()
+    return 0 if part.get("booked") or not cat else found.get(cat, 0)
+
+
+def tech_jobs(tech_id: int, db: Session) -> List[Dict[str, Any]]:
+    """The technician's jobs today (see plan_jobs), with their parts and plan times, by start time."""
+    out = []
+    for ro, mine in plan_jobs(tech_id, db, finished=True):
+        card = {**ro_card(ro, db), **with_booked(ro, part_states(ro, db), db), "catalogue": catalogue(ro, db)}
+        card["plan"] = None
+        if mine:
+            live = [] if ro.status == "completed" else [j for j in latest_schedule(ro.store_id, db).schedule.get("jobs", []) if j["ro_id"] == ro.id]
+            found = {(j.get("label") or "").lower(): j["idx"] for j in (live or mine) if j.get("idx", 0) > 0}
+            card["parts"] = [p for p in card["parts"] if _owner(p, found) in {j["idx"] for j in mine}]
+            card["bay"] = mine[0].get("bay") or card["bay"]
+            card["plan"] = {"start": mine[0]["start"], "end": max(j["end"] for j in mine),
+                            "jobs": [{"idx": j["idx"], "label": j.get("label"), "state": j["state"], "bay": j.get("bay"),
+                                      "start": j["start"], "end": j["end"], "done_at": j.get("done_at")} for j in mine]}
+            # Who does the rest of this car's work after me (a repair found during it, given to someone else)
+            card["next_with"] = next(({"tech": j.get("tech"), "label": j.get("label"), "start": j["start"]}
+                                      for j in live if j.get("tech_id") != tech_id and j.get("tech")
+                                      and j["start"] >= mine[-1]["start"]), None)
+        out.append(card)
+    return sorted(out, key=lambda c: (c["plan"] is None, (c["plan"] or {}).get("start") or "", c["promised_at"] or ""))
 
 
 def catalogue(ro: RepairOrder, db: Session) -> List[str]:
@@ -347,7 +485,7 @@ def _shop_time(utc: Optional[datetime]) -> Optional[str]:
     """A wall-clock UTC stamp on the shop's (possibly demo-shifted) clock."""
     if utc is None:
         return None
-    return _iso(utc + (datetime.now() - datetime.utcnow()) + timedelta(seconds=clock.offset_seconds()))
+    return _iso(clock.from_utc(utc))
 
 
 def approvals_for(ro: RepairOrder, db: Session) -> List[Dict[str, Any]]:
@@ -366,6 +504,22 @@ def approvals_for(ro: RepairOrder, db: Session) -> List[Dict[str, Any]]:
 
 # ---------------------------------------------------------------- customer
 
+def ready_at(ro: RepairOrder, db: Session) -> Optional[datetime]:
+    """When the car was ready: the "it's ready" text the agent sent when the last piece was done."""
+    for m in db.query(Message).filter(Message.ro_id == ro.id).order_by(Message.id.desc()).all():
+        if (m.facts or {}).get("kind") == "ready":
+            return m.sent_at
+    return None
+
+
+def handed_over(ro_id: int, db: Session) -> Optional[str]:
+    """When the car went back to its customer (shop clock), if it has."""
+    from models import AppState
+
+    row = db.query(AppState).filter(AppState.key == f"handed_over:{ro_id}").first()
+    return row.value if row else None
+
+
 def _handover(ro_id: int, db: Session) -> Dict[str, Any]:
     h = db.query(Handover).filter(Handover.ro_id == ro_id).first()
     return {"mode": h.mode if h else "store", "address": h.address if h else None}
@@ -378,7 +532,7 @@ def chat(ro_id: int, db: Session) -> List[Dict[str, Any]]:
 
 def _text_note(m: Message, lang: str, db: Session) -> Dict[str, Any]:
     """A text from the service team as the app shows it: in the customer's language, with the
-    English kept for "Show English". The SMS's "Reply YES" becomes "tap Approve below"."""
+    English kept for "Show English". The SMS's "Tap the link to approve" becomes "tap Approve below"."""
     from trust import translate
 
     en = translate.versions(m.text, "en", m.facts)
@@ -420,12 +574,23 @@ def car_status(ro: RepairOrder, db: Session, lang: Optional[str] = None) -> Dict
     else:
         step = 0
     steps = ["Booked", "In service", "Extra repair found", "Part on the way", "Ready for pickup"]
+    from spot.parts_map import parts_for_job
+
+    own = set(parts_for_job(ro.job_type, db))
     if not extra:
         steps = ["Booked", "In service", "Ready for pickup"]
         step = 2 if ro.status == "completed" else min(step, 1)
+    elif all((p.get("category") or "") in own for p in extra):
+        # Only the booked job's own parts are coming: no "extra repair" was found on this car
+        steps = ["Booked", "In service", "Part on the way", "Ready for pickup"]
+        step = 3 if ro.status == "completed" else 2 if stage in ("coming", "delivered") else min(step, 1)
     elif all(p["state"] == "ask" for p in extra):
         steps.remove("Part on the way")  # the part is on our shelf: nothing to wait for
         step = 3 if ro.status == "completed" else min(step, 2)
+    handed = handed_over(ro.id, db)
+    if ro.status == "completed":
+        steps = steps + ["Car handed over"]
+        step = len(steps) - 1 if handed else len(steps) - 2
     esc = customer_escalation(ro.id, db)
     mgr = manager_of(ro.store_id, db)
     return {
@@ -445,6 +610,8 @@ def car_status(ro: RepairOrder, db: Session, lang: Optional[str] = None) -> Dict
         "decline_warnings": [{"part": p.get("category") or p["name"], **warning_for(p.get("category") or "")} for p in extra],
         "bill": bill(ro, db),
         "handover": _handover(ro.id, db),
+        "handed_over_at": handed,
+        "ready_at": (lambda r: r.isoformat() if r else None)(ready_at(ro, db)),
         "chat": chat(ro.id, db),
         "escalated": esc is not None,
     }

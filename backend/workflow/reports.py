@@ -95,8 +95,8 @@ def seed_history(db: Session, days: int = HISTORY_DAYS) -> None:
 def _today(store_id: int, db: Session) -> List[Dict[str, Any]]:
     """Today's events at this store, read from the live tables."""
     now = clock.now()
-    # created_at is real UTC time while the shop clock may be shifted for the demo: go back as far as the shop day has run
-    start = datetime.utcnow() - (now - datetime(now.year, now.month, now.day))
+    # created_at is real UTC time; the shop day starts at the store's midnight (demo shift included)
+    start = clock.day_start_utc()
     ros = {r.id: r for r in db.query(RepairOrder).filter(RepairOrder.scheduled_date == now.date()).all()}
     cat_of = {p.part_no: p.category for p in db.query(Part).all()}
     out: List[Dict[str, Any]] = []
@@ -126,7 +126,7 @@ def _today(store_id: int, db: Session) -> List[Dict[str, Any]]:
                                               ApprovalRequest.store_id == store_id, ApprovalRequest.created_at >= start).all():
         out.append({"kind": "rejected", "category": cat_of.get(r.part_no)})
     for e in db.query(Escalation).filter(Escalation.store_id == store_id).all():
-        if e.opened_at and e.opened_at.date() == now.date():
+        if e.opened_at and clock.from_utc(e.opened_at).date() == now.date():
             out.append({"kind": "escalation"})
     # Minutes from the technician's note to an approved plan, for today's stalls
     for s in db.query(Stall).filter(Stall.created_at >= start, Stall.status.in_(("sourced", "resolved"))).all():
@@ -188,17 +188,20 @@ def report(store_id: int, db: Session, days: int = 30) -> Dict[str, Any]:
 
     daily: Dict[date, Counter] = defaultdict(Counter)
     hours_by_day: Dict[date, float] = defaultdict(float)
+    rupees_by_day: Dict[date, float] = defaultdict(float)
     for e in events:
         daily[e["day"]][e["kind"]] += 1
         if e["kind"] == "stockout":
             hours_by_day[e["day"]] += e["saved_h"]
+            rupees_by_day[e["day"]] += e["saved_r"]
     series = []
     for i in range(days):
         d = first + timedelta(days=i)
         c = daily.get(d, Counter())
         solved = c.get("borrowed", 0) + c.get("supplier_order", 0)
         series.append({"day": d.isoformat(), "today": d == today, **{k: c.get(k, 0) for k in KINDS},
-                       "open": max(0, c.get("stockout", 0) - solved), "idle_hours_saved": round(hours_by_day.get(d, 0.0), 1)})
+                       "open": max(0, c.get("stockout", 0) - solved), "idle_hours_saved": round(hours_by_day.get(d, 0.0), 1),
+                       "rupees_saved": round(rupees_by_day.get(d, 0.0))})
 
     totals = Counter(e["kind"] for e in events)
     top: Counter = Counter()
