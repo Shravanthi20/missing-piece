@@ -241,13 +241,16 @@ def option_reason(option: Dict[str, Any], top: Dict[str, Any]) -> str:
 
 
 def _hours(h: float) -> str:
-    h = round(h, 2)
-    if h == int(h):
-        n = int(h)
-        return f"{n} hour" if n == 1 else f"{n} hours"
-    if h < 1:
-        return f"{round(h * 60)} minutes"
-    return f"{h:g} hours"
+    """'under a minute', '45 minutes', '2 hours', 'about 4 hours' (never '3.99 hours' or '1 minutes')."""
+    m = h * 60
+    if m < 1.5:
+        return "under a minute"
+    if m < 59.5:
+        m = round(m)
+        return "1 minute" if m == 1 else f"{m} minutes"
+    half = round(h * 2) / 2
+    words = f"{half:g} hour" + ("" if half == 1 else "s")
+    return words if abs(half - h) < 0.01 else f"about {words}"
 
 
 def hours_text(h: Optional[float]) -> str:

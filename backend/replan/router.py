@@ -240,30 +240,68 @@ def _part_wrong(ev: EventIn, db: Session) -> tuple:
     if stall is not None:
         stall.status = "open"
         stall.missing = list(dict.fromkeys(list(stall.missing or []) + parts))
-    what = "the wrong part" if problem == "wrong" else "damaged"
+    was = "were" if part.endswith("s") or " and " in part else "was"
     came = f"{part} from {', '.join(sources)}" if sources else part
-    found = f" {ev.reported_by} found it in the bay." if ev.reported_by else " Reported at the parts counter."
-    return ro.store_id, f"The {came} for {ro.customer_name}'s car arrived {what}.{found} Missing Piece is finding another one.", ro.id
+    what = f"{was} the wrong part" if problem == "wrong" else f"arrived damaged"
+    them = "them" if was == "were" else "it"
+    found = f" {ev.reported_by} found {them} in the bay." if ev.reported_by else " Reported at the parts counter."
+    another = "new ones" if was == "were" else "another one"
+    return ro.store_id, f"The {came} for {ro.customer_name}'s car {what}.{found} Missing Piece is finding {another}.", ro.id
+
+
+def _log_return(ev: EventIn, store_id: int, ro_id: int, db: Session) -> None:
+    """Where the unusable part went, so the stock counts add up: back to its source, or written off."""
+    plan = db.query(Plan).filter(Plan.id == ev.plan_id).first()
+    part = _part_words(plan, db)
+    for c in (plan.chosen_option or {}).get("options", []):
+        if ev.problem == "damaged":
+            they = "they" if part.endswith("s") or " and " in part else "it"
+            line = (f"Wrote off the damaged {part} from {c['source']}: {they} can't go back on a shelf. "
+                    f"{c['source'].split(' - ')[0]} is left out for this part.")
+            action = "part_written_off"
+        else:
+            back = " (back on its shelf)" if c.get("source_type") == "sister_store" and c.get("arrived_at") else ""
+            line = f"Returned the wrong {part} to {c['source']}{back}. {c['source'].split(' - ')[0]} is left out for this car."
+            action = "part_returned"
+        audit(db, AGENT, action, {"ro_id": ro_id, "store_id": store_id, "plan_id": plan.id, "part_no": c["part_no"],
+                                  "source": c["source"], "order_key": c.get("order_key")}, line)
 
 
 @router.post("/events")
 def post_event(ev: EventIn, background: BackgroundTasks, db: Session = Depends(get_db)) -> Dict[str, Any]:
     """No-show, walk-in, late part, part arrived or wrong part: apply it, then re-plan the store's day."""
-    return apply_event(ev, background, db, MANAGER)
+    # A delivery is checked in at the parts counter; anything else here is the manager's
+    return apply_event(ev, background, db, "Parts counter" if ev.type == "part_arrived" else MANAGER)
 
 
 def apply_event(ev: EventIn, background: BackgroundTasks, db: Session, actor: str) -> Dict[str, Any]:
+    """A part event runs under its car's lock, read fresh: the parts counter and the background arrivals
+    job can check in the same delivery at the same moment, and only one of them may."""
+    plan = db.query(Plan).filter(Plan.id == ev.plan_id).first() if ev.plan_id else None
+    if plan is None:
+        return _apply_event(ev, background, db, actor)
+    from workflow.locks import ro_lock
+
+    with ro_lock(plan.ro_id):
+        db.expire_all()
+        return _apply_event(ev, background, db, actor)
+
+
+def _apply_event(ev: EventIn, background: BackgroundTasks, db: Session, actor: str) -> Dict[str, Any]:
     handler = {"no_show": _no_show, "walk_in": _walk_in, "part_late": _part_late,
                "part_arrived": _part_arrived, "part_wrong": _part_wrong}[ev.type]
     store_id, message, ro_id = handler(ev, db)
     if ev.type == "part_wrong":
         part = _part_words(db.query(Plan).filter(Plan.id == ev.plan_id).first(), db)
-        why = f"the {part} arrived {'damaged' if ev.problem == 'damaged' else 'wrong'}"
+        were = "were" if part.endswith("s") or " and " in part else "was"
+        why = f"the {part} arrived damaged" if ev.problem == "damaged" else f"the {part} {were} the wrong part"
     else:
         why = {"no_show": "a no-show", "walk_in": "a walk-in", "part_late": "a late part",
                "part_arrived": "a part arrived"}[ev.type]
     schedule = service.replan(store_id, ev.type, db, commit=False, note=message, focus_ro=ro_id)
     audit(db, actor, ev.type, {"ro_id": ro_id, "store_id": store_id, **ev.model_dump(exclude_none=True)}, message)
+    if ev.type == "part_wrong":
+        _log_return(ev, store_id, ro_id, db)
     audit(db, AGENT, "bays_replanned", {"ro_id": ro_id, "store_id": store_id, "changes": schedule["changes"][:6]},
           f"Re-planned after {why}: "
           + (schedule["changes"][1] if len(schedule["changes"]) > 1 else "no other change to the day's plan"))

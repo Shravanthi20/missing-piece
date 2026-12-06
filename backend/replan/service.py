@@ -294,6 +294,9 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
         )
         decision = get_decision(ro.id, db)
         vehicle = _vehicle_label(db, ro.vin)
+        from workflow.views import done_pieces
+
+        done = done_pieces(ro.id, db)
         specs = [(ro.job_type.capitalize(), ro.job_type, ro.duration_minutes, own_missing)]
         for cat, miss in extras:
             minutes = settings.ADDED_LABOR_MINUTES.get(cat, settings.DEFAULT_ADDED_LABOR_MINUTES)
@@ -352,10 +355,30 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
                     # (A stalled job the last plan moved to start later hasn't begun: it isn't pinned.)
                     item["state"] = "fixed"  # under way: it stays in its bay with its technician
                     item["fixed"] = (ro.bay_id, booked_tech, min(booked_start, floor_slot(now)))
+            finished = done.get(idx)
+            if finished and item["state"] != "waiting":
+                _finish(item, datetime.fromisoformat(finished["at"]))
             items.append(item)
             before = item
     _unpin_clashes(items)
     return {"bays": bays, "techs": techs, "items": items, "prev": prev}
+
+
+def _finish(item: Dict[str, Any], at: datetime) -> None:
+    """
+    The technician said this piece is done: it stays where it was, and ends at the slot it was
+    finished in, so whatever comes after it on the car (or for them) can start straight away.
+    """
+    p = item["prev"]
+    if item["fixed"]:
+        bay, tech, start = item["fixed"]
+    elif p and p.get("start") and p.get("bay_id"):
+        bay, tech, start = p["bay_id"], p["tech_id"], datetime.fromisoformat(p["start"])
+    else:
+        return  # never placed: nothing to shorten
+    start = min(start, floor_slot(at))
+    slots = max(1, math.ceil((at - start).total_seconds() / 60 / _slot()))
+    item["state"], item["fixed"], item["minutes"], item["done_at"] = "fixed", (bay, tech, start), slots * _slot(), at
 
 
 def _unpin_clashes(items: List[Dict[str, Any]]) -> None:
@@ -413,6 +436,7 @@ def _job_out(item, placement, base, bays_by_id, techs_by_id) -> Dict[str, Any]:
         "late_minutes": 0,
         "part_arrives_at": item["arrival"].isoformat() if item["arrival"] else None,
         "tentative": item.get("tentative", False),  # only happens if the customer approves
+        "done_at": item["done_at"].isoformat() if item.get("done_at") else None,
         "moved_bay": was_bay is not None and placement.bay != was_bay,
         "moved_time": was_start is not None and start != was_start,
         "was": {
@@ -424,6 +448,27 @@ def _job_out(item, placement, base, bays_by_id, techs_by_id) -> Dict[str, Any]:
             "end": was_end.isoformat() if was_end else None,
         },
     }
+
+
+def _eta_words(hours: float) -> str:
+    from source.options import _hours
+
+    return _hours(hours).replace("about ", "")
+
+
+def _busy_until(c: Dict[str, Any], jobs: List[Dict[str, Any]], now: datetime) -> Optional[str]:
+    """What holds a job back until its start: its technician (or its bay) is on another car until then."""
+    dt = datetime.fromisoformat
+    start = dt(c["start"])
+    before = [j for j in jobs if j is not c and j["ro_id"] != c["ro_id"] and now < dt(j["end"]) <= start
+              and (j["tech_id"] == c["tech_id"] or j["bay_id"] == c["bay_id"])]
+    if not before:
+        return None
+    j = max(before, key=lambda x: x["end"])
+    on = f"{possessive(j['customer'])} {job_name(j['label'], 0)} until {fmt(dt(j['end']))}"
+    if j["tech_id"] == c["tech_id"]:
+        return f"{c['tech']} is free (on {on})"
+    return f"{c['bay']} is free (it has {on})"
 
 
 def _changes(
@@ -461,9 +506,28 @@ def _changes(
             else:
                 bits.append(f"{who} {job_name(a['label'], 0)}: {fmt_range(dt(a['start']), dt(a['end']))}, {a['bay']}, {a['tech']}")
         for c in coming:
-            arrives = fmt(dt(c["part_arrives_at"]))
+            arr = dt(c["part_arrives_at"])
+            # A held part isn't shipped yet: no clock time until the customer says yes
+            if c.get("tentative"):
+                eta = (arr - now).total_seconds() / 3600 if arr > now else 0
+                arrives = (f"the part arrives about {_eta_words(eta)} after {js[0]['customer']} approves" if eta
+                           else f"the part ships once {js[0]['customer']} approves")
+            elif arr <= now:
+                arrives = "the part is already here"
+            elif (arr - now).total_seconds() < 120:
+                arrives = "the part arrives in under a minute"
+            else:
+                arrives = f"the part arrives at {fmt(arr)}"
             if c["idx"] == 0:
-                bits.append(f"{who} {job_name(c['label'], 0)} restarts at {fmt(dt(c['start']))} in {c['bay']}, after the part arrives at {arrives}")
+                head = f"{who} {job_name(c['label'], 0)} restarts at {fmt(dt(c['start']))} in {c['bay']}"
+                # Why not sooner: whoever has the technician or the bay until then
+                busy = _busy_until(c, jobs, now)
+                if busy and dt(c["start"]) > ceil_slot(max(arr, now)):
+                    bits.append(f"{head}, when {busy}; {arrives}")
+                elif arr > now and not c.get("tentative"):
+                    bits.append(f"{head}, after {arrives}")
+                else:
+                    bits.append(f"{head} ({arrives})")
                 continue
             only = c.get("only_one")
             where = (f" in {c['bay']}" if not a or c["bay_id"] != a["bay_id"] else "") + (
@@ -471,11 +535,11 @@ def _changes(
                 else f" with {c['tech']}" if not a or c["tech_id"] != a["tech_id"] else "")
             ready_from = max(dt(c["part_arrives_at"]), dt(a["end"]) if a else now)
             if dt(c["start"]) > ceil_slot(ready_from):
-                why = f" ({'the earliest ' + c['tech'] + ' is free; ' if only else 'when ' + c['tech'] + ' is free; '}the part arrives at {arrives})"
+                why = f" ({'the earliest ' + c['tech'] + ' is free; ' if only else 'when ' + c['tech'] + ' is free; '}{arrives})"
             elif a and dt(a["end"]) >= dt(c["part_arrives_at"]):
-                why = f", once the {job_name(a['label'], 0)} is done (the part arrives at {arrives})"
+                why = f", once the {job_name(a['label'], 0)} is done ({arrives})"
             else:
-                why = f", after the part arrives at {arrives}"
+                why = f", after the part arrives" + (f" ({arrives})" if c.get("tentative") or arr - now < timedelta(minutes=2) else f" at {fmt(arr)}")
             text = f"the {job_name(c['label'], 1)} starts at {fmt(dt(c['start']))}{where}{why}"
             bits.append(text if bits else text[0].upper() + text[1:])
         sentence = "; ".join(bits) + "."
@@ -557,9 +621,11 @@ def build(
     solve_it: bool = True,
     focus_ro: Optional[int] = None,
     assume: Optional[Dict[int, Optional[datetime]]] = None,
+    free_tech: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Compute a plan for the store. With solve_it=False it describes the plan as booked.
+    `free_tech` finished early: their cars still to start may change bay freely, so they don't sit idle.
     `assume` ({ro_id: part arrival}) previews the day as if those fixes were approved; nothing is saved.
     """
     now = now or _now()
@@ -614,7 +680,8 @@ def build(
                     after=it["after"],
                     overtime=it["overtime"],
                     # Where it was last planned, or booked if it hasn't been re-planned yet
-                    prev_bay=(it["prev"] or {}).get("bay_id") or it["booked"][0],
+                    prev_bay=None if free_tech is not None and not it["fixed"] and ((it["prev"] or {}).get("tech_id") or it["booked"][1]) == free_tech
+                    else (it["prev"] or {}).get("bay_id") or it["booked"][0],
                     prev_tech=(it["prev"] or {}).get("tech_id") or it["booked"][1],
                     exclude_techs=it["exclude_techs"],
                 )
@@ -846,13 +913,14 @@ def replan(
     now: Optional[datetime] = None,
     note: Optional[str] = None,
     focus_ro: Optional[int] = None,
+    free_tech: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Re-plan the store's day and make it live: save it, move each job to its new bay and
     technician, and (after an approval) keep it on the approved plan too.
     """
     db.flush()  # the caller's pending changes (an approval, a no-show, a walk-in) must be visible to the plan
-    schedule = build(store_id, db, reason, now=now, focus_ro=focus_ro)
+    schedule = build(store_id, db, reason, now=now, focus_ro=focus_ro, free_tech=free_tech)
     if note:
         schedule["changes"] = [note] + schedule["changes"]
     for j in schedule["jobs"]:
@@ -863,10 +931,10 @@ def replan(
     db.add(Schedule(store_id=store_id, reason=reason, schedule=schedule))
     from workflow.notices import record as record_notices
 
-    record_notices(store_id, schedule, reason, db)  # each technician whose job moved is told, and presses "Got it"
+    record_notices(store_id, schedule, reason, db, note=note, focus_ro=focus_ro)  # each technician whose job moved is told, and presses "Got it"
     from trust.auto_text import good_news
 
-    good_news(schedule, db)  # an earlier pickup is safe to text without a person
+    good_news(schedule, db)  # answers a customer who just declined a repair
     if plan is not None:
         plan.schedule = schedule
     if commit:
@@ -922,12 +990,6 @@ def with_told(schedule: Dict[str, Any], db: Session) -> Dict[str, Any]:
                 "choices": ["tomorrow"] if u.get("overtime_tried") else ["overtime", "tomorrow"],
             }
         )
-    from trust.auto_text import pending_texts
-
-    queued = pending_texts(db)
-    for a in alerts:
-        if a["ro_id"] in queued:
-            a["text_pending"] = True  # an earlier-pickup text goes out by itself once the plan settles
     schedule["alerts"] = alerts
     return schedule
 

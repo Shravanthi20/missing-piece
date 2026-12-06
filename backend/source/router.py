@@ -328,6 +328,17 @@ def why_not_others(plan_id: int, db: Session = Depends(get_db)) -> Dict[str, Any
     return why_not(plan, db)
 
 
+@router.get("/repair-orders/{ro_id}/why-not")
+def why_not_for_car(ro_id: int, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """The same comparison for a car's latest plan still being decided (the manager's Today page)."""
+    from source.why_not import why_not
+
+    plan = (db.query(Plan).filter(Plan.ro_id == ro_id, Plan.status == "proposed").order_by(Plan.id.desc()).first())
+    if not plan:
+        raise HTTPException(status_code=404, detail="No source is being decided for this car")
+    return why_not(plan, db)
+
+
 _CARD: Dict[str, Any] = {}
 
 
@@ -371,6 +382,14 @@ def no_source_choice(stall_id: int, payload: NoSourceIn, db: Session = Depends(g
         return no_source.choose(ro, stall, payload.choice, payload.manager_id or "Service manager", db)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+def _arrives_words(iso: str) -> str:
+    """'in under a minute' for a part due in the same minute, else its clock time."""
+    at = datetime.fromisoformat(iso)
+    if (at - clock.now()).total_seconds() < 120:
+        return "in under a minute"
+    return at.strftime("%I:%M %p").lstrip("0")
 
 
 @router.post("/plans/{plan_id}/approve", response_model=ApproveOut)
@@ -505,7 +524,7 @@ def approve_plan(plan_id: int, payload: Optional[ApprovePlanIn] = None, db: Sess
                 {"ro_id": ro.id, "store_id": ro.store_id, "plan_id": plan.id, "part_no": c["part_no"], "source": c["source"],
                  "order_key": c["order_key"], "total": c["total"], "arrives_at": c.get("arrives_at")},
                 f"{c['source']}: {c['part_no']}, {inr(c['total'])} total"
-                + (f", arrives {datetime.fromisoformat(c['arrives_at']).strftime('%I:%M %p').lstrip('0')}" if c.get("arrives_at") else ", delivery time to confirm")
+                + (f", arrives {_arrives_words(c['arrives_at'])}" if c.get("arrives_at") else ", delivery time to confirm")
                 + (f" (chosen source {c['reservation']['fell_back_from']} had run out)" if c["reservation"].get("fell_back_from") else ""),
             )
         plan.chosen_option = {

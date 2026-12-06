@@ -245,7 +245,8 @@ def assess(store_id: int, store_name: str, part_no: str, free: int, now: datetim
         what = f"it would have none left, and expects {expected:.1f} sold in the next {days} days"
     else:
         what = f"{left} left would have to cover about {expected:.1f} sold in the next {days} days"
-    text = (f"{round(p * 100)}% chance {who} runs short before its next delivery: {what}. "
-            f"In the past year that happened in {short} of {windows} such {days}-day spells.")
+    # Two numbers, each labelled: the model's chance for this season and weekday, and last year's plain count
+    text = (f"Model: {round(p * 100)}% chance {who} runs short before its next delivery ({what}). "
+            f"Last year: {short} of {windows} {days}-day spells ran short.")
     return {"p": round(p, 3), "unsafe": unsafe, "left": left, "days": days, "expected": round(expected, 2),
             "past_short": short, "past_windows": windows, "text": text}

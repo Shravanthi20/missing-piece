@@ -400,7 +400,19 @@ def _system_status() -> SystemStatus:
         shop_now=clock.now(),
         shop_clock_shifted=clock.is_shifted(),
         shop_offset_seconds=clock.offset_seconds(),
+        demo_epoch=_epoch(),
     )
+
+
+def _epoch() -> str:
+    """When the demo was last reset (or first seeded)."""
+    import json as _json
+
+    from models import AppState
+
+    with SessionLocal() as db:
+        row = db.query(AppState).filter(AppState.key == "demo_epoch").first()
+        return _json.loads(row.value) if row else ""
 
 
 @router.get("/system/status", response_model=SystemStatus)
@@ -416,16 +428,88 @@ def toggle_llm(payload: LlmToggleIn):
 
 
 @router.post("/demo/reset")
-def demo_reset():
-    """Drop and reseed the demo data so the demo starts from the same state every time."""
+def demo_reset(presenter: bool = False):
+    """Drop and reseed the demo data so the demo starts from the same state every time.
+    presenter=true (the presenter's walkthrough) holds the automatic booked-parts check until
+    /demo/booked-check runs it at its own step."""
     if not settings.DEMO_MODE:
         raise HTTPException(status_code=403, detail="Demo reset is turned off (DEMO_MODE=false)")
+    import json as _json
+    import secrets
+
+    from models import AppState
+
     with SessionLocal() as db:
+        # Each customer keeps the same private link, so a customer's screen that's open stays on their car
+        links = [(r.key, r.value) for r in db.query(AppState).filter(AppState.key.like("link%")).all()]
+        db.rollback()  # end this read before the tables are dropped, or the drop waits on it forever
         seed_database(db, reset=True)
+        for key, value in links:
+            if not db.query(AppState).filter(AppState.key == key).first():
+                db.add(AppState(key=key, value=value))
+        epoch = f"{datetime.now(timezone.utc).isoformat()}-{secrets.token_hex(3)}"
+        db.query(AppState).filter(AppState.key == "demo_epoch").delete()
+        db.add(AppState(key="demo_epoch", value=_json.dumps(epoch)))
+        from workflow.booked import set_hold
+
+        set_hold(db, presenter)
+        db.commit()
     from trust.queue import clear_streams
 
     cleared = clear_streams()  # old events must not re-plan the fresh day
-    return {"status": "reset", "streams_cleared": cleared}
+    return {"status": "reset", "streams_cleared": cleared, "demo_epoch": epoch}
+
+
+def preflight_problems() -> list:
+    """What would make the presenter's walkthrough show something wrong, before step 1 starts."""
+    from workflow.links import _local
+
+    problems = []
+    if not settings.APP_URL.strip() or _local(settings.APP_URL):
+        problems.append(
+            f"APP_URL is {settings.APP_URL.strip() or 'not set'}, so customer texts would carry a link only this computer can open. "
+            "Set APP_URL in backend/.env to the public address (your tunnel), then restart the backend.")
+    if not settings.LLM_ENABLED:
+        problems.append("The AI is switched off, so Ravi's voice note would be read by keyword rules. Switch the AI on first.")
+    return problems
+
+
+@router.get("/demo/preflight")
+def demo_preflight():
+    """The walkthrough's checks before step 1: customer links must be public, the AI must be on."""
+    problems = preflight_problems()
+    return {"ok": not problems, "problems": problems, "app_url": settings.APP_URL}
+
+
+class PresenterIn(BaseModel):
+    on: bool
+
+
+@router.post("/demo/presenter")
+def demo_presenter(payload: PresenterIn):
+    """Hold (on) or release (off) the automatic booked-parts check; the walkthrough releases it when it stops."""
+    if not settings.DEMO_MODE:
+        raise HTTPException(status_code=403, detail="Demo controls are turned off (DEMO_MODE=false)")
+    from workflow.booked import set_hold
+
+    with SessionLocal() as db:
+        set_hold(db, payload.on)
+        db.commit()
+    return {"held": payload.on}
+
+
+@router.post("/demo/booked-check")
+def demo_booked_check():
+    """Run the booked-parts check now, on the shop clock (the walkthrough's Act 2), and release the hold."""
+    if not settings.DEMO_MODE:
+        raise HTTPException(status_code=403, detail="Demo controls are turned off (DEMO_MODE=false)")
+    from workflow.booked import set_hold, source_booked_parts
+
+    with SessionLocal() as db:
+        set_hold(db, False)
+        db.commit()
+        started = source_booked_parts(db, run_now=True)
+    return {"stalls": started}
 
 
 class AdvanceIn(BaseModel):
@@ -442,4 +526,7 @@ def demo_advance(payload: AdvanceIn):
     with SessionLocal() as db:
         clock.set_offset(clock.offset_seconds() + payload.minutes * 60, db=db)
         done = check(db)
-    return {**_system_status().model_dump(), "reminders": done}
+        from replan.arrivals import arrive_due
+
+        arrived = arrive_due(db)  # a van that fell due in the skipped time is checked in at once
+    return {**_system_status().model_dump(), "reminders": done, "arrived": arrived}

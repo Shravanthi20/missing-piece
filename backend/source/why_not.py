@@ -51,8 +51,10 @@ def _day(store_id: int, ro_id: int, arrival: Optional[datetime], now: datetime, 
 
 def _hours(h: float) -> str:
     m = round(h * 60)
+    if m < 1:
+        return "under a minute"
     if m < 60:
-        return f"{m} minutes"
+        return "1 minute" if m == 1 else f"{m} minutes"
     return f"{m // 60} h {m % 60:02d} min" if m % 60 else f"{m // 60} hours" if m >= 120 else "1 hour"
 
 
@@ -68,8 +70,8 @@ def sentence(o: Dict[str, Any], d: Dict[str, Any], top: Dict[str, Any], w: Dict[
     risk = o.get("lend_risk") or {}
     if risk.get("unsafe"):
         who = o["source"].split(" - ")[0]
-        return (f"Unsafe to lend: {round(risk['p'] * 100)}% chance {who} runs short itself before its next delivery "
-                f"(it did in {risk['past_short']} of the last {risk['past_windows']} such spells)."), "unsafe"
+        return (f"Unsafe to lend: model {round(risk['p'] * 100)}% chance {who} runs short itself before its next delivery. "
+                f"Last year: {risk['past_short']} of {risk['past_windows']} spells ran short."), "unsafe"
     extra_cost = round(o["total"] - top["total"], 2)
     if not d["pickup_at"] and not d["not_today"]:  # the car isn't on today's plan: only cost can be compared
         return (f"Costs {inr(extra_cost)} more; this car isn't on today's plan, so only cost is compared."
@@ -134,7 +136,10 @@ def why_not(plan: Plan, db: Session) -> Dict[str, Any]:
         for o in g["options"]:
             d = day_for(gi, o.get("arrives_at"))
             row = {"order_key": o["order_key"], "rank": o["rank"], "source": o["source"], "total": o["total"],
-                   "lend_risk": o.get("lend_risk"), "day": d}
+                   "lend_risk": o.get("lend_risk"), "day": d,
+                   # How the total was made: part, delivery, idle bay hours, loaner (the "How we got" breakdown)
+                   "math": {k: o.get(k) for k in ("source_type", "part_cost", "delivery_cost", "eta_hours", "arrives_at",
+                                                  "idle_bay_cost", "wait_cost", "total_known")}}
             if d is None:
                 row["why"], row["kind"] = ("No delivery time yet, so its effect on the day can't be worked out until "
                                            "someone calls the supplier."), "unknown"
