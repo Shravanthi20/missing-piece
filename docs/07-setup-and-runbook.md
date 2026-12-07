@@ -104,7 +104,7 @@ npm run build
 
 ## Hosting
 
-See [11 · Free deployment plan](11-deployment.md): the web app on Vercel and the API on a Hugging Face Space, both free (Render is the fallback).
+See [11 · Deployment plan](11-deployment.md): the web app on Vercel and the API on Azure App Service, at no cost to us (Render is the fallback).
 
 ## Resetting for a rehearsal
 

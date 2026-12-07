@@ -19,7 +19,7 @@ TEK-QUBIT: Women of Impact 2026 · Theme 1: AI & Automation · Team ImaginAI (Sh
 | 8 | [Testing and validation](08-testing-and-validation.md) | Engineering, QA | Automated tests, edge-case matrix and the 50-scenario evaluation |
 | 9 | [Demo script](09-demo-script.md) | Presenters | The 2-minute walkthrough with recovery steps |
 | 10 | [Decision log](10-decisions.md) | Engineering | Architecture decision records |
-| 11 | [Free deployment plan](11-deployment.md) | Presenters, engineering | Vercel (web app) + a Hugging Face Space (API) on free plans, why not Render, and keeping a shared demo safe for several judges |
+| 11 | [Deployment plan](11-deployment.md) | Presenters, engineering | Vercel (web app) + Azure App Service B1 (API, student credit), why not Render, its costs, and keeping a shared demo safe for several judges |
 
 ## Component status
 
@@ -30,7 +30,7 @@ TEK-QUBIT: Women of Impact 2026 · Theme 1: AI & Automation · Team ImaginAI (Sh
 | Source | Options, total-cost scoring, day-first choice of the winning source, why not, lending risk, stock locks | Complete |
 | Re-plan | CP-SAT scheduling, independent plan checker, event handling, Moving screen and service floor | Complete |
 | Trust | Approval gate, audit log, event queue, AI guard, scenario and scale evidence | Complete |
-| Hosting | Free deployment plan, shared-demo guards, code-split web app | Ready to deploy |
+| Hosting | Vercel + Azure App Service deployment, shared-demo guards, code-split web app | Live |
 
 ## Guiding principle
 

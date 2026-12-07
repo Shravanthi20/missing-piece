@@ -596,17 +596,18 @@ Open **http://localhost:5173** for the landing page.
 
 ### Deploy it for free
 
-The web app goes on **Vercel** (Hobby) and the API on a **Hugging Face Space** (free Docker "CPU basic": 2 vCPU, 16 GB, SQLite), for ₹0. [`deploy/huggingface/`](deploy/huggingface) holds the Space's two files and [`frontend/vercel.json`](frontend/vercel.json) the web app's; [docs/11-deployment.md](docs/11-deployment.md) has the steps and what the free plans mean.
+The web app runs on **Vercel** (Hobby, free) and the API on **Azure App Service** (Linux, Basic B1, Central India, SQLite), paid from the Azure for Students credit, so it costs us ₹0. [docs/11-deployment.md](docs/11-deployment.md) has the steps, the costs and how to keep them from growing.
 
-**Why not Render's free plan?** We tried it first ([`render.yaml`](render.yaml) still works). Its 0.1 CPU can't keep up: the planner, the AI calls and the background jobs every 5–15 seconds share a tenth of a core, and during a live demo a background job got stuck and every request waited behind it. A Space gives 20 times the CPU for free.
+**Why not a free backend host?** We tried Render's free plan first ([`render.yaml`](render.yaml) still works). Its 0.1 CPU can't keep up: the planner, the AI calls and the background jobs every 5–15 seconds share a tenth of a core, and during a live demo a background job got stuck and every request waited behind it. Hugging Face Spaces now charge for Docker. Azure B1 gives 10 times the CPU and never sleeps: reads answer in about 0.3–0.6 seconds.
 
 | Where | Variable | Value |
 |---|---|---|
-| Vercel | `VITE_API_URL` | the Space URL, `https://<user>-<space>.hf.space` (read at build time) |
-| Space | `APP_URL`, `CORS_ORIGINS` | the Vercel URL |
-| Space | `DEMO_ADMIN_TOKEN` | a long random string; open the app once with `?presenter=<token>` to get the demo controls |
-| Space | `GITHUB_TOKEN` | a read-only GitHub token, only while the repo is private |
-| Space | AI, payment and notification keys | as in `backend/.env` |
+| Vercel | `VITE_API_URL` | the Azure address, `https://<app>.centralindia-01.azurewebsites.net` (read at build time) |
+| Azure | `APP_URL`, `CORS_ORIGINS` | the Vercel URL |
+| Azure | `DATABASE_URL` | `sqlite:///./missing_piece.db` |
+| Azure | `DEMO_ADMIN_TOKEN` | a long random string; open the app once with `?presenter=<token>` to get the demo controls |
+| Azure | `DEMO_AUTO_RESET_MINUTES` | `30` (back to a clean morning when nobody is using it) |
+| Azure | `SCM_DO_BUILD_DURING_DEPLOYMENT`, `WEBSITES_PORT` | `true`, `8000` |
 
 Several judges share one demo day, so while the walkthrough runs everyone else can watch but not change it (*A presentation is running*), and only the presenter's browser can reset the demo or move the clock.
 
@@ -857,7 +858,7 @@ The full contracts, including the Stall and Option objects, are in [docs/04-api-
 | Payments | Razorpay (test mode) |
 | Vehicle data | NHTSA VIN decoder |
 | Frontend | React, Vite (each app loaded on demand, so the landing page is a 62 kB gzip download), installable PWA with Web Push; Motion for the service floor's moves, the banners and the drawer |
-| Hosting and CI | Vercel (web app), Hugging Face Space (API, Docker), GitHub Actions |
+| Hosting and CI | Vercel (web app), Azure App Service B1 (API), GitHub Actions |
 
 ## Repository layout
 
@@ -891,7 +892,6 @@ missing-piece/
 ├── e2e/                   the 15-step walkthrough played in a real browser
 ├── docs/                  full project documentation (11-deployment.md: free hosting)
 ├── .github/workflows/     CI: tests, PostgreSQL tests and the web app build on every push
-├── deploy/huggingface/    the API as a free Hugging Face Space (Dockerfile, Space README)
 ├── render.yaml            the API as a Render free web service (too little CPU for a live demo)
 └── docker-compose.yml     PostgreSQL and Redis for local development
 ```
@@ -907,7 +907,7 @@ missing-piece/
 | **Follow-through**: impact-based auto-approve, automatic texts, translated texts and apps, approve in the app, reminders and call tasks, part delivered to the bay, wrong or damaged parts | Done |
 | **Trust**: approval gate (all-or-nothing), knock-on preview, audit log, overtime-or-tomorrow choice, Redis Streams queue, fail-safe AI, stocking tips, scenario test | Done, 22 tests |
 | **Proof and safety**: day-first choice of the winning source, independent plan checker, AI guard (misleading notes refused, personal data removed), 200-stall scenarios against four baselines, scale benchmark | Done, 112 tests |
-| **Hosting**: GitHub Actions CI, free deployment plan (Vercel + Hugging Face Space), shared-demo guards, code-split web app | Done, 10 tests |
+| **Hosting**: GitHub Actions CI, deployment plan (Vercel + Azure App Service), shared-demo guards, code-split web app | Done, 10 tests |
 | **People and phones**: hand-over with reasons and a report, inactive technicians, installable apps with Web Push, tablet layout, pickup-text debounce, offline customer page | Done |
 | **Showing its working**: why not the other sources, lending risk from a demand model, plan-change notices, ROI calculator | Done |
 | **Front door**: animated landing page, How to Use with 25 walkthroughs | Done |
@@ -941,7 +941,7 @@ What Missing Piece does not prove yet, so the numbers above are read the right w
 - **There's no real sign-in.** `#/signin` picks a person with no password. Customer links are random codes, but anyone can open any staff screen.
 - **One shared demo day for every visitor.** The presenter lock and token stop judges resetting each other, but they see each other's changes.
 - **There's no live link to a dealer system or supplier.** Stock, orders and deliveries come from the seed and from what people tap. A part is "arrived" only when someone checks it in.
-- **The free host sleeps and forgets.** The free Space sleeps after 48 hours without visits and starts with a fresh SQLite file after a restart or rebuild, so the demo goes back to the morning (see [the deployment plan](docs/11-deployment.md)).
+- **The hosted demo forgets on a redeploy.** The API keeps its data in SQLite on the Azure app, and a new deploy or a settings change restarts it on the seeded morning (see [the deployment plan](docs/11-deployment.md)). It runs on student credit (about ₹1,093 a month of a $100 allowance), so it isn't meant to stay up for good.
 - **Texts go to the in-app customer page and Web Push, not real SMS.** Payments run in Razorpay test mode only.
 - **The AI uses outside services** (Gemini or OpenAI for notes and wording, Sarvam for voice and translation). Without keys, keyword rules and hand-written templates take over, which covers fewer phrasings and fewer languages. Gemini is called through `google-generativeai`, which Google has deprecated; moving to `google-genai` needs newer `pydantic` and `httpx` first.
 
