@@ -12,7 +12,14 @@ import { billLabel, useT } from "./i18n.jsx";
  * off at (arrival - delivery time) and reaches the car at the arrival time, on the shop clock.
  */
 const STEPS = ["Part found", "Set aside", "On the way", "Fitted"];
-const FINDING = ["finding", "waiting_approval", "no_source", "manager", "stuck"];
+const FINDING = ["finding", "waiting_approval", "manager", "stuck"];
+
+/** A follow-up deadline on the shop clock: "12:15 PM", or "tomorrow 12:00 PM". */
+export function whenText(iso, nowMs, t) {
+  const d = new Date(iso);
+  const day = (ms) => new Date(ms).toDateString();
+  return day(d.getTime()) === day(nowMs) ? fmtTime(d) : t("tomorrow {time}", { time: fmtTime(d) });
+}
 
 /** "45 min", "about 1 h", "about 1¾ h": a courier time in words, never a clock time. */
 export function etaWords(hours, t) {
@@ -37,6 +44,11 @@ export function PartTracker({ extra, ready }) {
     step = 4;
     pos = 1;
     if (!ready) sub = t("Fitted at {time} · we're finishing your car", { time: fmtTime(extra.fitted_at) });
+  } else if (extra.state === "no_source") {
+    // Nobody has it: never "found". When she'll hear next, as her text says (once the manager has chosen)
+    sub = extra.update_by
+      ? t("No store or supplier near us has it right now · we'll update you by {time}", { time: whenText(extra.update_by, now, t) })
+      : t("No store or supplier near us has it right now · we'll tell you here when you'll hear next");
   } else if (extra.state === "waiting_approval") {
     sub = t("Found one: checking it can be set aside for you");
   } else if (FINDING.includes(extra.state)) {
@@ -82,7 +94,9 @@ export function PartTracker({ extra, ready }) {
       </div>
       <ol className="ctrack-labels">
         {STEPS.map((s, i) => (
-          <li key={s} className={i < step ? "done" : i === step ? "now" : ""}>{t(i === 3 && step === 3 ? "Being fitted" : s)}</li>
+          <li key={s} className={i < step ? "done" : i === step ? "now" : ""}>
+            {t(i === 3 && step === 3 ? "Being fitted" : i === 0 && extra.state === "no_source" ? "Looking for the part" : s)}
+          </li>
         ))}
       </ol>
       {sub && <p className="ctrack-sub">{sub}</p>}

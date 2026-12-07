@@ -9,7 +9,7 @@ import { OutboxContext, useCarFeed, useOutbox } from "./outbox.js";
 import { billLabel, useT } from "./i18n.jsx";
 import { SideCar } from "../components/Art.jsx";
 import { useBanners } from "../components/Phone.jsx";
-import { PartTracker, PaySuccess } from "./CustomerTracker.jsx";
+import { PartTracker, PaySuccess, whenText } from "./CustomerTracker.jsx";
 
 const PAY_BY = { upi: "Paid by UPI", netbanking: "Paid by netbanking", card: "Paid by card", wallet: "Paid by wallet" };
 
@@ -276,7 +276,11 @@ function StatusTab({ car, onChanged, notify }) {
               ? extra.arrives_at
                 ? t("A new one is on its way from {source} and arrives about {time}.", { source: extra.source, time: fmtTime(extra.arrives_at) })
                 : t("A new one is on its way from {source}.", { source: extra.source })
-              : t("We're arranging the part now and will update you here.")}
+              : extra.state === "no_source"
+              ? extra.update_by
+                ? t("No store or supplier near us has one in stock right now. We'll update you here by {time}.", { time: whenText(extra.update_by, shopNowMs(), t) })
+                : t("No store or supplier near us has one in stock right now. {manager} is deciding the next step, and we'll tell you here when you'll hear from us.", { manager: car.manager })
+              : t("We're finding the part and will update you here.")}
           </p>
         </section>
       )}

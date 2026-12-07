@@ -868,6 +868,33 @@ def test_when_nothing_has_the_part_the_manager_gets_four_choices_and_a_follow_up
         clock.set_offset(0)
 
 
+def test_customer_never_hears_found_when_nobody_has_the_part(client):
+    from datetime import datetime
+
+    from source.no_source import _fmt
+
+    _nowhere("TOY-WP-2021")
+    report_pump(client)
+    # While Neha decides: looking for it, no deadline yet, and never "found" or "arranging"
+    car = client.get("/me/car", headers=as_(SARAH)).json()
+    pump = car["extra_parts"][0]
+    assert pump["state"] == "no_source" and pump["update_by"] is None
+    assert car["steps"][car["step"]] == "Extra repair found"
+    reply = client.post("/me/chat", json={"text": "Why is my car delayed?"}, headers=as_(SARAH)).json()["chat"][-1]["text"]
+    assert "No store or supplier near us has one in stock right now." in reply and "Neha Kapoor is deciding" in reply
+    assert "arranging" not in reply and "found one" not in reply.lower()
+
+    # Neha chooses: the customer is told the same deadline as the follow-up task and her text
+    stall_id = pending(client, NEHA)[0]["stall_id"]
+    out = client.post(f"/stalls/{stall_id}/no-source", json={"choice": "call_supplier", "manager_id": "Neha Kapoor"}).json()
+    pump = client.get("/me/car", headers=as_(SARAH)).json()["extra_parts"][0]
+    assert pump["state"] == "no_source" and pump["update_by"] == out["update_by"]
+    when = _fmt(datetime.fromisoformat(out["update_by"]))
+    assert f"will update you by {when}" in out["draft_text"]
+    reply = client.post("/me/chat", json={"text": "Why is my car delayed?"}, headers=as_(SARAH)).json()["chat"][-1]["text"]
+    assert f"We'll update you by {when}." in reply and "arranging" not in reply
+
+
 def test_send_home_frees_the_bay_but_is_refused_when_the_car_is_unsafe(client):
     _nowhere("TOY-WP-2021")
     report_pump(client)
@@ -1526,3 +1553,15 @@ def test_a_demo_reset_keeps_customer_links_and_tells_open_screens(client):
     assert after and after != before and r.json()["demo_epoch"] == after
     car = client.get("/me/car", headers={"X-Customer-Token": token})
     assert car.status_code == 200 and car.json()["ro_id"] == SARAH  # Sarah's open link still shows her car
+
+
+def test_the_demo_stores_plans_are_proven_optimal(client):
+    """The README's claim: at the demo store's size every plan the solver makes is proven optimal, not just the
+    best found in time. (The day starts "as booked", before any re-plan.)"""
+    assert client.get("/schedule", params={"store_id": 1}).json()["solver"]["status"] == "BOOKED"
+    plans = []
+    for ev in ({"type": "no_show", "ro_id": 4522},
+               {"type": "walk_in", "vin": "4T1G11AK9MU512345", "job_type": "battery replacement", "duration_minutes": 45}):
+        assert client.post("/events", json=ev).status_code == 200
+        plans.append(client.get("/schedule", params={"store_id": 1}).json())
+    assert [p["solver"]["status"] for p in plans] == ["OPTIMAL"] * 2

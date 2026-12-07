@@ -31,6 +31,19 @@ def _t(iso: Optional[str]) -> str:
     return datetime.fromisoformat(iso).strftime("%I:%M %p").lstrip("0")
 
 
+def _when(iso: str) -> str:
+    """The follow-up deadline as the customer's text says it: "12:15 PM" or "tomorrow 12:00 PM"."""
+    from source.no_source import _fmt
+
+    return _fmt(datetime.fromisoformat(iso))
+
+
+def _no_source(f: Dict[str, Any], extra: Dict[str, Any]) -> str:
+    when = f"We'll update you by {extra['update_by']}." if extra.get("update_by") else \
+        f"{f['manager']} is deciding the next step, and we'll tell you here when you'll hear from us."
+    return f"No store or supplier near us has one in stock right now. {when}"
+
+
 def wants_person(text: str) -> bool:
     low = text.lower()
     return any(w in low for w in HANDOVER_WORDS)
@@ -44,6 +57,8 @@ STATE_WORDS = {
     "coming": "the part is on its way",
     "held": "a part is set aside for the customer; it is only brought in once the customer taps Approve on the message in the app",
     "delivered": "the part has arrived at the bay; it is fitted when the technician gets to it",
+    "no_source": "no store or supplier nearby has the part in stock; the service team is deciding the next step and "
+                 "the customer is updated by the time in update_by (never promise an arrival time)",
 }
 
 
@@ -62,7 +77,8 @@ def facts(status: Dict[str, Any]) -> Dict[str, Any]:
         "extra_repair": [
             {"part": p["name"], "state": p["state"], "what_is_happening": STATE_WORDS.get(p["state"], p["state"]),
              "from": p.get("source"), "arrives": _t(p.get("arrives_at")) if p.get("arrives_at") else None,
-             "for_the_booked_job": bool(p.get("booked")), "fitted": bool(p.get("fitted"))}
+             "for_the_booked_job": bool(p.get("booked")), "fitted": bool(p.get("fitted")),
+             "update_by": _when(p.get("update_by")) if p.get("update_by") else None}
             for p in status["extra_parts"]
         ],
         "bill_total_inr": b["total"],
@@ -86,8 +102,10 @@ def _rules(text: str, f: Dict[str, Any]) -> str:
             why = f"{start} They've arrived, and the technician fits them as part of your {f['booked_job']}."
         elif extra["state"] == "coming":
             why = f"{start} They're on the way from {extra['from']} and arrive about {extra['arrives']}."
+        elif extra["state"] == "no_source":
+            why = f"The {extra['part']} for your {f['booked_job']} weren't on our shelf. {_no_source(f, extra)}"
         else:
-            why = f"{start} We're arranging them now and will update you shortly."
+            why = f"{start} We're finding them now and will update you shortly."
     elif extra:
         if extra.get("fitted"):
             why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. The new one has been fitted."
@@ -97,8 +115,10 @@ def _rules(text: str, f: Dict[str, Any]) -> str:
             why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. We've set one aside for you. Tap Approve on our message and we'll bring it in, or Not now to skip it."
         elif extra["state"] == "coming":
             why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. A new one is on its way from {extra['from']} and arrives about {extra['arrives']}."
+        elif extra["state"] == "no_source":
+            why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. {_no_source(f, extra)}"
         else:
-            why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. We're arranging the part now and will update you shortly."
+            why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. We're finding the part now and will update you shortly."
     if re.search(r"\b(why|delay|late|wrong|problem|issue)\b", low):
         return why or f"Nothing is wrong: your {f['booked_job']} is going to plan and the car should be ready at {f['current_ready_time']}."
     if re.search(r"\b(when|ready|time|how long|pick ?up|status|done|finish)\b", low):

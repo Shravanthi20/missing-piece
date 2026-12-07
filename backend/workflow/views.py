@@ -572,11 +572,20 @@ def car_status(ro: RepairOrder, db: Session, lang: Optional[str] = None) -> Dict
     parts = part_states(ro, db)
     stage = parts["stage"]
     extra = [p for p in parts["parts"] if p["state"] != "on_shelf"]
+    for p in extra:
+        # Nobody has the part: never "found" to the customer, while the manager decides or after.
+        # update_by is the follow-up deadline her text promises (None until the manager chooses).
+        if (p.get("waiting") or {}).get("kind") == "no_source":
+            p["state"] = "no_source"
+        if p["state"] == "no_source":
+            p["update_by"] = (p.get("follow_up") or {}).get("due_at")
+    if any(p["state"] == "no_source" for p in extra) and stage == "waiting_approval":
+        stage = "no_source"
     if ro.status == "completed":
         step = 4
     elif stage in ("coming", "delivered"):
         step = 3
-    elif stage in ("finding", "waiting_approval", "waiting_customer"):
+    elif stage in ("finding", "waiting_approval", "waiting_customer", "no_source"):
         step = 2
     elif ro.status in ("in_progress", "stalled"):
         step = 1
