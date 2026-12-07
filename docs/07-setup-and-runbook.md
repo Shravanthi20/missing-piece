@@ -57,7 +57,7 @@ Open http://localhost:5173. Vite proxies the API paths to port 8000.
 | `LLM_TIMEOUT_SECONDS` | `3.0` | AI time budget before the fallback answers |
 | `GEMINI_API_KEY` | empty | Used first if set |
 | `OPENAI_API_KEY` | empty | Used if no Gemini key |
-| `GEMINI_MODEL` / `OPENAI_MODEL` | `gemini-3.1-flash-lite` / `gpt-4o-mini` | Model names. `gemini-2.0-flash` has been retired. The free Gemini tier allows 15 requests a minute: plenty for the demo; turn on billing for heavy rehearsals |
+| `GEMINI_MODEL` / `OPENAI_MODEL` | `gemini-3.5-flash-lite` / `gpt-4o-mini` | Model names. `gemini-2.0-flash` and `gemini-2.5-flash` are retired for new users. `gemini-3.1-flash-lite` was slow and over its free quota in December 2026 tests; `gemini-3.5-flash-lite` answered in about 1–4 s. Each model has its own free quota, so switching models also helps after a 429. The free Gemini tier allows 15 requests a minute: plenty for the demo; turn on billing for heavy rehearsals |
 | `IDLE_BAY_COST_PER_HOUR_INR` | `3125.0` | ₹ per idle bay-hour |
 | `LOANER_CAR_COST_INR` | `1250.0` | Wait cost (₹) when a promise is missed |
 | `APP_URL` | `http://localhost:5173` | Where customers' private links point; set to a public tunnel URL to open them on other phones |
