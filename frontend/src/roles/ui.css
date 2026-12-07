@@ -768,6 +768,7 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; border: 1px solid 
 /* Approval card: reads like an RO line */
 .areq-op { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--mp-text-2); letter-spacing: .01em; }
 .areq-voice { margin: 0; padding: 6px 10px; border-left: 3px solid var(--gray-300); color: var(--mp-text-2); font-size: 14px; font-style: italic; }
+.areq-read { margin: 4px 0 0; font-size: 13px; }
 .aopts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 .aopts legend { grid-column: 1 / -1; }
 .aopt { align-items: flex-start; border-color: var(--mp-border-soft); }
@@ -971,6 +972,7 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; border: 1px solid 
 .director .dir-buttons { flex-wrap: nowrap; gap: 4px; }
 .director .dir-btn { height: 30px; padding: 0 9px; border-radius: 6px; background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .12); color: #e2e8f0; text-decoration: none; white-space: nowrap; }
 .director .dir-btn:hover:not(:disabled), .director .dir-btn.on { background: rgba(255, 255, 255, .14); border-color: rgba(255, 255, 255, .3); }
+.director .dir-btn[aria-pressed="false"] { color: #fbbf24; border-color: rgba(251, 191, 36, .5); }
 .director .dir-btn svg:last-child { opacity: 1; }
 .director .dir-play { white-space: nowrap; }
 .director .icon-btn { color: #94a3b8; }

@@ -269,6 +269,12 @@ function RequestCard({ r, onDone, notify, manager }) {
             {ro.tech ? ` · ${ro.tech}` : ""} · {ro.vehicle}
           </p>
           {r.note && <p className="areq-voice">“{r.note}”</p>}
+          {r.note && r.read_by && r.read_by !== "AI" && (
+            <p className="areq-read subtle">
+              {r.read_by === "keywords" ? t("Read by keyword rules") : t("No part found in the note")}
+              {r.why_not_ai ? ` · ${t("Why not AI")}: ${t(r.why_not_ai)}` : ""}
+            </p>
+          )}
         </>
       )}
 

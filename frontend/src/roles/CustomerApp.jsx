@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, fmtInr, fmtRupees, fmtTime } from "../api.js";
+import { shopNowMs } from "../shopClock.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { chime } from "../components/sound.js";
@@ -633,7 +634,8 @@ export default function CustomerApp({ id }) {
             <strong>{t("You're offline")}</strong>
             {feed.lastOk
               ? t("Showing the last confirmed update, from {time}.", {
-                  time: new Date(feed.lastOk).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" }),
+                  // On the shop clock, like every other time on the page
+                  time: fmtTime(new Date(Math.min(new Date(feed.lastOk).getTime() + shopNowMs() - Date.now(), shopNowMs()))),
                 })
               : t("Waiting for the connection.")}
             {feed.queue.length > 0 && ` ${t(feed.queue.length === 1 ? "1 action will be sent when you're back." : "{n} actions will be sent when you're back.", { n: feed.queue.length })}`}

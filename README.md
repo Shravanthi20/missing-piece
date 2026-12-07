@@ -17,6 +17,21 @@ An AI agent for dealership service departments. It **spots** a stalled repair th
 **TEK-QUBIT: Women of Impact 2026** · Theme 1: AI & Automation · Use case: Service Parts Shortage Resolver Agent<br/>
 Team **ImaginAI**: Shravanthi S · Saravana Priyaa C R · Amrita Vishwa Vidyapeetham
 
+<table>
+<tr>
+<td align="center" width="50%">
+<a href="https://www.youtube.com/watch?v=EWvr8IELXnU"><img src="https://img.youtube.com/vi/EWvr8IELXnU/hqdefault.jpg" alt="Missing Piece promo video" width="100%"/></a><br/>
+<b><a href="https://www.youtube.com/watch?v=EWvr8IELXnU">Promo video</a></b><br/>
+The problem and the product in a minute
+</td>
+<td align="center" width="50%">
+<a href="https://www.youtube.com/watch?v=ZnA6iT0fFO8"><img src="https://img.youtube.com/vi/ZnA6iT0fFO8/hqdefault.jpg" alt="Missing Piece feature walkthrough" width="100%"/></a><br/>
+<b><a href="https://www.youtube.com/watch?v=ZnA6iT0fFO8">Feature walkthrough</a></b><br/>
+Every feature, screen by screen
+</td>
+</tr>
+</table>
+
 </div>
 
 <table>

@@ -55,6 +55,8 @@ export default function Director({ running, onPlay, onStop, notify, onClock, onH
   const planQ = usePolling(() => api.schedule(STORE), open ? 3000 : 8000);
   const wayQ = usePolling(() => api.sourcing(STORE), open ? 3000 : 8000);
   const rosQ = usePolling(() => api.repairOrders(STORE), 30000);
+  const statusQ = usePolling(() => api.status(), 15000);
+  const aiOn = statusQ.data?.llm_enabled;
   const plan = planQ.data;
   const cars = useMemo(() => {
     const seen = new Map();
@@ -129,6 +131,17 @@ export default function Director({ running, onPlay, onStop, notify, onClock, onH
       const stall = await api.postNote(n.roId, n.note);
       notify(stall.status === "clear" ? t("Note sent: the part is on the shelf") : stall.needs_human_check
         ? t("Note sent: it doesn't name a part, so a person checks it") : t("Note sent: {bay} is waiting for a part", { bay: stall.bay }), "success");
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  }
+
+  /** The AI off: keyword rules read the notes, the maths still ranks and re-plans, texts use the template. */
+  async function toggleAi() {
+    try {
+      const next = await api.setLlm(!aiOn);
+      statusQ.refresh();
+      notify(next.llm_enabled ? t("AI on: it reads the notes and drafts the texts") : t("AI off: keyword rules read the notes"), "success");
     } catch (err) {
       notify(err.message, "error");
     }
@@ -212,6 +225,10 @@ export default function Director({ running, onPlay, onStop, notify, onClock, onH
             </button>
           ))}
         </Pop>
+        <button className="dir-btn dir-btn-text" onClick={toggleAi} disabled={off || aiOn == null} aria-pressed={!!aiOn}
+                aria-label={t("Switch the AI on or off")} data-tip={t("Switch the AI on or off")}>
+          {aiOn === false ? t("AI off") : t("AI on")}
+        </button>
       </div>
       {!onPlay && (
         <a className="dir-btn dir-btn-text" href="#/signin" data-tip={t("Sign in as someone else")} aria-label={t("Switch role")}>

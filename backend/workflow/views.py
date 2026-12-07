@@ -420,6 +420,9 @@ def approval_out(r: ApprovalRequest, db: Session) -> Dict[str, Any]:
         "needs_customer": bool(ro and r.kind == "plan" and needs_customer(ro, [p.get("part_no") for p in (r.picks or [])], db)),
         "plan_status": plan.status if plan else None,
         "note": stall.note if stall else "",
+        # Who read the technician's note, and why not the AI when keyword rules did
+        "read_by": stall.read_by if stall else None,
+        "why_not_ai": ((stall.notes or [{}])[-1] or {}).get("why_not_ai") if stall else None,
         "created_at": shop_time(r.created_at),
         "age_seconds": max(0, int((clock.now() - clock.from_utc(r.created_at)).total_seconds())),
         "decided_by": r.decided_by,

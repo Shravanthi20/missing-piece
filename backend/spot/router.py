@@ -193,7 +193,8 @@ def post_note(payload: NoteIn, db: Session = Depends(get_db)):
     else:
         ro.status = "stalled"
 
-    entry = {"text": payload.note.strip(), "flagged_at": flagged_at, "category": discovered_category, "under_way": under_way}
+    entry = {"text": payload.note.strip(), "flagged_at": flagged_at, "category": discovered_category, "under_way": under_way,
+             "read_by": read_by, "why_not_ai": note_res.get("fallback_reason")}
     if stall is None:
         # A new stuck job: the idle clock and the flag time start here, once.
         stall = Stall(ro_id=ro.id, status="open", flagged_at=flagged_at, created_at=datetime.utcnow(), notes=[])

@@ -448,7 +448,10 @@ def voice_note(payload: VoiceIn, user: User = Depends(current_user), db: Session
     for p in parts:
         p["already"] = p["category"] in already
     # guard: why the note wasn't given to the AI (a link, instructions to the AI ...), or None
-    return {**heard, "parts": parts, "read_by": read_by, "reader": reader, "catalogue": cat, "guard": info["guard"]}
+    # why_not_ai: why keyword rules read it instead (the guard refused the note, or the AI is off)
+    why_not = info["guard"] or ("AI switched off" if read_by == "keywords" and not settings.LLM_ENABLED else None)
+    return {**heard, "parts": parts, "read_by": read_by, "reader": reader, "catalogue": cat, "guard": info["guard"],
+            "why_not_ai": why_not}
 
 
 # ------------------------------------------------------------------ manager

@@ -382,6 +382,11 @@ function VoicePanel({ job, enabled, hold = false, clip = null, onLogged, notify 
               : t("Parts read by keyword rules")}
             {heard.language_code && heard.language_code !== "unknown" ? ` · ${heard.language_code}` : ""}
           </small>
+          {heard.read_by !== "AI" && heard.why_not_ai && (
+            <small className={`voice-why ${heard.guard ? "refused" : ""}`}>
+              {t("Why not AI")}: {t(heard.why_not_ai)}
+            </small>
+          )}
         </div>
       )}
 
