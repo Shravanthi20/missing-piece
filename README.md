@@ -6,7 +6,8 @@
 
 An AI agent for dealership service departments. It **spots** a stalled repair the moment a technician says it, **sources** the right part across sister stores and suppliers, and **re-plans** every bay so the customer still gets their car on time.
 
-![Tests](https://img.shields.io/badge/tests-190%20passing-2ea44f)
+[![checks](https://github.com/Shravanthi20/missing-piece/actions/workflows/checks.yml/badge.svg)](https://github.com/Shravanthi20/missing-piece/actions/workflows/checks.yml)
+![Tests](https://img.shields.io/badge/tests-220%20passing-2ea44f)
 ![Languages](https://img.shields.io/badge/languages-English%20·%20हिन्दी%20·%20ಕನ್ನಡ%20·%20தமிழ்-4f8cff)
 ![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
 ![React](https://img.shields.io/badge/frontend-React%20%2B%20Vite-61dafb)
@@ -52,7 +53,7 @@ Team **ImaginAI**: Shravanthi S · Saravana Priyaa C R · Amrita Vishwa Vidyapee
 **Run it**
 - [Quick start](#quick-start) · [Try it](#try-it) · [Tests and proof](#tests-and-proof)
 - [What it's worth](#what-its-worth) · [Demo data](#demo-data) · [API](#api) · [Technology](#technology) · [Repository layout](#repository-layout)
-- [What's built](#whats-built) · [Future scope](#future-scope) · [Documentation](#documentation)
+- [What's built](#whats-built) · [Limits](#limits) · [Future scope](#future-scope) · [Documentation](#documentation)
 
 ---
 
@@ -197,7 +198,7 @@ What if Arjun says **Keep it here**? The request moves to the next usable source
 | How does the customer know what's going on? | A private tracking page: live status and ready time, texts in her language, approve or decline new work, chat, bill and payment. It keeps working offline. | `#/c/<code>` from her text. [More](#when-the-customers-connection-drops) |
 | What's it worth to a dealer? | It depends on your numbers, so the calculator uses them. Stuck jobs, hours saved and promises kept come from the store's own data; everything else can be edited, and each result shows its sum. | Manager → Reports → *What it's worth a month*. [More](#what-its-worth) |
 | Does it scale and survive failures? | Stock changes are queued per store (Redis Streams) and handled by stateless workers. Stock rows are locked, and orders have unique keys. | [Edge cases](#edge-cases-handled) |
-| How do you know it works? | 190 automated tests; 50 replayed stall scenarios against the usual way; the lending-risk model checked on 90 held-out days. | [Tests and proof](#tests-and-proof) |
+| How do you know it works? | 220 automated tests, run on every push by GitHub Actions; a 15-step end-to-end browser walkthrough; 50 replayed stall scenarios against the usual way; the lending-risk model checked on 90 held-out days. And a list of what it does *not* prove. | [Tests and proof](#tests-and-proof) · [Limits](#limits) |
 
 ---
 
@@ -644,7 +645,9 @@ $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
 python -m pytest -q
 ```
 
-Tests use their own SQLite file and switch the AI off, so they need no network or keys, and never read or write the saved Sarvam answers. The full suite is **220 passing, 5 skipped** (the 5 need PostgreSQL: set `TEST_POSTGRES_URL`) and takes about 3 minutes.
+Tests use their own SQLite file and switch the AI off, so they need no network or keys, and never read or write the saved Sarvam answers. The full suite is **220 passing, 5 skipped** (the 5 need PostgreSQL: set `TEST_POSTGRES_URL`) and takes about 3 minutes. `PYTEST_DISABLE_PLUGIN_AUTOLOAD` keeps unrelated pytest plugins installed on your machine from loading.
+
+**On every push and pull request**, [GitHub Actions](.github/workflows/checks.yml) runs three jobs: the full test suite on SQLite, the 5 row-lock and order-key tests against a real PostgreSQL 16, and a production build of the web app.
 
 ### The 15-step walkthrough, end to end
 
@@ -829,6 +832,35 @@ missing-piece/
 | **Showing its working**: why not the other sources, lending risk from a demand model, plan-change notices, ROI calculator | ✅ Done |
 | **Front door**: animated landing page, How to Use with 25 walkthroughs | ✅ Done |
 | **Presenting**: 15-step walkthrough with live choices, held shop clock, preflight, end card from the event log, saved Sarvam answers, end-to-end browser test | ✅ Done, passes 3 runs in a row |
+
+## Limits
+
+What Missing Piece does not prove yet, so the numbers above are read the right way.
+
+**The data**
+- **The dealer group is made up.** 3 stores, 12 bays, 7 technicians, 31 parts, 3 suppliers and 21 repair orders. No public dataset of dealer repair orders, bays or multi-store stock exists. The numbers compare methods; they don't predict a dealer's savings.
+- **Parts demand is synthetic too.** The lending-risk model is scored on held-out days of data we generated ourselves, with patterns we put in. So the Brier score shows the model learns those patterns, not that it would be right on a real store. It reads a standard DMS parts-sales export, so this is the first thing to swap.
+- **Prices, distances, delivery times and the ₹3,125 idle-bay hour are illustrative.** Delivery times are single values, not ranges. Real shuttles and vendor runs leave at set times.
+
+**The 50-scenario test**
+- **The baseline is "the usual way":** phone the first supplier on the list and leave the car on the lift, with nobody re-planning. That is how many shops still work, but it is the weakest baseline there is. Most of the −93% idle bay hours comes from re-planning the frozen bay and picking a faster source. A shop that already calls the *fastest* supplier would see a much smaller gain. We haven't measured that case yet.
+- **50 scenarios, one seed, one 4-bay store day each.** It's enough to show the direction, not the size of the effect at a real dealership.
+- **The note test is 20 notes we labelled ourselves.** The AI's 20/20 and the keyword rules' 16/20 are on notes written by the same team. They are not held out, and no outside writer has been used yet.
+
+**The demo, not a product**
+- **There's no real sign-in.** `#/signin` picks a person with no password. Customer links are random codes, but anyone can open any staff screen.
+- **There's no live link to a dealer system or supplier.** Stock, orders and deliveries come from the seed and from what people tap. A part is "arrived" only when someone checks it in.
+- **There's no hosted copy yet.** It runs locally. Customer links on real phones need a public HTTPS address (a tunnel) in `APP_URL`.
+- **Texts go to the in-app customer page and Web Push, not real SMS.** Payments run in Razorpay test mode only.
+- **The AI uses outside services** (Gemini or OpenAI for notes and wording, Sarvam for voice and translation). Without keys, keyword rules and hand-written templates take over, which covers fewer phrasings and fewer languages. The `google-generativeai` SDK is deprecated and needs moving to its successor.
+
+**The planner**
+- **It plans one day at a time,** in 15-minute slots. Work that doesn't fit today is flagged, not planned into tomorrow.
+- **The source is chosen first, then the day is planned.** Every source gets its own full re-plan ("why not"), but source and schedule are not chosen in one joint model.
+- **It's tested on small days.** The 50-scenario store has 4 bays and the demo has 12. Solve time (0.86 s on average) hasn't been measured on a 40- or 60-bay dealership.
+
+**Testing**
+- **The 220 backend tests and the web app build run on every push.** The 15-step browser walkthrough doesn't: it needs a running backend, the AI switched on and a public `APP_URL`, so it is run by hand (it passes 3 runs in a row).
 
 ## Future scope
 
