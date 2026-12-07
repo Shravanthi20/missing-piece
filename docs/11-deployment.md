@@ -60,7 +60,8 @@ Every visitor shares one demo day. So the hosted copy uses the demo guards (the 
    - root directory: `backend/` (Python 3.11.9 from `backend/.python-version`)
    - build: `pip install -r requirements.txt`
    - start: `uvicorn main:app --host 0.0.0.0 --port $PORT --proxy-headers`
-   - health check: `/health` (no database work, so a ping is cheap)
+   - no health check path, on purpose: Render's check gives up after 5 seconds, and on 0.1 CPU a busy moment (start-up, a plan) can take longer. Failed checks make Render restart the service, which wipes the demo data. Render still checks that the port is open, and the uptime pinger calls `/health`
+   - if your service was created with a health check path, remove it: Render → service → **Settings → Health Check Path**, clear it and save
 3. Set the environment variables (Render → service → Environment):
 
 | Variable | Value |
@@ -117,6 +118,8 @@ Start it a few hours before judging and pause it afterwards to save instance hou
 | Symptom | Fix |
 |---|---|
 | The first load hangs for up to a minute | The backend was asleep. Check the pinger is running |
+| Render emails *HTTP health check failed (timed out after 5 seconds)* | The 0.1 CPU was busy (starting up or planning). Clear **Settings → Health Check Path** on Render so a busy moment doesn't restart the service |
+| Every click feels about a quarter of a second slow | Render's default region is Oregon (US). A service in **Singapore** is closer to India, but Render can't move a service: create a new one there and update `VITE_API_URL` on Vercel |
 | "Failed to fetch" / CORS error in the console | `CORS_ORIGINS` on Render must match the Vercel URL exactly (https, no trailing slash) |
 | Customer links open `localhost` | Set `APP_URL` on Render to the Vercel URL and redeploy |
 | A demo button says *Demo controls need the presenter link* | Open the presenter link once in that browser |

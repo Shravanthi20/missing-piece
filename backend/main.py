@@ -148,6 +148,7 @@ app.include_router(workflow_router, tags=["Roles"])
 
 @app.get("/health")
 @app.head("/health", include_in_schema=False)
-def health():
-    """Keep-alive and the host's health check: no database, no clock, nothing written."""
+async def health():
+    """Keep-alive ping: no database, no clock, nothing written. Async, so it answers on the event loop
+    instead of queuing behind slow requests in the thread pool (a plan, an AI call)."""
     return {"status": "ok", "service": "missing-piece"}

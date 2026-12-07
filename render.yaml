@@ -11,10 +11,13 @@ services:
     name: missing-piece-api
     runtime: python
     plan: free
+    region: singapore # closest Render region to India; Render can't move a service once it exists
     rootDir: backend # build and start run in backend/ (also picks up backend/.python-version)
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips "*"
-    healthCheckPath: /health
+    # No healthCheckPath on purpose: Render's health check times out after 5 s, and on 0.1 CPU a busy
+    # moment (start-up, a plan) can take longer. Failed checks make Render restart the service, which
+    # wipes the demo data. Render still checks that the port is open; an uptime pinger calls /health.
     autoDeploy: true
     envVars:
       - key: PYTHON_VERSION
