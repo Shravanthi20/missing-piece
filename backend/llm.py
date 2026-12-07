@@ -61,6 +61,13 @@ def call_llm(prompt: str, timeout: Optional[float] = None) -> Optional[str]:
 
 
 def _sarvam_text(prompt: str, timeout: float) -> str:
+    import sarvam_cache
+
+    k = sarvam_cache.key("https://api.sarvam.ai/v1/chat/completions", settings.SARVAM_LLM_MODEL, 0.1, prompt)
+    return sarvam_cache.fetch("chat", k, lambda: _sarvam_chat(prompt, timeout))
+
+
+def _sarvam_chat(prompt: str, timeout: float) -> str:
     resp = httpx.post(
         "https://api.sarvam.ai/v1/chat/completions",
         headers={"api-subscription-key": settings.SARVAM_API_KEY},

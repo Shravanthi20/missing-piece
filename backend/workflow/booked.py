@@ -1,17 +1,19 @@
 """
 A booked job whose own parts aren't on our shelf is sourced before anyone has to notice.
 
-Every 15 seconds (with the other background jobs) the agent looks at today's open repair orders:
-a part the booked job uses (a brake job: pads and rotors) that isn't in stock, and isn't already
-being found, coming or waiting, goes through Spot as a note from the agent, exactly like a
-technician's report. The pipeline then checks sister stores and suppliers; a booked job's own
+Every 15 seconds (with the other background jobs) the agent looks at today's open repair orders
+whose booked start is within BOOKED_CHECK_LEAD_MINUTES: a part the booked job uses (a brake job:
+pads and rotors) that isn't in stock, and isn't already being found, coming or waiting, goes
+through Spot as a note from the agent, exactly like a technician's report. The pipeline then checks sister stores and suppliers; a booked job's own
 part needs no customer approval.
 """
+from datetime import datetime, timedelta
 from typing import List
 
 from sqlalchemy.orm import Session
 
 import clock
+from config import settings
 from models import RepairOrder, Stall
 
 OPEN = ("scheduled", "in_progress", "stalled")
@@ -28,6 +30,12 @@ def missing_booked(ro: RepairOrder, db: Session) -> List[str]:
     return [c for c in gone if c not in handled]
 
 
+def check_at(ro: RepairOrder) -> datetime:
+    """When the agent checks this booking's parts: the lead time before its booked start."""
+    start = ro.starts_at or (ro.promised_at - timedelta(minutes=ro.duration_minutes))
+    return start - timedelta(minutes=settings.BOOKED_CHECK_LEAD_MINUTES)
+
+
 def source_booked_parts(db: Session, run_now: bool = False) -> List[int]:
     """Start finding every missing booked part; returns the stalls opened. run_now runs the pipeline inline (tests)."""
     from spot.router import NoteIn, post_note
@@ -38,16 +46,17 @@ def source_booked_parts(db: Session, run_now: bool = False) -> List[int]:
            .order_by(RepairOrder.promised_at).all())
     from workflow.locks import ro_lock
 
+    now = clock.now()
     for ro in ros:
-        if not missing_booked(ro, db):
-            continue
+        if check_at(ro) > now or not missing_booked(ro, db):
+            continue  # not yet: its parts are checked closer to its start
         with ro_lock(ro.id):
             # Checked again under the car's lock: a technician may have just reported the same part
             db.expire_all()
             cats = missing_booked(ro, db)
             stall = None
             for cat in cats:
-                stall = post_note(NoteIn(ro_id=ro.id, note=f"Needs a new {cat}. Not on our shelf for the booked {ro.job_type}."), db)
+                stall = post_note(NoteIn(ro_id=ro.id, note=f"Needs new {cat}. Not on our shelf for the booked {ro.job_type}.", booked=True), db)
             db.commit()
         if stall and stall.status == "open" and stall.missing:
             started.append(stall.id)
@@ -60,32 +69,12 @@ def source_booked_parts(db: Session, run_now: bool = False) -> List[int]:
     return started
 
 
-HOLD_KEY = "presenter_hold_booked"
-
-
-def held(db: Session) -> bool:
-    """The presenter's walkthrough holds the automatic check until its own step (Act 2) runs it."""
-    from models import AppState
-
-    return db.query(AppState).filter(AppState.key == HOLD_KEY).first() is not None
-
-
-def set_hold(db: Session, on: bool) -> None:
-    from models import AppState
-
-    db.query(AppState).filter(AppState.key == HOLD_KEY).delete()
-    if on:
-        db.add(AppState(key=HOLD_KEY, value="1"))
-
-
 def run_check() -> None:
-    """The background job (not while the presenter's walkthrough holds it)."""
+    """The background job."""
     from database import SessionLocal
 
     with SessionLocal() as db:
         try:
-            if held(db):
-                return
             source_booked_parts(db)
         except Exception:  # noqa: BLE001 - tried again in 15 seconds
             db.rollback()

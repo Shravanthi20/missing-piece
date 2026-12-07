@@ -3,6 +3,7 @@ Role-based API: technicians report, store managers decide what the agent may not
 customers follow their car, chat, choose how to get it back and pay.
 """
 import hashlib
+import logging
 import hmac
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
@@ -1044,6 +1045,9 @@ def payment_failed(payload: PayFailIn, user: User = Depends(current_user), db: S
     _reconcile(ro, db, user.name)  # it may have gone through after all (a bank page in another window)
     b = bill(ro, db)
     if b["paid"]:
+        if not payload.cancelled:
+            logging.getLogger(__name__).warning(
+                "Razorpay checkout reported a failure for a paid order %s: %s", payload.order_id, payload.reason.strip()[:160])
         return views.car_status(ro, db)
     reason = payload.reason.strip()[:160]
     audit(db, user.name, "payment_cancelled" if payload.cancelled else "payment_failed",

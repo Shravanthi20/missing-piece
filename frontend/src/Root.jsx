@@ -91,6 +91,7 @@ function useReloadOnReset() {
     const check = async () => {
       try {
         const s = await api.status();
+        if (window.__mpResetting) return; // this page's own reset: the new day is known when it answers
         const epoch = s?.demo_epoch || "";
         if (known === null) known = epoch;
         else if (epoch !== known) {

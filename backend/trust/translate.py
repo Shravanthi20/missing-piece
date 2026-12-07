@@ -365,11 +365,17 @@ def local_name(name: str, lang: str) -> str:
         return name
     key = (name, lang)
     if key not in _NAMES:
-        try:
+        import sarvam_cache
+
+        def ask() -> str:
             resp = httpx.post(SARVAM_TRANSLITERATE_URL, headers={"api-subscription-key": settings.SARVAM_API_KEY},
                               json={"input": name, "source_language_code": "en-IN", "target_language_code": f"{lang}-IN"},
                               timeout=settings.SARVAM_TIMEOUT_SECONDS)
-            out = (resp.json().get("transliterated_text") or "").strip() if resp.status_code < 400 else ""
+            return (resp.json().get("transliterated_text") or "").strip() if resp.status_code < 400 else ""
+
+        k = sarvam_cache.key(SARVAM_TRANSLITERATE_URL, "en-IN", f"{lang}-IN", name)
+        try:
+            out = sarvam_cache.fetch("transliterate", k, ask)
         except (httpx.HTTPError, ValueError):
             return name  # not remembered: tried again next time
         _NAMES[key] = out or name

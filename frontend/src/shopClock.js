@@ -8,10 +8,14 @@ import { useEffect, useState } from "react";
  * server every few seconds, and set at once from any answer that carries it (api.js passes on
  * every `shop_offset_seconds` it sees). A change is sent to every other window and frame of the
  * app on this computer, so the three panels of the live view change together.
+ *
+ * While the guided walkthrough runs, the server holds the clock (paused): every screen then shows
+ * that one time, unmoving, until a step moves it.
  */
 const REFRESH_MS = 5000;
 const listeners = new Set();
 let offsetMs = null; // null until the first answer
+let pausedAtMs = null; // the shop time the clock is held at, while paused
 let channel = null;
 
 try {
@@ -21,23 +25,36 @@ try {
   /* no BroadcastChannel: each window still reads the server every few seconds */
 }
 
-function apply(ms, share) {
+function apply(reading, share) {
+  const { ms, at } = reading || {};
   if (typeof ms !== "number" || Number.isNaN(ms)) return;
-  if (offsetMs !== null && Math.abs(ms - offsetMs) < 1000) return;
+  if (at != null) {
+    if (pausedAtMs !== null && Math.abs(at - pausedAtMs) < 1000) return;
+  } else if (pausedAtMs === null && offsetMs !== null && Math.abs(ms - offsetMs) < 1000) return;
   offsetMs = ms;
-  if (share) channel?.postMessage(ms);
+  pausedAtMs = at ?? null;
+  if (share) channel?.postMessage({ ms, at: pausedAtMs });
   listeners.forEach((fn) => fn());
 }
 
-/** The server said where the shop clock is (seconds ahead of real time). */
-export function setShopOffset(seconds) {
-  apply(Math.round(seconds * 1000), true);
+function reading(seconds, paused) {
+  const ms = Math.round(seconds * 1000);
+  // A held clock is always on a whole minute: snap to it (the offset comes in whole seconds, a little late)
+  return { ms, at: paused ? Math.round((Date.now() + ms) / 60000) * 60000 : null };
+}
+
+/** The server said where the shop clock is (seconds ahead of real time), and whether it's held. */
+export function setShopOffset(seconds, paused = false) {
+  apply(reading(seconds, paused), true);
 }
 
 async function load() {
   try {
     const res = await fetch("/system/status");
-    if (res.ok) apply(((await res.json()).shop_offset_seconds || 0) * 1000, false);
+    if (res.ok) {
+      const s = await res.json();
+      apply(reading(s.shop_offset_seconds || 0, !!s.shop_clock_paused), false);
+    }
   } catch {
     /* offline: keep the last offset */
   }
@@ -58,7 +75,12 @@ function start() {
 
 /** The shop's time now, in ms. */
 export function shopNowMs() {
-  return Date.now() + (offsetMs || 0);
+  return pausedAtMs ?? Date.now() + (offsetMs || 0);
+}
+
+/** True while the walkthrough holds the shop clock. */
+export function shopClockPaused() {
+  return pausedAtMs !== null;
 }
 
 /** The shop clock; the component re-renders when the minute changes or the clock jumps

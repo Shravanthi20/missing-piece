@@ -58,7 +58,8 @@ export const ACTIONS = {
   part_late: "Reported a late part",
 };
 
-export function actionLabel(action) {
+export function actionLabel(action, input) {
+  if (action === "stall_flagged" && input?.booked) return "Parts missing for a booked job";
   if (ACTIONS[action]) return ACTIONS[action];
   const words = (action || "").replace(/_/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);

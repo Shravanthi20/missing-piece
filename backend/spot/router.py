@@ -123,6 +123,7 @@ def _build_stall_out(stall: Stall, db: Session) -> StallOut:
         flagged_at=stall.flagged_at,
         status=stall.status,
         created_at=_as_utc(stall.created_at),
+        started_at=clock.from_utc(stall.created_at) if stall.created_at else None,
         store_id=ro.store_id if ro else 0,
         store_name=store.name if store else "",
         job_type=job_type,
@@ -219,7 +220,8 @@ def post_note(payload: NoteIn, db: Session = Depends(get_db)):
         why = f"No {names(stock_res['missing'])} on the shelf" + (f"; {names(stock_res['held'])} set aside" if stock_res["held"] else "")
     audit(db, AGENT, action,
           {"ro_id": ro.id, "store_id": ro.store_id, "note": payload.note.strip(), "read_by": read_by,
-           "part": discovered_category, "missing": stock_res["missing"], "held": stock_res["held"]}, why)
+           "part": discovered_category, "missing": stock_res["missing"], "held": stock_res["held"],
+           **({"booked": True} if payload.booked else {})}, why)
     db.commit()
     publish(ro.store_id, "note_added", ro_id=ro.id, status=stall.status)
     db.refresh(stall)
@@ -400,6 +402,7 @@ def _system_status() -> SystemStatus:
         shop_now=clock.now(),
         shop_clock_shifted=clock.is_shifted(),
         shop_offset_seconds=clock.offset_seconds(),
+        shop_clock_paused=clock.paused(),
         demo_epoch=_epoch(),
     )
 
@@ -428,12 +431,18 @@ def toggle_llm(payload: LlmToggleIn):
 
 
 @router.post("/demo/reset")
-def demo_reset(presenter: bool = False):
+def demo_reset():
     """Drop and reseed the demo data so the demo starts from the same state every time.
-    presenter=true (the presenter's walkthrough) holds the automatic booked-parts check until
-    /demo/booked-check runs it at its own step."""
+    The background jobs pause meanwhile, and a second reset waits for the first."""
     if not settings.DEMO_MODE:
         raise HTTPException(status_code=403, detail="Demo reset is turned off (DEMO_MODE=false)")
+    from workflow.locks import demo_gate
+
+    with demo_gate:
+        return _reset()
+
+
+def _reset():
     import json as _json
     import secrets
 
@@ -450,14 +459,21 @@ def demo_reset(presenter: bool = False):
         epoch = f"{datetime.now(timezone.utc).isoformat()}-{secrets.token_hex(3)}"
         db.query(AppState).filter(AppState.key == "demo_epoch").delete()
         db.add(AppState(key="demo_epoch", value=_json.dumps(epoch)))
-        from workflow.booked import set_hold
-
-        set_hold(db, presenter)
         db.commit()
     from trust.queue import clear_streams
 
     cleared = clear_streams()  # old events must not re-plan the fresh day
     return {"status": "reset", "streams_cleared": cleared, "demo_epoch": epoch}
+
+
+def _answers(url: str) -> bool:
+    """The address answers with the app (any 2xx/3xx), within a few seconds."""
+    import httpx
+
+    try:
+        return httpx.get(url.rstrip("/") + "/", timeout=6, follow_redirects=True).status_code < 400
+    except httpx.HTTPError:
+        return False
 
 
 def preflight_problems() -> list:
@@ -469,6 +485,10 @@ def preflight_problems() -> list:
         problems.append(
             f"APP_URL is {settings.APP_URL.strip() or 'not set'}, so customer texts would carry a link only this computer can open. "
             "Set APP_URL in backend/.env to the public address (your tunnel), then restart the backend.")
+    elif not _answers(settings.APP_URL):
+        problems.append(
+            f"APP_URL ({settings.APP_URL.strip()}) doesn't answer, so the link in customer texts wouldn't open. "
+            "A quick tunnel gets a new address each time it restarts: start it, put its address in backend/.env, restart the backend.")
     if not settings.LLM_ENABLED:
         problems.append("The AI is switched off, so Ravi's voice note would be read by keyword rules. Switch the AI on first.")
     return problems
@@ -481,35 +501,56 @@ def demo_preflight():
     return {"ok": not problems, "problems": problems, "app_url": settings.APP_URL}
 
 
-class PresenterIn(BaseModel):
-    on: bool
+@router.post("/demo/clock/pause")
+def clock_pause():
+    """The guided walkthrough holds the shop clock (and calls this as its heartbeat while it runs)."""
+    from workflow.locks import demo_gate
+
+    if not demo_gate.acquire(timeout=15):  # a reset is running: the next heartbeat holds the new day
+        return {"paused": False, "shop_now": clock.now()}
+    try:
+        return {"paused": True, "shop_now": clock.pause()}
+    finally:
+        demo_gate.release()
 
 
-@router.post("/demo/presenter")
-def demo_presenter(payload: PresenterIn):
-    """Hold (on) or release (off) the automatic booked-parts check; the walkthrough releases it when it stops."""
-    if not settings.DEMO_MODE:
-        raise HTTPException(status_code=403, detail="Demo controls are turned off (DEMO_MODE=false)")
-    from workflow.booked import set_hold
+@router.post("/demo/clock/resume")
+def clock_resume():
+    """The walkthrough ended or stopped: the shop clock runs again from where it was held."""
+    clock.resume()
+    return {"paused": False, "shop_now": clock.now()}
 
-    with SessionLocal() as db:
-        set_hold(db, payload.on)
-        db.commit()
-    return {"held": payload.on}
+
+@router.get("/demo/sarvam-usage")
+def sarvam_usage(reset: bool = False):
+    """Sarvam requests since the backend started (or the last reset=true): answered from the saved
+    answers ("hits") vs real calls that spend credits ("calls"), by kind."""
+    import sarvam_cache
+
+    return sarvam_cache.stats(reset=reset)
 
 
 @router.post("/demo/booked-check")
-def demo_booked_check():
-    """Run the booked-parts check now, on the shop clock (the walkthrough's Act 2), and release the hold."""
+def demo_booked_check(ro_id: Optional[int] = None):
+    """Run the booked-parts check now instead of waiting up to 15 s for the background run. Same rule:
+    only bookings whose start is within the lead time. With ro_id, the shop clock first skips to that
+    booking's check time (its start minus the lead) if that is still ahead, as the Director's skips do."""
     if not settings.DEMO_MODE:
         raise HTTPException(status_code=403, detail="Demo controls are turned off (DEMO_MODE=false)")
-    from workflow.booked import set_hold, source_booked_parts
+    from models import RepairOrder
+    from workflow.booked import check_at, source_booked_parts
 
     with SessionLocal() as db:
-        set_hold(db, False)
-        db.commit()
+        ro = db.query(RepairOrder).filter(RepairOrder.id == ro_id).first() if ro_id else None
+        if ro_id and ro is None:
+            raise HTTPException(status_code=404, detail=f"Repair order #{ro_id} not found")
+        if ro is not None:
+            ahead = (check_at(ro) - clock.now()).total_seconds()
+            if ahead > 0:
+                clock.set_offset(clock.offset_seconds() + ahead, db=db)
+                db.commit()  # saved now: every screen (and the flag's time) reads the same clock
         started = source_booked_parts(db, run_now=True)
-    return {"stalls": started}
+    return {"stalls": started, "shop_now": clock.now().isoformat()}
 
 
 class AdvanceIn(BaseModel):
@@ -525,6 +566,7 @@ def demo_advance(payload: AdvanceIn):
 
     with SessionLocal() as db:
         clock.set_offset(clock.offset_seconds() + payload.minutes * 60, db=db)
+        db.commit()
         done = check(db)
         from replan.arrivals import arrive_due
 

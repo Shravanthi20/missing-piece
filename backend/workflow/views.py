@@ -22,7 +22,7 @@ def shop_time(utc: Optional[datetime]) -> Optional[str]:
     """A row stamped in UTC, shown on the shop clock (which may run on demo time)."""
     if utc is None:
         return None
-    return (clock.now() - (datetime.utcnow() - utc)).isoformat()
+    return clock.from_utc(utc).isoformat()
 
 
 def vehicle_label(ro: RepairOrder, db: Session) -> str:
@@ -40,7 +40,13 @@ def ro_card(ro: RepairOrder, db: Session) -> Dict[str, Any]:
     tech = db.query(Technician).filter(Technician.id == ro.tech_id).first() if ro.tech_id else None
     store = db.query(Store).filter(Store.id == ro.store_id).first()
     live = latest_schedule(ro.store_id, db)
-    pickup = (live.schedule.get("pickups", {}).get(str(ro.id)) if live else None) or None
+    planned = (live.schedule.get("pickups", {}).get(str(ro.id)) if live else None) or None
+    pickup = planned
+    shown = planned or _iso(ro.promised_at)
+    if shown and ro.status != "completed":
+        now = clock.now()
+        if datetime.fromisoformat(shown).replace(tzinfo=None) < now:
+            pickup = now.replace(second=0, microsecond=0).isoformat()  # never a ready time that has already gone by
     return {
         "ro_id": ro.id,
         "customer": ro.customer_name,
@@ -415,7 +421,7 @@ def approval_out(r: ApprovalRequest, db: Session) -> Dict[str, Any]:
         "plan_status": plan.status if plan else None,
         "note": stall.note if stall else "",
         "created_at": shop_time(r.created_at),
-        "age_seconds": int((datetime.utcnow() - r.created_at).total_seconds()),
+        "age_seconds": max(0, int((clock.now() - clock.from_utc(r.created_at)).total_seconds())),
         "decided_by": r.decided_by,
         "decided_at": shop_time(r.decided_at),
         "decision_note": r.note,
@@ -577,6 +583,8 @@ def car_status(ro: RepairOrder, db: Session, lang: Optional[str] = None) -> Dict
     from spot.parts_map import parts_for_job
 
     own = set(parts_for_job(ro.job_type, db))
+    for p in extra:
+        p["booked"] = (p.get("category") or "") in own  # a part the booked job needs, not a repair found during it
     if not extra:
         steps = ["Booked", "In service", "Ready for pickup"]
         step = 2 if ro.status == "completed" else min(step, 1)

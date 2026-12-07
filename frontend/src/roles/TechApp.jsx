@@ -7,6 +7,7 @@ import { LANGS, useT } from "./i18n.jsx";
 import { AnimatePresence, motion } from "motion/react";
 import { AllInPlace, PartIcon } from "../components/Art.jsx";
 import { useBanners, useShopOffset } from "../components/Phone.jsx";
+import { shopNowMs } from "../shopClock.js";
 import BayDisplay, { AT_BAY, BayCar, FitTick, StatePill, finished, noticeText, pickNow, workOf } from "./TechBay.jsx";
 
 // What the manager chose when no store or supplier has the part
@@ -1066,7 +1067,7 @@ export default function TechApp({ id }) {
   }, []);
   const banner = useCallback((b) => {
     push(b);
-    setLog((l) => [{ ...b, id: `${Date.now()}-${Math.random()}`, at: Date.now() + offset.current }, ...l].slice(0, 40));
+    setLog((l) => [{ ...b, id: `${Date.now()}-${Math.random()}`, at: shopNowMs() }, ...l].slice(0, 40));
     setUnread((n) => n + 1);
   }, [push]);
   useDeliveryPing(jobsQ.data, banner, pwa);
@@ -1077,13 +1078,17 @@ export default function TechApp({ id }) {
     const list = noticesQ.data && noticesQ.data.filter((n) => !n.seen_at);
     if (!list) return;
     if (noteSeen.current) {
-      list.filter((n) => !noteSeen.current.has(n.id)).forEach((n) =>
+      // Several jobs moved by one re-plan: one banner, not a pile of them
+      const fresh = list.filter((n) => !noteSeen.current.has(n.id));
+      if (fresh.length) {
+        const first = (({ what, change }) => `${what} · ${change}`)(noticeText(fresh[0], tt, jobsQ.data || []));
         banner({
           tone: "wait",
           title: t("Your plan changed"),
-          body: (({ what, change }) => `${what} · ${change}`)(noticeText(n, tt, jobsQ.data || [])),
+          body: fresh.length > 1 ? `${first} · ${t("{n} more", { n: fresh.length - 1 })}` : first,
           onOpen: () => setView("messages"),
-        }));
+        });
+      }
     }
     noteSeen.current = new Set(list.map((n) => n.id));
   }, [noticesQ.data]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1159,7 +1164,12 @@ export default function TechApp({ id }) {
       </span>
       <h2>
         {user ? t("Hi {name}", { name: user.name }) : "…"}
-        <span className="h1-soft"> · {t(jobs.length === 1 ? "{n} job" : "{n} jobs", { n: jobs.length })}</span>
+        <span className="h1-soft">
+          {" · "}
+          {jobs.length && jobs.every(finished)
+            ? t(jobs.length === 1 ? "{n} job done" : "{n} jobs done", { n: jobs.length })
+            : t(jobs.length === 1 ? "{n} job" : "{n} jobs", { n: jobs.length })}
+        </span>
       </h2>
       {waiting > 0 && <p className="subtle">{t("{n} waiting on a part", { n: waiting })}</p>}
       {inactive ? (
@@ -1199,7 +1209,7 @@ export default function TechApp({ id }) {
             <>
               {hello}
               <PlanNotices items={notes} onAck={ackNotices} jobs={jobs} />
-              <MyBay job={pickNow(jobs, Date.now() + offset.current)} />
+              <MyBay job={pickNow(jobs, shopNowMs())} />
               {jobsQ.loading && !jobs.length && <div className="skeleton" style={{ height: 160, borderRadius: 16 }} />}
               {empty}
               {jobs.filter((j) => !finished(j)).map(card)}

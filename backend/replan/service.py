@@ -286,7 +286,7 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
             # Preview: as if the manager approved a fix whose part arrives at this time.
             arrival = assume[ro.id]
             blocked = None if arrival else "Part ordered: delivery time to confirm"
-        booked_start = ro.promised_at - timedelta(minutes=ro.duration_minutes)
+        booked_start = ro.starts_at or (ro.promised_at - timedelta(minutes=ro.duration_minutes))
         # Under way: in progress, or stuck after work had started (a note on a booking that
         # hasn't started yet doesn't make it under way).
         under_way = ro.status == "in_progress" or (
@@ -329,7 +329,8 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
                 "overtime": overtime_slots if decision and decision.get("choice") == "overtime" else 0,
                 "decision": decision,
                 "state": "planned",
-                "earliest": now,
+                # A booked job never starts before the car's booked time; the pieces after it follow it
+                "earliest": max(now, ro.starts_at) if idx == 0 and ro.starts_at else now,
                 "fixed": None,
                 "arrival": None,
                 "waiting_reason": None,
@@ -338,7 +339,7 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
             if missing and blocked:
                 item["state"], item["waiting_reason"] = "waiting", blocked
             elif missing and arrival is not None:
-                item["state"], item["arrival"], item["earliest"] = "part_coming", arrival, max(now, arrival)
+                item["state"], item["arrival"], item["earliest"] = "part_coming", arrival, max(item["earliest"], arrival)
             elif before is not None and before["state"] == "waiting":
                 item["state"], item["waiting_reason"] = "waiting", before["waiting_reason"]
             if item["state"] != "waiting":

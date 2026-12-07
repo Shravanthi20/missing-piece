@@ -50,11 +50,14 @@
 .sb-battery i { display: block; height: 100%; width: 78%; border-radius: 1.5px; background: currentColor; }
 
 /* phone: notification banners (inside the phone apps) */
-.pbanners { position: fixed; top: 8px; left: 0; right: 0; z-index: 120; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; padding: 0 8px; }
+.pbanners { position: fixed; top: 8px; left: 0; right: 0; z-index: 120; display: flex; flex-direction: column; align-items: center; gap: 0; pointer-events: none; padding: 0 8px; }
 .pbanner { pointer-events: auto; width: min(100%, 440px); display: flex; align-items: flex-start; gap: 10px; text-align: left; cursor: pointer; font: inherit;
   padding: 10px 12px; border-radius: 18px; border: 1px solid rgba(255, 255, 255, .6); color: var(--mp-text);
-  background: rgba(250, 251, 253, .92); backdrop-filter: blur(18px) saturate(1.6); -webkit-backdrop-filter: blur(18px) saturate(1.6);
+  background: #fff; border-color: var(--mp-border);
   box-shadow: 0 10px 30px rgba(16, 24, 40, .18), 0 1px 3px rgba(16, 24, 40, .08); }
+/* Stacked banners read as one solid card, newest on top: no page text shows between them */
+.pbanner:not(:last-child) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom-color: transparent; }
+.pbanner:not(:first-child) { border-top-left-radius: 0; border-top-right-radius: 0; border-top: 1px solid var(--mp-border); }
 .pbanner-icon { flex: none; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: #fff; box-shadow: 0 0 0 1px var(--mp-border); }
 .pbanner-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .pbanner-app { font-size: 11px; font-weight: 600; color: var(--mp-text-3); text-transform: uppercase; letter-spacing: .04em; }
@@ -71,6 +74,7 @@
 .dir-buttons { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; }
 .dir-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 999px; font: inherit; font-size: 13px; font-weight: 600;
   color: var(--mp-text); background: var(--mp-page); border: 1px solid var(--mp-border); cursor: pointer; white-space: nowrap; }
+.dir-paused { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; color: #fcd34d; border: 1px solid rgba(252, 211, 77, .45); white-space: nowrap; }
 .dir-btn:hover:not(:disabled), .dir-btn.on { background: var(--mp-card); border-color: var(--gray-400); }
 .dir-btn:disabled { opacity: .5; cursor: default; }
 .dir-btn svg:last-child { opacity: .6; }
@@ -1147,7 +1151,7 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; border: 1px solid 
 .live-cap .btn-ghost { color: #e2e8f0; }
 .live-cap:has(.live-cap-text:only-child), .live-cap:not(:has(.live-cap-act)) { grid-template-columns: minmax(0, 1fr) auto; }
 /* A phone's changed element, enlarged beside its phone so it reads over a compressed video call */
-.live-callout { position: fixed; z-index: 95; pointer-events: none; padding: 12px; border-radius: 18px; background: var(--mp-page, #fff);
+.live-callout { position: fixed; z-index: 95; pointer-events: auto; cursor: default; user-select: none; padding: 12px; border-radius: 18px; background: var(--mp-page, #fff);
   box-shadow: 0 0 0 3px rgba(8, 122, 255, .5), 0 22px 60px rgba(15, 23, 42, .35); max-height: calc(100vh - 220px); overflow: hidden; }
 .live-callout-zoom { zoom: 1.35; }
 .live-callout.from-right::before, .live-callout.from-left::before { content: ""; position: absolute; top: 22px; width: 14px; height: 14px; background: var(--mp-page, #fff);

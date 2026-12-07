@@ -25,11 +25,12 @@ function loadRazorpay() {
 
 function Progress({ car }) {
   const { t } = useT();
+  const step = car.handed_over_at ? car.steps.length : car.step; // handed over: the last stage is done too
   return (
     <ol className="cprog">
       {car.steps.map((s, i) => (
-        <li key={s} className={i < car.step ? "done" : i === car.step ? "now" : ""}>
-          <span className="cprog-dot">{i < car.step ? <Icon.Check width={12} height={12} /> : null}</span>
+        <li key={s} className={i < step ? "done" : i === step ? "now" : ""}>
+          <span className="cprog-dot">{i < step ? <Icon.Check width={12} height={12} /> : null}</span>
           <span>{t(s)}</span>
         </li>
       ))}
@@ -228,7 +229,28 @@ function StatusTab({ car, onChanged, notify }) {
       )}
 
 
-      {extra && (
+      {extra && extra.booked && (
+        <section className="ccard">
+          <h3>
+            <Icon.Wrench width={16} height={16} /> {t("Parts for your {job}", { job: job(car.job_type).toLowerCase() })}
+          </h3>
+          <p>
+            {t("The {part} for your {job} weren't on our shelf, so we're bringing them in.", {
+              job: job(car.job_type).toLowerCase(),
+              part: part(extra.category || extra.name).toLowerCase(),
+            })}{" "}
+            {extra.fitted
+              ? t("They've been fitted.")
+              : extra.state === "delivered"
+              ? t("They've arrived. Our technician fits them as part of your {job}.", { job: job(car.job_type).toLowerCase() })
+              : extra.state === "coming" && extra.arrives_at
+              ? t("They're on the way from {source} and arrive about {time}.", { source: extra.source, time: fmtTime(extra.arrives_at) })
+              : t("We're finding them now and will update you here.")}
+          </p>
+        </section>
+      )}
+
+      {extra && !extra.booked && (
         <section className="ccard">
           <h3>
             <Icon.Wrench width={16} height={16} /> {t("We found something")}
@@ -245,8 +267,10 @@ function StatusTab({ car, onChanged, notify }) {
               ? t("We have one in stock here. Tap Approve below and we'll fit it, or Not now to skip it.")
               : extra.state === "held"
               ? t("We've set one aside for you at {source}. Tap Approve below and we'll bring it in, or Not now to skip it.", { source: extra.source })
+              : extra.fitted
+              ? t("The new one has been fitted.")
               : extra.state === "delivered"
-              ? t("The new one has arrived and is being fitted now.")
+              ? t("The new one has arrived. Our technician fits it next.")
               : extra.state === "coming"
               ? extra.arrives_at
                 ? t("A new one is on its way from {source} and arrives about {time}.", { source: extra.source, time: fmtTime(extra.arrives_at) })
@@ -457,9 +481,21 @@ function BillTab({ car, onChanged, notify }) {
           },
         },
       });
-      rzp.on("payment.failed", (r) => {
+      rzp.on("payment.failed", async (r) => {
         failure = r.error?.description || t("Payment failed");
-        api.payFailed({ order_id: order.order_id, reason: failure }).catch(() => {});
+        // The checkout can lose track of the bank's window and say "failed" for a payment that went
+        // through: the backend asks Razorpay, and if it's paid the checkout is closed as a success
+        const res = await api.payFailed({ order_id: order.order_id, reason: failure }).catch(() => null);
+        if (res?.bill?.paid) {
+          succeeded = true;
+          try {
+            rzp.close();
+          } catch {
+            /* already closed */
+          }
+          setBusy(false);
+          await onChanged();
+        }
       });
       window.__mpCheckout = rzp; // a demo reset closes it, so no checkout from before the reset stays open
       rzp.open();

@@ -6,7 +6,7 @@ checked in by a person.
 """
 from typing import List
 
-from fastapi import BackgroundTasks
+from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy.orm import Session
 
 from config import settings
@@ -40,7 +40,13 @@ def arrive_due(db: Session) -> List[int]:
         return []
     done = []
     for plan_id in due_transfers(db):
-        apply_event(EventIn(type="part_arrived", plan_id=plan_id), BackgroundTasks(), db, PARTS_COUNTER)
+        try:
+            apply_event(EventIn(type="part_arrived", plan_id=plan_id), BackgroundTasks(), db, PARTS_COUNTER)
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            db.rollback()  # checked in a moment ago by someone else (the counter, or the other arrivals run)
+            continue
         done.append(plan_id)
     return done
 

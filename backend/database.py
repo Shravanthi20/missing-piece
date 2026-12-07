@@ -18,6 +18,7 @@ _ADDITIVE_COLUMNS = {
         "notes": "JSON",
     },
     "messages": {"lang": "TEXT", "translations": "JSON", "facts": "JSON"},
+    "repair_orders": {"starts_at": "TIMESTAMP"},
     "technicians": {
         "available": "BOOLEAN NOT NULL DEFAULT TRUE",
         "away_reason": "TEXT",

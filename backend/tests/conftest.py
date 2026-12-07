@@ -36,3 +36,11 @@ def local_app_url(monkeypatch):
 
     monkeypatch.setattr(settings, "APP_URL", "http://localhost:5173")
     monkeypatch.setattr(links, "_public_origin", None)
+
+
+@pytest.fixture(autouse=True)
+def no_sarvam_cache(monkeypatch):
+    """Tests never read or write the demo's saved Sarvam answers."""
+    import sarvam_cache
+
+    monkeypatch.setattr(sarvam_cache, "PATH", None)

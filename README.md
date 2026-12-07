@@ -160,7 +160,7 @@ What if Arjun says **Keep it here**? The request moves to the next usable source
 | 🤖 | Approves alone when nothing changes for anyone (Noah's brake pads), and texts the customer from a safe template | Approve new work, a later pickup, or anything that moves another customer past their promise |
 | ⏰ | Reminds a silent customer at 15 min, raises a call task at 30, releases the held part at 45 | Leave a stall with no next step: no source means four choices and a follow-up deadline |
 | 🗓️ | Re-plans bays and technicians after every no-show, walk-in, late, wrong or damaged part | Move a job that's already under way |
-| 🌙 | Checks tomorrow's bookings against stock every evening at 7 PM | Text a pickup time that's still moving: it waits for it to settle |
+| 🌙 | Checks tomorrow's bookings against stock every evening at 7 PM, and each booked job's parts again an hour before it starts | Text a pickup time that's still moving: it waits for it to settle |
 
 ### For presenting and judging
 
@@ -171,6 +171,14 @@ What if Arjun says **Keep it here**? The request moves to the next usable source
 | `#/live` | **All three roles side by side** on one backend: technician, manager (switch between Neha and Arjun) and customer, the phones with a status bar showing the demo time. The **Director** bar makes things happen at Store A: **Part late**, **Part arrived**, **Wrong / damaged**, **Walk-in**, **No-show**, **+15 min** on the shop clock, **Sample notes**, and **Watch the automation**. The same bar sits above the manager app opened on its own on a computer (`#/manager/201`), outside the app itself; **X** hides it. The technician and customer pages show only the phone or tablet, scaled to fill the window. **Expand** opens the manager full width; **Sound on/off** for the chimes. |
 | `#/story` | **Guided story**: the single-screen walkthrough of Stuck → Found → Moving, with the AI switch and **Reset demo data**. |
 | `#/signin` | **Sign in as someone** (no password in the demo), with **How to use**, **Guided story** and **Live demo** at the top. |
+
+**Watch the automation** (on `#/live`) is a 15-step walkthrough of the whole day, in two acts: Sarah's water pump (the agent asks people), then Noah's brake pads (the agent acts alone). The presenter sets the pace:
+
+- **Before step 1**, a check stops the walkthrough if `APP_URL` is on localhost or doesn't answer (a customer's link must open on their phone), or if the AI is switched off. Then the demo is reset to a clean 10:15 AM morning.
+- **→** goes to the next step, **←** shows the one before, **P** pauses. At a *Live choice* (Neha's approval, Sarah's answer, overtime or tomorrow) tap the real button on the screen, or press → for the usual answer.
+- **The shop clock is held** while it runs (*Clock paused* in the Director bar). Time moves only when a step moves it, so every run shows the same times however long you talk. Stop, Reset, the end card, or a closed tab let the clock run again.
+- Each step checks what has already happened and does only what's missing, so a tap made by hand never breaks a later step.
+- **The end card** counts this run from its own event log: missing parts found, damaged deliveries caught, decisions by the agent and by people, texts and reminders.
 
 ---
 
@@ -303,7 +311,7 @@ The agent fixes a stuck job on its own only when nothing changes for anyone: the
 
 **When the agent approves alone, it also tells the customer.** The text is a fixed, safe template ("we're bringing in the brake pads, arriving about 11:15 AM. Your car will be ready at 1:00 PM, on time.") in the customer's language, and is logged as *sent automatically*. A customer who turns down a repair hears back the same way, with a plain text ("Thanks for letting us know. Without the water pump, your brake job is done at 12:30 PM"). A pickup that moves because of another car, earlier or later, is the manager's call: they get an alert with a **Text** button. New work and a price are always written or checked by a person.
 
-> **Demo case:** Noah's 2015 RAV4 (Ravi, Bay 1) needs brake pads for the brake job he booked. A sister store has them and the car stays on time, so the agent approves, reserves and texts Noah on its own. Sarah's water pump is new work that makes her late, so it still goes to Neha.
+> **Demo case:** Noah's 2015 RAV4 (Bay 1) is booked for a brake job at 3:30 PM, promised at 5:30 PM. An hour before it starts (`BOOKED_CHECK_LEAD_MINUTES`), the agent checks its parts: no brake pads on the shelf. A sister store has them and the car stays on time, so the agent approves, reserves and texts Noah on its own, in Hindi. Sarah's water pump is new work that makes her late, so it still goes to Neha.
 
 **New work is approved in two steps, so nothing is bought for a repair the customer then turns down.** For Sarah's water pump Neha taps **Approve & ask Sarah**: Store B's pump is **held** (set aside, not shipped; a supplier order is not placed yet) and Sarah is asked. Only when Sarah taps Approve does the transfer ship or the order go in. If she says Not now, the hold is released; if she never answers, it is released at 45 minutes so another bay can use the pump. Parts for the job she booked show **Approve & order** and go straight away. Meanwhile Ravi carries on with the brake job: *the bay keeps earning even while the customer is thinking.*
 
@@ -546,6 +554,10 @@ uvicorn main:app --reload --port 8000
 
 API docs at http://localhost:8000/docs. Without an LLM key the agent reads notes with keyword rules. Sarvam (voice and translation) and Razorpay (test payments) keys are optional; see `backend/.env.example`.
 
+**Sarvam answers are saved** in `backend/.cache/sarvam.json` (not committed) and reused whenever the same input comes again: the same voice clip, sentence or name, with the same language, model and endpoint. Repeat walkthroughs spend no Sarvam credits. `GET /demo/sarvam-usage` shows saved answers reused against real calls since the backend started.
+
+**For phones**, customers' links must open from outside this computer: set `APP_URL` in `backend/.env` to a public HTTPS address (for example `cloudflared tunnel --url http://localhost:5173`, or the hosted app) and restart the backend. A quick tunnel gets a new address every time it starts.
+
 **3. Frontend**
 
 ```powershell
@@ -570,7 +582,7 @@ Open **Live demo** (`#/live`).
 3. Sarah's car would now be late, so switch back to **Neha · Store A**: the request says why, with *Why not* under each source. Tick the goodwill discount, **Approve & ask Sarah**, then check the text and **Send text**.
 4. **Sarah** (right) sees the new ready time, the text and the discount. Tap **Approve**. In **Chat**, ask "Why is it late?", then write that you want the manager.
 5. **Neha → Customers**: reply, log the call, change the bill, **Mark as sorted**.
-6. **Bill → Pay** opens the Razorpay test checkout once the test keys are in `backend/.env`.
+6. **Bill → Pay** opens the Razorpay test checkout once the test keys are in `backend/.env`. Any test method works; netbanking is the most reliable. If the checkout says a payment failed, the backend asks Razorpay before believing it, so a payment that went through still shows as paid.
 
 </details>
 
@@ -632,7 +644,18 @@ $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
 python -m pytest -q
 ```
 
-Tests use their own SQLite file and switch the AI off, so they need no network or keys. The full suite is **190 passing, 5 skipped** (the 5 need PostgreSQL: set `TEST_POSTGRES_URL`) and takes about 3 minutes.
+Tests use their own SQLite file and switch the AI off, so they need no network or keys, and never read or write the saved Sarvam answers. The full suite is **220 passing, 5 skipped** (the 5 need PostgreSQL: set `TEST_POSTGRES_URL`) and takes about 3 minutes.
+
+### The 15-step walkthrough, end to end
+
+`e2e/presenter_walkthrough.py` plays **Watch the automation** in a real browser from a clean reset, taking the usual answer at every live choice, and reports pass or fail per step. A step fails if the walkthrough stops, a step takes over 4 minutes, or a caption line wouldn't fit on one line on a 1280 px wide screen.
+
+```bash
+pip install playwright && python -m playwright install chromium   # once (or it uses Google Chrome)
+python e2e/presenter_walkthrough.py --url http://localhost:5173 --runs 3 --shots e2e/shots
+```
+
+Screenshots of steps 13, 14 and 15 (and a live choice when one is waiting) and of the end card go to `--shots` (`--shot-steps` picks others). Run it against a test backend, not the one you present from: it resets the demo.
 
 ### How we prove it works
 
@@ -734,6 +757,12 @@ The hero case is **RO #4521**: Sarah's 2021 Toyota RAV4 2.5L in Bay 3 for a brak
 | `POST` | `/translate` · `GET /names` | English lines and people's names in the app language |
 | `GET` | `/push/key` · `POST /push/subscribe` · `POST /push/unsubscribe` | Web Push: the server's public key, and this phone's subscription |
 | `POST` | `/demo/advance` | Move the demo shop clock ahead and run any reminders that are due |
+| `POST` | `/demo/reset` | Start the demo day again from the seed: 10:15 AM, the clock running |
+| `GET` | `/demo/preflight` | What would stop a walkthrough: `APP_URL` empty, on localhost or not answering, or the AI switched off |
+| `POST` | `/demo/booked-check?ro_id=` | Skip the clock to a booked job's parts check (its start minus the lead time) and run it now |
+| `POST` | `/demo/clock/pause` · `/demo/clock/resume` | Hold the shop clock (also the walkthrough's heartbeat), and let it run again |
+| `GET` | `/demo/sarvam-usage?reset=` | Sarvam requests since start-up: saved answers reused, and real calls, by kind |
+| `POST` | `/payments/order` · `/payments/verify` · `/payments/failed` | Razorpay test checkout: open an order, check the signature, and report a failure (checked with Razorpay first) |
 
 The full contracts, including the Stall and Option objects, are in [docs/04-api-contracts.md](docs/04-api-contracts.md).
 
@@ -750,7 +779,7 @@ The full contracts, including the Stall and Option objects, are in [docs/04-api-
 | Optimisation | Google OR-Tools CP-SAT |
 | Forecasting | Negative-binomial demand model in plain Python, no extra packages |
 | Events | Redis Streams |
-| Scheduling | APScheduler (night-before check at 7 PM, approval reminders every 30 seconds) |
+| Scheduling | APScheduler (night-before check at 7 PM, booked-job parts an hour before each start, approval reminders every 30 seconds); jobs pause while a demo reset runs |
 | Payments | Razorpay (test mode) |
 | Vehicle data | NHTSA VIN decoder |
 | Frontend | React, Vite, installable PWA with Web Push; Motion for the service floor's moves, the banners and the drawer |
@@ -771,6 +800,7 @@ missing-piece/
 │   ├── trust/             approval gate, audit, texts, translation, reminders, queue
 │   ├── workflow/          role apps' API, agent pipeline, voice, chat, hand-over, notices, push
 │   ├── customer/          customer texts and their translations
+│   ├── sarvam_cache.py    saved Sarvam answers, reused for the same input
 │   └── tests/
 ├── frontend/
 │   ├── public/            app manifests, icons, service worker
@@ -780,6 +810,7 @@ missing-piece/
 │       └── roles/         landing page, How to Use, sign-in, live view and its Director bar,
 │                          technician, manager (rail, bell, toasts), customer (tracker, receipt),
 │                          reports, ROI, translations
+├── e2e/                   the 15-step walkthrough played in a real browser
 ├── docs/                  full project documentation
 └── docker-compose.yml     PostgreSQL and Redis
 ```
@@ -797,6 +828,7 @@ missing-piece/
 | **People and phones**: hand-over with reasons and a report, inactive technicians, installable apps with Web Push, tablet layout, pickup-text debounce, offline customer page | ✅ Done |
 | **Showing its working**: why not the other sources, lending risk from a demand model, plan-change notices, ROI calculator | ✅ Done |
 | **Front door**: animated landing page, How to Use with 25 walkthroughs | ✅ Done |
+| **Presenting**: 15-step walkthrough with live choices, held shop clock, preflight, end card from the event log, saved Sarvam answers, end-to-end browser test | ✅ Done, passes 3 runs in a row |
 
 ## Future scope
 

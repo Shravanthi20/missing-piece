@@ -40,7 +40,7 @@ async function request(path, { user, token, ...options } = {}) {
   }
   // Every answer says where the shop clock is: a jump (a skip, a finished job) moves every screen at once
   const offset = res.headers.get("X-Shop-Offset");
-  if (offset !== null && offset !== "") setShopOffset(Number(offset));
+  if (offset !== null && offset !== "") setShopOffset(Number(offset), res.headers.get("X-Shop-Paused") === "1");
   return res.json();
 }
 
@@ -95,8 +95,15 @@ export const api = {
   status: () => request("/system/status"),
   setLlm: (enabled) =>
     request("/system/llm", { method: "POST", body: JSON.stringify({ enabled }) }),
-  resetDemo: async ({ presenter = false } = {}) => {
-    const res = await request(`/demo/reset${presenter ? "?presenter=true" : ""}`, { method: "POST" });
+  resetDemo: async () => {
+    // While it runs, this page must not mistake its own reset for someone else's and reload itself
+    window.__mpResetting = (window.__mpResetting || 0) + 1;
+    let res;
+    try {
+      res = await request("/demo/reset", { method: "POST" });
+    } finally {
+      window.__mpResetting -= 1;
+    }
     // Every other open screen (other tabs, and frames inside this one) reloads onto the fresh day
     window.__mpResetBy = res?.demo_epoch || "";
     try {
@@ -107,9 +114,11 @@ export const api = {
     return res;
   },
   preflight: () => request("/demo/preflight"),
+  clockPause: () => request("/demo/clock/pause", { method: "POST" }),
+  clockResume: () => request("/demo/clock/resume", { method: "POST" }),
   handedOver: (managerId, roId) => request(`/manager/ro/${roId}/handed-over`, { user: managerId, method: "POST" }),
-  presenterHold: (on) => request("/demo/presenter", { method: "POST", body: JSON.stringify({ on }) }),
-  bookedCheck: () => request("/demo/booked-check", { method: "POST" }),
+  // Skips the shop clock to this booking's parts check (its start minus the lead time) and runs it
+  bookedCheck: (roId) => request(`/demo/booked-check${roId ? `?ro_id=${roId}` : ""}`, { method: "POST" }),
   advanceClock: (minutes) => request("/demo/advance", { method: "POST", body: JSON.stringify({ minutes }) }),
 
   // Role apps

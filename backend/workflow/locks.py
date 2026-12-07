@@ -20,3 +20,21 @@ def ro_lock(ro_id: int) -> Iterator[None]:
         lock = _locks.setdefault(int(ro_id), threading.RLock())
     with lock:
         yield
+
+
+# A demo reset drops and rebuilds every table: the background jobs pause for it, and two resets take turns
+demo_gate = threading.Lock()
+
+
+def unless_resetting(job):
+    """A background job that skips its turn while a demo reset is rebuilding the data."""
+    def run() -> None:
+        if not demo_gate.acquire(blocking=False):
+            return
+        try:
+            job()
+        finally:
+            demo_gate.release()
+
+    run.__name__ = getattr(job, "__name__", "job")
+    return run

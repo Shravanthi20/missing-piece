@@ -176,40 +176,63 @@ def test_preflight_refuses_a_local_app_url_and_passes_a_public_one(client, monke
     assert not body["ok"] and "APP_URL" in body["problems"][0]
     monkeypatch.setattr(settings, "APP_URL", "")
     assert not client.get("/demo/preflight").json()["ok"]
+    import spot.router as spot
+
     monkeypatch.setattr(settings, "APP_URL", "https://demo.example.com")
+    monkeypatch.setattr(spot, "_answers", lambda url: True)
     assert client.get("/demo/preflight").json() == {"ok": True, "problems": [], "app_url": "https://demo.example.com"}
+    # A quick tunnel that has stopped (or got a new address): the link would not open
+    monkeypatch.setattr(spot, "_answers", lambda url: False)
+    body = client.get("/demo/preflight").json()
+    assert not body["ok"] and "doesn't answer" in body["problems"][0]
 
 
-# ---------- (1) the presenter's walkthrough holds the booked-parts check ----------
+# ---------- (1, 4) a booked job's parts are checked an hour before its start ----------
 
 def _noah_stalls():
     with SessionLocal() as db:
         return db.query(Stall).filter(Stall.ro_id == NOAH).count()
 
 
-def test_presenter_mode_holds_the_booked_check_until_its_step(client):
-    from workflow.booked import run_check
+def test_noahs_job_is_planned_from_his_booked_afternoon_start(client):
+    from replan.service import current
 
-    assert client.post("/demo/presenter", json={"on": True}).json() == {"held": True}
-    run_check()
+    with SessionLocal() as db:
+        job = next(j for j in current(1, db)["jobs"] if j["ro_id"] == NOAH)
+    assert job["start"] >= at(15, 30).isoformat()  # never planned for the morning, when the car isn't here
+
+
+def test_the_booked_parts_check_waits_until_an_hour_before_the_job(client):
+    from workflow.booked import check_at, run_check
+
+    with SessionLocal() as db:
+        assert check_at(db.query(RepairOrder).get(NOAH)) == at(14, 30)
+    run_check()  # 10:15: nothing about Noah yet
     assert _noah_stalls() == 0
     with SessionLocal() as db:
-        assert db.query(Message).filter(Message.ro_id == NOAH).count() == 0  # nothing told to Noah either
-    r = client.post("/demo/booked-check")
-    assert r.status_code == 200 and r.json()["stalls"]
+        assert db.query(Message).filter(Message.ro_id == NOAH).count() == 0
+    clock.set_offset((at(14, 30) - at(10, 15)).total_seconds())
+    run_check()  # 2:30 PM: an hour before his 3:30 PM job, the agent finds the pads
     assert _noah_stalls() == 1
     with SessionLocal() as db:
         texts = db.query(Message).filter(Message.ro_id == NOAH).all()
         assert len(texts) == 1 and "brake pads" in texts[0].text
 
 
-def test_without_presenter_mode_the_check_runs_as_before(client):
-    from workflow.booked import held
+def test_the_demo_check_skips_to_the_bookings_check_time(client):
+    r = client.post(f"/demo/booked-check?ro_id={NOAH}")
+    assert r.status_code == 200 and r.json()["stalls"] and r.json()["shop_now"].startswith(at(14, 30).isoformat()[:16])
+    assert _noah_stalls() == 1
+    assert client.post("/demo/booked-check?ro_id=99999").status_code == 404
 
+
+def test_a_ready_time_is_never_shown_earlier_than_now(client):
+    from workflow.views import ro_card
+
+    clock.set_offset((at(18, 30) - at(10, 15)).total_seconds())  # every plan time today has gone by
     with SessionLocal() as db:
-        assert not held(db)
-    r = client.post("/demo/booked-check")
-    assert r.json()["stalls"] and _noah_stalls() == 1
+        card = ro_card(db.query(RepairOrder).get(NOAH), db)
+    assert card["pickup_at"] >= clock.now().replace(second=0, microsecond=0).isoformat()
 
 
 def test_the_managers_overtime_choice_is_her_text_not_an_automatic_one(client):
@@ -239,3 +262,91 @@ def test_a_checkout_from_before_a_reset_cannot_mark_the_new_day_failed_or_paid(c
     r = client.post("/payments/verify", json={"razorpay_order_id": "order_FROM_BEFORE", "razorpay_payment_id": "pay_x",
                                               "razorpay_signature": "x"}, headers=sarah)
     assert r.status_code == 409 and "before the demo was reset" in r.json()["detail"]
+
+
+def test_a_delivery_already_checked_in_does_not_fail_the_clock_skip(client):
+    """The background arrivals run and a clock skip can reach the same van at once: the second one skips it."""
+    from replan import arrivals
+
+    client.post("/tech/report", json={"ro_id": NOAH, "parts": ["brake pads"], "note": "No pads."}, headers=as_(RAVI))
+    item = next(i for i in client.get("/sourcing?store_id=1").json() if i["stall"]["ro_id"] == NOAH)
+    with SessionLocal() as db:
+        due = arrivals.due_transfers  # what the skip saw just before the other run checked it in
+        client.post("/events", json={"type": "part_arrived", "plan_id": item["plan_id"]})
+        arrivals.due_transfers = lambda _db: [item["plan_id"]]
+        try:
+            assert arrivals.arrive_due(db) == []
+        finally:
+            arrivals.due_transfers = due
+    r = client.post("/demo/advance", json={"minutes": 5})
+    assert r.status_code == 200, r.text
+    log = [e for e in client.get(f"/audit?ro_id={NOAH}").json() if e["action"] == "part_arrived"]
+    assert len(log) == 1
+
+
+# ---------- the walkthrough holds the shop clock ----------
+
+def test_held_clock_moves_only_when_a_step_moves_it(client, monkeypatch):
+    held = client.post("/demo/clock/pause").json()
+    assert held["paused"] and held["shop_now"].startswith(at(10, 15).isoformat())
+    monkeypatch.setattr(clock, "_real_now", lambda: at(10, 27))  # the presenter talks for 12 minutes
+    assert clock.now() == at(10, 15)
+    res = client.get("/system/status")
+    assert res.json()["shop_clock_paused"] is True and res.headers["X-Shop-Paused"] == "1"
+    client.post("/demo/advance", json={"minutes": 15})  # a step moves it
+    assert clock.now() == at(10, 30)
+    client.post("/demo/clock/resume")
+    assert clock.now() == at(10, 30) and not clock.paused()
+    monkeypatch.setattr(clock, "_real_now", lambda: at(10, 32))
+    assert clock.now() == at(10, 35)  # running again, from where it was held
+
+
+def test_held_clock_runs_again_without_a_heartbeat(client):
+    client.post("/demo/clock/pause")
+    clock._beat = 0.0  # the tab closed long ago
+    assert clock.now() == at(10, 15)
+    assert not clock.paused()
+
+
+def test_a_reset_lets_the_clock_run(client):
+    client.post("/demo/clock/pause")
+    clock.start_day()
+    assert not clock.paused()
+
+
+def test_rows_keep_the_shop_time_they_were_made_at(client):
+    import time as real_time
+
+    client.post("/demo/clock/pause")
+    real_time.sleep(0.01)
+    made = datetime.utcnow()
+    real_time.sleep(0.01)
+    client.post("/demo/advance", json={"minutes": 45})
+    later = datetime.utcnow()
+    assert clock.from_utc(made) == at(10, 15)  # not dragged along by the skip
+    assert clock.from_utc(later) == at(11, 0)
+    client.post("/demo/clock/resume")
+
+
+def test_the_same_question_at_once_is_one_sarvam_call(tmp_path, monkeypatch):
+    import threading
+    import time as real_time
+
+    import sarvam_cache
+
+    monkeypatch.setattr(sarvam_cache, "PATH", tmp_path / "sarvam.json")
+    monkeypatch.setattr(sarvam_cache, "_data", None)
+    calls = []
+
+    def ask():
+        calls.append(1)
+        real_time.sleep(0.2)
+        return "नमस्ते"
+
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(sarvam_cache.fetch("translate", "k1", ask))) for _ in range(3)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert len(calls) == 1 and got == ["नमस्ते"] * 3

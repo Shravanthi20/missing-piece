@@ -1371,7 +1371,7 @@ function FullRecord({ storeId }) {
                   {open === r.id ? t("Hide what it saw") : t("What it saw")}
                 </button>
               </div>
-              <strong className="record-title">{t(actionLabel(r.action))}</strong>
+              <strong className="record-title">{t(actionLabel(r.action, r.input))}</strong>
               {r.reason && <p className={`record-text ${long && !expanded ? "clamp" : ""}`}>{r.reason}</p>}
               {long && (
                 <button

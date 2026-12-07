@@ -73,7 +73,7 @@ function DecisionLog() {
                   {agent ? tr("Agent") : r.actor}
                 </span>
                 <div className="log-main">
-                  <strong>{tr(actionLabel(r.action))}</strong>
+                  <strong>{tr(actionLabel(r.action, r.input))}</strong>
                   {r.ro_id && (
                     <span className="log-ro">
                       {names[r.ro_id] ? `${names[r.ro_id]} · ` : ""}RO #{r.ro_id}

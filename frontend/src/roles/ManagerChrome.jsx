@@ -5,6 +5,7 @@ import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { Logo } from "../components/Art.jsx";
 import { useShopOffset } from "../components/Phone.jsx";
+import { shopNowMs } from "../shopClock.js";
 import { chime } from "../components/sound.js";
 import { LangSwitch, useT } from "./i18n.jsx";
 import { actionLabel } from "../actions.js";
@@ -232,7 +233,7 @@ export function useFeed(user, inboxQ, custQ) {
 
   const add = useCallback((list) => {
     if (!list.length) return;
-    const at = new Date(Date.now() + offset.current); // on the shop clock, like everything else
+    const at = new Date(shopNowMs()); // on the shop clock, like everything else
     const stamped = list.map((x, i) => ({ ...x, id: `${Date.now()}-${i}-${Math.random()}`, at }));
     setItems((cur) => [...stamped, ...cur].slice(0, 30));
     setToasts((cur) => [...stamped.slice(0, 2), ...cur].slice(0, 3));
@@ -401,7 +402,7 @@ export function Ticker() {
         {rows.slice(0, 1).map((r) => (
           <motion.div key={r.id} className="mticker-row" initial={{ y: 18, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -18, opacity: 0 }} transition={{ duration: 0.3 }}>
             <time className="tnum">{fmtTime(r.time)}</time>
-            <b>{t(actionLabel(r.action))}</b>
+            <b>{t(actionLabel(r.action, r.input))}</b>
             <span>{r.reason}</span>
           </motion.div>
         ))}

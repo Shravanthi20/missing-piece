@@ -68,6 +68,7 @@ class RepairOrder(Base):
     scheduled_date = Column(Date, nullable=False, default=date.today)
     promised_at = Column(DateTime, nullable=False)
     duration_minutes = Column(Integer, nullable=False, default=90)
+    starts_at = Column(DateTime, nullable=True)  # booked start (the car comes in then); None: any time today
 
 
 class JobPart(Base):

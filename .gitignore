@@ -20,3 +20,9 @@ Thumbs.db
 .claude
 # Redis snapshot from a local redis-server
 dump.rdb
+
+# End-to-end test output and its Python environment
+e2e/shots/
+.e2e/
+# Saved Sarvam answers (the demo reuses them instead of spending credits)
+backend/.cache/

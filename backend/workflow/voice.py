@@ -13,6 +13,7 @@ Nothing is logged here: the technician approves the list (all at once or part by
 approved parts go through POST /tech/report like a picked part.
 """
 import difflib
+import hashlib
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -63,6 +64,15 @@ def sarvam_ready() -> bool:
 
 
 def _stt(audio: bytes, mime: str, mode: str, language: str, keyterms: List[str]) -> Dict[str, Any]:
+    import sarvam_cache
+
+    k = sarvam_cache.key(SARVAM_STT_URL, settings.SARVAM_STT_MODEL, mode, language, keyterms[:50], mime.split(";")[0],
+                         hashlib.sha256(audio).hexdigest())
+    # The same clip read before (the walkthrough's voice note): no credit spent
+    return sarvam_cache.fetch("speech_to_text", k, lambda: _stt_call(audio, mime, mode, language, keyterms))
+
+
+def _stt_call(audio: bytes, mime: str, mode: str, language: str, keyterms: List[str]) -> Dict[str, Any]:
     data = {"model": settings.SARVAM_STT_MODEL, "mode": mode, "language_code": language}
     if keyterms:
         data["keyterms"] = json.dumps(keyterms[:50])
@@ -212,9 +222,16 @@ def read_parts(english: str, transcript: str, catalogue: List[str]) -> Tuple[Lis
 def translate_text(text: str, lang: str, source: str = "en-IN") -> Optional[str]:
     """Translate with Sarvam Translate: English into the app language (hi, kn, ta), or with
     lang="en" and source="auto" any of them into English. None = not possible (no key, error)."""
+    import sarvam_cache
+
     target = UI_TO_SARVAM.get(lang)
     if not text or not target or target == source or not sarvam_ready():
         return None
+    k = sarvam_cache.key(SARVAM_TRANSLATE_URL, "mayura:v1", "formal", source, target, text[:1000])
+    return sarvam_cache.fetch("translate", k, lambda: _translate_call(text, source, target))
+
+
+def _translate_call(text: str, source: str, target: str) -> Optional[str]:
     try:
         resp = httpx.post(SARVAM_TRANSLATE_URL, headers={"api-subscription-key": settings.SARVAM_API_KEY},
                           json={"input": text[:1000], "source_language_code": source, "target_language_code": target,

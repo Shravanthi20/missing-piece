@@ -91,7 +91,12 @@ def test_a_moved_job_reaches_its_technician_who_confirms_and_the_manager_sees_wh
     from replan.service import replan
     from models import PlanNotice
 
+    from models import RepairOrder
+
     with SessionLocal() as db:
+        # Noah's booking without a set start time, so the freed bay can take his job
+        db.query(RepairOrder).filter(RepairOrder.id == 4525).first().starts_at = None
+        db.commit()
         replan(1, "booked", db)
         db.query(PlanNotice).delete()  # start from a plan everyone has seen
         db.commit()

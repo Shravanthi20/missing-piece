@@ -61,7 +61,10 @@ export function PartTracker({ extra, ready }) {
   } else if (extra.state === "delivered") {
     step = 3;
     pos = 1;
-    sub = t("Arrived {time} · our technician is fitting it", { time: fmtTime(extra.arrived_at) });
+    // "Fitted" only once the technician has tapped it
+    sub = extra.fitted
+      ? t("Arrived {time} · fitted", { time: fmtTime(extra.arrived_at) })
+      : t("Arrived {time} · fitted next", { time: fmtTime(extra.arrived_at) });
   }
   return (
     <section className="ccard ctrack">

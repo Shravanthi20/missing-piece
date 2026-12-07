@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, fmtInr, fmtTime } from "../api.js";
 import { usePolling } from "../hooks.js";
+import { useShopClock } from "../shopClock.js";
 import { useT } from "../roles/i18n.jsx";
 import { opCode } from "./shopTerms.js";
 
@@ -20,6 +21,7 @@ export default function Dispatch({ plan, liveNow, onOpenCustomer }) {
   const statusQ = usePolling(api.status, 30000);
   const stallsQ = usePolling(api.stalls, 10000);
   const rate = statusQ.data?.idle_bay_cost_per_hour || 0;
+  const shopNow = useShopClock().getTime(); // the meter moves with the shop clock (held during the walkthrough)
   const techs = plan.techs || [];
   const now = liveNow || at(plan.now);
 
@@ -69,9 +71,8 @@ export default function Dispatch({ plan, liveNow, onOpenCustomer }) {
   const openStall = (roId) => (stallsQ.data?.stalls || []).find((s) => s.ro_id === roId && s.status === "open");
   const stuckFor = (roId) => {
     const s = openStall(roId);
-    const since = s ? at(s.created_at) : null;
-    // The stall's time is real (UTC); the board's clock may be the demo's shifted one, so count real time stuck
-    return since && rate ? (Math.max(0, Date.now() - since) / HOUR) * rate : null;
+    const since = s ? at(s.started_at) : null; // on the shop clock, like shopNow
+    return since && rate ? { cost: (Math.max(0, shopNow - since) / HOUR) * rate, since } : null;
   };
   const unassigned = [
     ...plan.waiting.map((w) => ({ key: `w-${w.job_id}`, ro: w.ro_id, label: w.label, who: w.customer, why: w.reason, bay: w.bay, cost: stuckFor(w.ro_id) })),
@@ -200,7 +201,13 @@ export default function Dispatch({ plan, liveNow, onOpenCustomer }) {
                   {u.who}
                   {u.bay ? ` · ${u.bay}` : ""} · {u.why}
                 </small>
-                {u.cost != null && <b className="tnum">{t("{cost} idle so far", { cost: fmtInr(u.cost) })}</b>}
+                {u.cost != null && (
+                  <b className="tnum">
+                    {u.cost.cost >= 1
+                      ? t("{cost} idle so far", { cost: fmtInr(u.cost.cost) })
+                      : t("Idle since {time}", { time: fmtTime(new Date(u.cost.since)) })}
+                  </b>
+                )}
               </button>
             ))}
           </div>

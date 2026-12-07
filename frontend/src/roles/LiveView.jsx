@@ -38,10 +38,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * Reset rebuilds the demo tables while the three open apps keep reading them; now and then the
  * database cancels one side to break the tie. Trying again a moment later always gets through.
  */
-const resetDemo = async (opts) => {
+const resetDemo = async () => {
   for (let i = 0; ; i += 1) {
     try {
-      return await api.resetDemo(opts);
+      return await api.resetDemo();
     } catch (err) {
       if (i >= 3) throw err;
       await sleep(800);
@@ -128,6 +128,28 @@ export default function LiveView() {
   const [curtain, setCurtain] = useState(null); // covers the panels while the clean morning loads
   const [mgrNote, setMgrNote] = useState(null); // {title, items: [..]} shown over the manager window, in order
   const stopped = useRef(false);
+  // While the walkthrough runs the shop clock is held: it moves only when a step moves it. The
+  // heartbeat keeps it held; if the tab closes, the server lets the clock run again by itself.
+  const beat = useRef(null);
+  const holdClock = () => {
+    clearInterval(beat.current);
+    api.clockPause().catch(() => {});
+    beat.current = setInterval(() => api.clockPause().catch(() => {}), 20000);
+  };
+  const releaseClock = () => {
+    if (!beat.current) return;
+    clearInterval(beat.current);
+    beat.current = null;
+    api.clockResume().catch(() => {});
+  };
+  useEffect(() => {
+    const gone = () => beat.current && navigator.sendBeacon?.("/demo/clock/resume");
+    window.addEventListener("pagehide", gone);
+    return () => {
+      window.removeEventListener("pagehide", gone);
+      clearInterval(beat.current);
+    };
+  }, []);
   const mgrFrame = useRef(null);
   const techFrame = useRef(null);
   const custFrame = useRef(null);
@@ -206,16 +228,24 @@ export default function LiveView() {
   const pending = (who) => api.asUser(who, "/manager/inbox").then((r) => r.pending);
   const linkNow = async (ro) => (await api.users()).customer.find((p) => p.id === ro)?.link;
   const carOf = async (ro) => api.asCustomer(await linkNow(ro), "/me/car");
-  const shopNow = async () => new Date((await api.schedule(1)).now).getTime();
+  const shopNow = async () => new Date((await api.status()).shop_now).getTime();
   /** Jump the shop clock to a part's delivery (the Director's skip): the parts counter checks it in. */
+  /** Skip the shop clock to the van's arrival and let it be checked in. Works from the current state:
+   * a delivery already checked in (by the arrivals job, or the counter) is used as it is, never again. */
   const skipToArrival = async (ro) => {
+    const before = await count(ro, "part_arrived");
     const item = (await api.sourcing(1)).find((i) => i.stall?.ro_id === ro && i.plan_id && !i.held && i.arrives_at && !i.chosen.every((c) => c.arrived_at));
-    if (!item) return false;
+    if (!item) return; // nothing on the way that hasn't arrived: it's already here
     const mins = Math.ceil((new Date(item.arrives_at).getTime() - (await shopNow())) / 60000);
-    if (mins > 0) await api.advanceClock(mins + 1);
-    if ((await count(ro, "part_arrived")) < 1) await api.event({ type: "part_arrived", plan_id: item.plan_id }).catch(() => {});
-    return true;
+    if (mins > 0) await api.advanceClock(mins).catch(() => {}); // the van falls due: the arrivals job checks it in
+    try {
+      await until(async () => (await count(ro, "part_arrived")) > before, t("the delivery"), 10000);
+    } catch {
+      await api.event({ type: "part_arrived", plan_id: item.plan_id }).catch(() => {}); // already checked in: fine
+    }
   };
+  /** The caption line that says whose phone the technician pane shows. */
+  const phoneOf = (id) => t("{name} has Noah's job.", { name: nameOf(id) });
   /** Each customer's app keeps its own language (per link): their frame picks it up and re-renders. */
   const setCustomerLang = (link, code) => {
     try {
@@ -272,7 +302,7 @@ export default function LiveView() {
     await wait(2000);
     const told = (await count(NOAH_RO, "customer_texted")) > before;
     return {
-      sub: told ? t("Neha approved, and Noah got one text in Hindi with his new ready time.") : t("Neha approved."),
+      sub: told ? t("Neha approved; Noah got one text in Hindi with his new time.") : t("Neha approved."),
       callout: ["cust", ".cnotes li"],
     };
   };
@@ -281,13 +311,14 @@ export default function LiveView() {
     {
       act: 0, focus: ["all"], who: "Store A opens",
       caption: "Morning at Store A: every bay is working",
-      sub: "Ravi the technician, Neha the service manager, Sarah the customer: one backend, every screen live.",
+      sub: "Ravi (technician), Neha (manager), Sarah (customer): one backend, every screen live.",
       run: async () => {
         setCallout(null);
         setMgrNote(null);
         setCurtain(t("Setting up a clean morning…"));
-        // Presenter mode: the agent's own check of booked parts waits for Act 2 (nothing about Noah before then)
-        await resetDemo({ presenter: true });
+        // Noah's brake job is booked for the afternoon: his parts are checked an hour before it (Act 2)
+        await resetDemo();
+        holdClock(); // from the clean morning on, time moves only when a step moves it
         // Sarah uses her app in Tamil, Noah in Hindi: texts are made in the language each one uses
         const users = await api.users();
         const linkFor = (ro) => users.customer.find((p) => p.id === ro)?.link;
@@ -334,7 +365,7 @@ export default function LiveView() {
     {
       act: 0, focus: ["mgr"], who: "Bay 3 is flagged",
       caption: "Bay 3 is flagged: no water pump on the shelf",
-      sub: "Her brake pads and rotors are set aside for her. The idle-cost meter on Bay 3 starts counting.",
+      sub: "Her brake pads and rotors are set aside for her. The idle cost on Bay 3 is now being counted.",
       run: async () => {
         await showTab("today");
         await tap("mgr", ".viewseg button", "Dispatch").catch(() => {});
@@ -357,7 +388,7 @@ export default function LiveView() {
         if (!runner) return null;
         return {
           caption: t("{a} cheaper is {b} dearer", { a: fmtInr(Math.abs(buy(top) - buy(runner))), b: fmtInr(runner.total - top.total) }),
-          sub: t("{top} {topTotal} against {runner} {runnerTotal}: cheaper to buy, but the bay sits idle longer. “How we got {topTotal}” is open.", {
+          sub: t("{top} {topTotal} vs {runner} {runnerTotal}: a cheaper part, but the bay idles longer.", {
             top: name(top), topTotal: fmtInr(top.total), runner: name(runner), runnerTotal: fmtInr(runner.total),
           }),
         };
@@ -378,7 +409,7 @@ export default function LiveView() {
         await showTab("today");
         const r = req.lend_risk;
         return r == null ? null : {
-          sub: t("Model: {p}% chance Store B runs short before its next delivery. Last year: {n} of {m} spells ran short. Send it, or Keep it here?", {
+          sub: t("{p}% chance Store B runs short before its next delivery ({n} of {m} last year). Send or keep?", {
             p: Math.round(r.p * 100), n: r.past_short, m: r.past_windows,
           }),
         };
@@ -393,7 +424,7 @@ export default function LiveView() {
     {
       act: 0, focus: ["mgr"], who: "Neha decides",
       caption: "Neha sees the knock-on before she decides",
-      sub: "“This also moves…” lists every other car it touches. Approve & ask Sarah holds the pump: nothing ships yet.",
+      sub: "“This also moves…” lists every car it touches. Approve & ask holds the pump; nothing ships.",
       run: async () => {
         await until(async () => (await pending(NEHA)).length > 0, t("Neha's request"));
         setMgr(NEHA);
@@ -471,15 +502,20 @@ export default function LiveView() {
     {
       act: 0, focus: ["cust", "mgr"], who: "No answer yet",
       caption: "No answer: at 15 minutes a reminder, at 30 a call task for Neha",
-      sub: "The reminder reaches Sarah in Tamil; at 30 minutes Neha gets a call task. At 45 the hold is released.",
+      sub: "A Tamil reminder for Sarah; at 30 min a call task for Neha; at 45 the hold is released.",
       run: async () => {
         screen("cust", "status");
-        await api.advanceClock(15);
+        const asking = async () => ((await carOf(SARAH_RO)).awaiting_ok || []).length > 0;
+        if (!(await asking())) {
+          return { caption: t("Sarah answered before any reminder was due"), sub: t("No reminder and no call task: nothing to chase.") };
+        }
+        await api.advanceClock(15).catch(() => {});
         await wait(2500);
         point("cust", ".cnotes li").catch(() => {});
         await wait(5000);
-        await api.advanceClock(15);
+        if (await asking()) await api.advanceClock(15).catch(() => {});
         await showTab("customers");
+        return null;
       },
       callout: ["cust", ".cnotes li"],
       point: [["mgr", "button.cust-row", "Sarah"]],
@@ -508,9 +544,12 @@ export default function LiveView() {
           };
         }
         await wait(1500);
+        const item = (await api.sourcing(1)).find((x) => x.stall?.ro_id === SARAH_RO && x.plan_id && !x.held);
         return {
           caption: t("Sarah taps Approve: only now does Store B ship the pump"),
-          sub: t("Her tracker moves on: found, set aside, on the way. The van leaves now and arrives in about an hour."),
+          sub: item?.arrives_at
+            ? t("Her tracker moves on: found, set aside, on the way. The van leaves now and arrives at {time}.", { time: fmtTime(item.arrives_at) })
+            : t("Her tracker moves on: found, set aside, on the way."),
           callout: ["cust", ".ctrack"],
         };
       },
@@ -582,8 +621,11 @@ export default function LiveView() {
         setCust(NOAH_RO);
         setMgrNote(null);
         await showTab("today");
-        // The agent's booked-parts check runs now, on the shop clock (held since the reset)
-        await api.bookedCheck();
+        // An hour before Noah's booked brake job the agent checks its parts: the clock skips to that check
+        await api.bookedCheck(NOAH_RO);
+        const holder = (await holderOf(NOAH_RO)) || RAVI;
+        ctx.noahTech = holder;
+        setTech(holder);
         const outcome = await until(async () => {
           if ((await count(NOAH_RO, "auto_approved")) >= 1) return "auto";
           if ((await pending(NEHA)).some((r) => r.ro?.ro_id === NOAH_RO)) return "neha";
@@ -599,12 +641,12 @@ export default function LiveView() {
         if (outcome === "neha") {
           setMgr(NEHA);
           await findSoon("mgr", "article.areq", "Noah");
-          return { sub: t("His booked brake job had no pads on the shelf. Getting them now would make Noah late, so the agent doesn't decide alone: Neha does."), callout: ["mgr", "article.areq"] };
+          return { sub: `${phoneOf(holder)} ${t("Getting the pads makes him late, so Neha decides.")}`, callout: ["mgr", "article.areq"] };
         }
         return {
-          sub: from
-            ? t("His booked job had no pads on the shelf. {from} sends them, arriving {at}. Noah stays on his promise, so the agent approved alone and texted him in Hindi.", { from, at })
-            : t("His booked job had no pads on the shelf. Noah stays on his promise, so the agent approved alone and texted him in Hindi."),
+          sub: `${phoneOf(holder)} ${from
+            ? t("{from} sends pads by {at}: on time, so the agent approved alone.", { from, at })
+            : t("Still on time, so the agent approved alone and texted him.")}`,
         };
       },
       point: [["cust", ".cnotes li"]],
@@ -654,14 +696,14 @@ export default function LiveView() {
         const late = ((await api.schedule(1)).jobs || []).some((j) => j.ro_id === NOAH_RO && j.late_minutes > 0);
         ctx.noahAsk = outcome === "neha";
         if (outcome === "neha") {
-          return { caption: t("Arrives damaged: caught before fitting. The new set would make Noah late, so Neha decides"),
-                   sub: t("No bay time lost on a bad part. The agent doesn't approve a late car alone."), callout: ["mgr", "article.areq"] };
+          return { caption: t("Arrives damaged: a new set makes Noah late, so Neha decides"),
+                   sub: `${phoneOf(holder)} ${t("Caught before fitting. A late car needs Neha's OK.")}`, callout: ["mgr", "article.areq"] };
         }
         return {
           caption: next ? t("Arrives damaged: caught before fitting, {store} sends another set", { store: next }) : undefined,
-          sub: [t("No bay time lost on a bad part."),
-                late ? t("Noah is now past his promise.") : t("Noah stays on promise."),
-                moreTexts > 0 ? t("His ready time moved later, so he got one text with the new time.") : t("His ready time didn't move later: no new text.")].join(" "),
+          sub: [phoneOf(holder), t("Caught before fitting."),
+                late ? t("Now past his promise:") : t("Still on promise:"),
+                moreTexts > 0 ? t("one text with the new time.") : t("no new text.")].join(" "),
         };
       },
       callout: ["tech", "[data-demo-callout]"],
@@ -670,8 +712,8 @@ export default function LiveView() {
     },
     {
       act: 1, focus: ["cust", "tech", "mgr"], who: "Delivered",
-      caption: "Delivered",
-      sub: "Two missing parts and one damaged delivery, and both cars went home on their promised time.",
+      caption: "Finishing Noah's car",
+      sub: "",
       run: async (ctx) => {
         setMgrNote(null);
         mark(null);
@@ -684,7 +726,7 @@ export default function LiveView() {
         await point("mgr", ".choice-buttons");
         return {
           caption: t("The new set comes too late to finish before closing: Neha chooses"),
-          sub: t("Stay late with overtime, or finish tomorrow. Noah gets a text with the real time once she chooses."),
+          sub: t("Overtime or tomorrow? Noah is texted the real time once she chooses."),
           callout: ["mgr", ".choice-buttons"],
         };
       },
@@ -718,18 +760,35 @@ export default function LiveView() {
         for (const p of (job?.parts || []).filter((x) => !x.fitted && x.part_no)) {
           await api.asUser(holder, "/tech/fitted", { ro_id: NOAH_RO, part_no: p.part_no }).catch(() => {});
         }
-        await wait(800);
+        await wait(1500);
+        // The technician who holds the job taps Job done on their own phone (the server only if the button isn't there)
         for (let k = 0; k < 3 && !(await carOf(NOAH_RO)).ready_at; k += 1) {
           const who = (await holderOf(NOAH_RO)) || holder;
-          const j = (await api.asUser(who, "/tech/jobs")).find((x) => x.ro_id === NOAH_RO);
-          const piece = (j?.plan?.jobs || []).find((x) => !x.done_at);
-          await api.asUser(who, "/tech/done", { ro_id: NOAH_RO, idx: piece?.idx ?? 0 });
-          await wait(800);
+          if (who !== holder) setTech(who);
+          showStep(nav.current.i, { busy: true });
+          applyOverride(nav.current.i, { sub: phoneOf(who) });
+          const card = await findSoon("tech", "article.tjob", "Noah");
+          const done = card?.querySelector(".tjob-done");
+          if (done) {
+            card.scrollIntoView({ block: "center" });
+            mark(done);
+            applyOverride(nav.current.i, { callout: ["tech", "[data-demo-callout]"] });
+            setDemo((d) => ({ ...d }));
+            await wait(1800);
+            done.click();
+          } else {
+            const j = (await api.asUser(who, "/tech/jobs")).find((x) => x.ro_id === NOAH_RO);
+            const piece = (j?.plan?.jobs || []).find((x) => !x.done_at);
+            await api.asUser(who, "/tech/done", { ro_id: NOAH_RO, idx: piece?.idx ?? 0 }).catch(() => {});
+          }
+          await wait(1500);
         }
+        mark(null);
+        setCallout(null);
         setCust(NOAH_RO);
         screen("cust", "status");
         await wait(2500);
-        await api.handedOver(NEHA, NOAH_RO);
+        await api.handedOver(NEHA, NOAH_RO).catch(() => {});
         await showTab("today");
         await wait(1500);
         // Said only if it is true: each car's ready time against its promise
@@ -737,13 +796,13 @@ export default function LiveView() {
         const lateBy = (c) => (c.ready_at && c.promised_at ? Math.round((new Date(c.ready_at) - new Date(c.promised_at)) / 60000) : null);
         const ls = lateBy(sarah);
         const ln = lateBy(noah);
-        if (ls != null && ln != null && ls <= 0 && ln <= 0) return { caption: t("Delivered"), callout: ["cust", ".ccar"] };
-        const say = (name, c, m) => (m == null ? t("{name}'s car isn't finished", { name })
-          : m <= 0 ? t("{name}'s car was ready at {time}, on its promised {promised}", { name, time: fmtTime(c.ready_at), promised: fmtTime(c.promised_at) })
-            : t("{name}'s car was ready at {time}, {m} min after its promised {promised}", { name, time: fmtTime(c.ready_at), m, promised: fmtTime(c.promised_at) }));
+        // Each car against its promise, from this run's own times
+        const say = (name, c, m) => (m == null ? t("{name} not finished", { name })
+          : m <= 0 ? t("{name} ready {time}, on promise", { name, time: fmtTime(c.ready_at) })
+            : t("{name} ready {time}, {m} min after {promised}", { name, time: fmtTime(c.ready_at), m, promised: fmtTime(c.promised_at) }));
         return {
-          caption: t("Delivered"),
-          sub: `${t("Two missing parts and one damaged delivery.")} ${say("Sarah", sarah, ls)}; ${say("Noah", noah, ln)}.`,
+          caption: t("Delivered: Noah's car is handed back"),
+          sub: `${say("Sarah", sarah, ls)} · ${say("Noah", noah, ln)}`,
           callout: ["cust", ".ccar"],
         };
       },
@@ -883,24 +942,24 @@ export default function LiveView() {
       setCallout(null);
       setMgrNote(null);
       const counts = await runCounts().catch(() => []);
+      releaseClock();
       setDemo((d) => ({ ...d, ended: true, busy: false, counts }));
     } catch (err) {
+      releaseClock();
       setCallout(null);
       setCurtain(null);
       if (err.message === "stopped") setDemo(null);
       else setDemo((d) => ({ ...(d || {}), error: err.message, busy: false }));
-    } finally {
-      api.presenterHold(false).catch(() => {}); // the agent's own checks run normally again
     }
   }
 
   function stop() {
     stopped.current = true;
+    releaseClock();
     setCallout(null);
     setCurtain(null);
     setMgrNote(null);
     setDemo(null);
-    api.presenterHold(false).catch(() => {});
   }
 
   const running = demo && !demo.ended && !demo.error;
@@ -950,6 +1009,26 @@ export default function LiveView() {
       return undefined;
     }
     const [pane, selector, text] = calloutSpec;
+    if (pane === "mgr") {
+      // The manager's screen is wide: an enlarged copy beside it would run off the page and look
+      // like buttons that do nothing. Its real card is outlined in place, ready to tap.
+      setCallout(null);
+      let marked = null;
+      const ring = () => {
+        const el = find(pane, selector, text);
+        if (!el || el === marked) return;
+        marked?.classList.remove("demo-point");
+        el.classList.add("demo-point");
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        marked = el;
+      };
+      ring();
+      const id = setInterval(ring, 900);
+      return () => {
+        clearInterval(id);
+        marked?.classList.remove("demo-point");
+      };
+    }
     let last = "";
     const draw = () => {
       const el = find(pane, selector, text);
@@ -980,6 +1059,14 @@ export default function LiveView() {
     const id = setInterval(draw, 900);
     return () => clearInterval(id);
   }, [calloutKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A sheet open on the manager's screen (a text to send, a choice) is for tapping: nothing covers it
+  const [mgrSheet, setMgrSheet] = useState(false);
+  useEffect(() => {
+    if (!running) return undefined;
+    const id = setInterval(() => setMgrSheet(!!find("mgr", ".sheet")), 400);
+    return () => clearInterval(id);
+  }, [running]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The manager's store switcher, inside its frame, asks the page to open that store's manager
   useEffect(() => {
@@ -1020,8 +1107,9 @@ export default function LiveView() {
   // The manager note sits at the top of the manager window, under its own header bar
   const notePos = () => {
     const r = paneRefs.mgr.current?.getBoundingClientRect();
-    // Bottom-left of the manager's screen: clear of the banner buttons at the top (Stay late, Approve)
-    return r ? { top: r.bottom - 36, left: r.left + 28, transform: "translateY(-100%)" } : {};
+    // Bottom-left of the manager's screen: clear of the banner buttons at the top (Stay late, Approve).
+    // Held by its bottom edge: the slide-in animation owns `transform`, so a translate here would be lost.
+    return r ? { position: "fixed", top: "auto", bottom: window.innerHeight - r.bottom + 36, left: r.left + 28 } : {};
   };
 
   return (
@@ -1109,7 +1197,7 @@ export default function LiveView() {
         </figure>
       </div>
       <AnimatePresence>
-        {running && callout && (
+        {running && callout && !mgrSheet && (
           <motion.div
             key={calloutKey}
             className={`live-callout from-${callout.side}`}
@@ -1180,7 +1268,7 @@ export default function LiveView() {
             <span className="spinner" /> {curtain}
           </motion.div>
         )}
-        {running && mgrNote && (
+        {running && mgrNote && !mgrSheet && !demo.choice && (
           <motion.aside key="mgrnote" className="live-mgrnote" style={notePos()} initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
             <small>{mgrNote.title}</small>
             <ol>

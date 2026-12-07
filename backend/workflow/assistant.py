@@ -39,7 +39,7 @@ STATE_WORDS = {
     "waiting_approval": "the service team is arranging the part; nothing is needed from the customer",
     "coming": "the part is on its way",
     "held": "a part is set aside for the customer; it is only brought in once the customer taps Approve on the message in the app",
-    "delivered": "the part has arrived and the technician is fitting it",
+    "delivered": "the part has arrived at the bay; it is fitted when the technician gets to it",
 }
 
 
@@ -57,7 +57,8 @@ def facts(status: Dict[str, Any]) -> Dict[str, Any]:
         "progress": status["steps"][status["step"]],
         "extra_repair": [
             {"part": p["name"], "state": p["state"], "what_is_happening": STATE_WORDS.get(p["state"], p["state"]),
-             "from": p.get("source"), "arrives": _t(p.get("arrives_at")) if p.get("arrives_at") else None}
+             "from": p.get("source"), "arrives": _t(p.get("arrives_at")) if p.get("arrives_at") else None,
+             "for_the_booked_job": bool(p.get("booked")), "fitted": bool(p.get("fitted"))}
             for p in status["extra_parts"]
         ],
         "bill_total_inr": b["total"],
@@ -72,9 +73,22 @@ def _rules(text: str, f: Dict[str, Any]) -> str:
     low = text.lower()
     extra = f["extra_repair"][0] if f["extra_repair"] else None
     why = ""
-    if extra:
-        if extra["state"] == "delivered":
-            why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. The new one has arrived and is being fitted now."
+    if extra and extra.get("for_the_booked_job"):
+        # Parts the booked job needs that weren't on our shelf: nothing new was found on the car
+        start = f"The {extra['part']} for your {f['booked_job']} weren't on our shelf, so we're bringing them in."
+        if extra.get("fitted"):
+            why = f"The {extra['part']} for your {f['booked_job']} have been fitted."
+        elif extra["state"] == "delivered":
+            why = f"{start} They've arrived, and the technician fits them as part of your {f['booked_job']}."
+        elif extra["state"] == "coming":
+            why = f"{start} They're on the way from {extra['from']} and arrive about {extra['arrives']}."
+        else:
+            why = f"{start} We're arranging them now and will update you shortly."
+    elif extra:
+        if extra.get("fitted"):
+            why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. The new one has been fitted."
+        elif extra["state"] == "delivered":
+            why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. The new one has arrived, and the technician fits it next."
         elif extra["state"] == "held":
             why = f"While working on your {f['booked_job']}, {f['technician'] or 'the technician'} found your {extra['part']} needs replacing. We've set one aside for you. Tap Approve on our message and we'll bring it in, or Not now to skip it."
         elif extra["state"] == "coming":

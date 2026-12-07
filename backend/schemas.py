@@ -7,6 +7,7 @@ class NoteIn(BaseModel):
     ro_id: int
     note: str
     flagged_at: Optional[str] = None
+    booked: bool = False  # from the check before a booked job, not a technician's report
 
 
 class PartStatusItem(BaseModel):
@@ -38,6 +39,7 @@ class StallOut(BaseModel):
     flagged_at: str = ""
     status: str = "open"
     created_at: Optional[datetime] = None
+    started_at: Optional[datetime] = None  # on the shop clock: when the bay started waiting
     # Extra context for Screen 1 (Stuck); Source only needs the fields above.
     store_id: int = 0
     store_name: str = ""
@@ -96,6 +98,7 @@ class SystemStatus(BaseModel):
     shop_now: Optional[datetime] = None  # the shop's clock (a demo started off-hours runs on 10:15 AM time)
     shop_clock_shifted: bool = False
     shop_offset_seconds: float = 0.0  # shop time minus real time
+    shop_clock_paused: bool = False  # held by the guided walkthrough: moves only when a step moves it
     demo_epoch: str = ""  # changes on every demo reset: open screens reload when they see a new one
 
 

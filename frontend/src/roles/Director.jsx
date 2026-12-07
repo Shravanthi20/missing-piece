@@ -5,6 +5,7 @@ import { Icon } from "../components/Icons.jsx";
 import { TEST_NOTES } from "../screens/StuckScreen.jsx";
 import { useT } from "./i18n.jsx";
 import { useToast } from "./shell.jsx";
+import { shopClockPaused, useShopClock } from "../shopClock.js";
 
 /**
  * The presenter's controls on the Live view: everything that "just happens" in a real shop (a part
@@ -45,6 +46,8 @@ function Pop({ id, label, icon, open, setOpen, disabled, children, tone = "" }) 
 
 export default function Director({ running, onPlay, onStop, notify, onClock, onHide, className = "" }) {
   const { t, job, part } = useT();
+  useShopClock(); // re-render when the clock is held or let go
+  const held = onPlay && shopClockPaused();
   const [open, setOpen] = useState(null);
   const [busy, setBusy] = useState(false);
   const [walk, setWalk] = useState(0);
@@ -195,6 +198,11 @@ export default function Director({ running, onPlay, onStop, notify, onClock, onH
         <button className="dir-btn dir-btn-text" onClick={advance} disabled={off} aria-label={t("Move the shop clock 15 minutes ahead")} data-tip={t("Move the shop clock 15 minutes ahead")}>
           <Icon.Clock width={14} height={14} /> +15
         </button>
+        {held && (
+          <span className="dir-paused" data-tip={t("The walkthrough holds the shop clock: it moves only when a step moves it")}>
+            {t("Clock paused")}
+          </span>
+        )}
         <Pop id="notes" label={t("Sample notes")} icon={<Icon.Wrench width={14} height={14} />} {...pp}>
           <span className="dir-menu-title">{t("Send a technician's note")}</span>
           {TEST_NOTES.map((n) => (

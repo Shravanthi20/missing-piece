@@ -30,22 +30,24 @@ async def lifespan(app: FastAPI):
 
     # Schedule night-before check every evening at 19:00
     if not scheduler.running:
-        scheduler.add_job(night_check, "cron", hour=19, minute=0, id="night_check_job", replace_existing=True)
+        from workflow.locks import unless_resetting as quiet
+
+        scheduler.add_job(quiet(night_check), "cron", hour=19, minute=0, id="night_check_job", replace_existing=True)
         from trust.reminders import check_all
 
-        scheduler.add_job(check_all, "interval", seconds=30, id="approval_reminders", replace_existing=True)
+        scheduler.add_job(quiet(check_all), "interval", seconds=30, id="approval_reminders", replace_existing=True)
         from trust.auto_text import flush_all
 
         # Earlier-pickup texts wait for the plan to settle (90 s), then go out as one text
-        scheduler.add_job(flush_all, "interval", seconds=15, id="pickup_texts", replace_existing=True)
+        scheduler.add_job(quiet(flush_all), "interval", seconds=15, id="pickup_texts", replace_existing=True)
         from workflow.booked import run_check as source_booked
 
         # A booked job's own part that isn't on the shelf is found before the technician gets to it
-        scheduler.add_job(source_booked, "interval", seconds=15, id="booked_parts", replace_existing=True)
+        scheduler.add_job(quiet(source_booked), "interval", seconds=15, id="booked_parts", replace_existing=True)
         from replan.arrivals import run_check as arrive_due
 
         # Demo: a sister-store part is checked in at the bay by itself once its van is due
-        scheduler.add_job(arrive_due, "interval", seconds=5, id="demo_arrivals", replace_existing=True)
+        scheduler.add_job(quiet(arrive_due), "interval", seconds=5, id="demo_arrivals", replace_existing=True)
         scheduler.start()
     yield
     if scheduler.running:
@@ -79,6 +81,7 @@ async def remember_public_address(request, call_next):
     import clock
 
     response.headers["X-Shop-Offset"] = f"{clock.offset_seconds():.0f}"
+    response.headers["X-Shop-Paused"] = "1" if clock.paused() else ""
     return response
 
 

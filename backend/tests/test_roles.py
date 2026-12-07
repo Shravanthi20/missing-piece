@@ -560,7 +560,7 @@ def test_noahs_pads_are_approved_alone_when_the_shuffle_keeps_everyone_on_time(c
     assert r.status_code == 200, r.text
     assert pending(client, NEHA) == []
     log = [e for e in client.get("/manager/activity", headers=as_(NEHA)).json() if e["action"] == "auto_approved"]
-    assert len(log) == 1 and log[0]["reason"].startswith("Auto-approved: already-approved work, Noah's car is ready 2:00 PM, promised 5:30 PM")
+    assert len(log) == 1 and log[0]["reason"].startswith("Auto-approved: already-approved work, Noah's car is ready 5:15 PM, promised 5:30 PM")
     with SessionLocal() as db:  # the agent texts Noah itself: the part is coming, the car is on time
         texts = db.query(Message).filter(Message.ro_id == NOAH).all()
         assert len(texts) == 1 and texts[0].text.startswith("Hi Noah, an update on your") and "brake pads" in texts[0].text
@@ -1413,6 +1413,9 @@ def test_finishing_early_lets_the_next_car_start_sooner_in_a_free_bay(client):
     from replan.service import replan
 
     with SessionLocal() as db:
+        # Noah's booking without a set start time: his car is here, so it can start as soon as a bay frees up
+        db.query(RepairOrder).filter(RepairOrder.id == 4525).first().starts_at = None
+        db.commit()
         before = {j["ro_id"]: j for j in replan(1, "test", db)["jobs"] if j["idx"] == 0}
     sarah = before[SARAH]
     nxt = min((j for j in before.values() if j["tech_id"] == sarah["tech_id"] and j["start"] > sarah["start"]),

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtDuration, fmtInr, fmtMoney, fmtTime, plural, titleCase } from "../api.js";
-import { useNow, usePolling } from "../hooks.js";
+import { usePolling } from "../hooks.js";
+import { useShopClock } from "../shopClock.js";
 import { Icon } from "../components/Icons.jsx";
 import { AnimatedNumber, RevealText, Skeleton } from "../components/Fx.jsx";
 import { useT } from "../roles/i18n.jsx";
@@ -288,7 +289,7 @@ function BayDrawer({ bay, stall, coming, onClose, onSource, onCompose }) {
 
 function StallCard({ stall, now, lastRead, onSource, onDismiss }) {
   const { t, part, job } = useT();
-  const started = stall.created_at ? new Date(stall.created_at).getTime() : now;
+  const started = stall.started_at ? new Date(stall.started_at).getTime() : now;
   const idleMs = Math.max(0, now - started);
   const idleCost = (idleMs / 3_600_000) * (stall.idle_cost_per_hour || 125);
   const missing = stall.parts_detail.filter((p) => p.status === "0 in stock");
@@ -762,7 +763,7 @@ function Hero({ stalls, onTheWay, idle, onSource }) {
 
 export default function StuckScreen({ onCountChange, onSource, notify, aiStatus }) {
   const { t } = useT();
-  const now = useNow(1000);
+  const now = useShopClock(1000).getTime(); // idle time on the shop clock (held during the walkthrough)
   const stallsQ = usePolling(api.stalls, 3000);
   const boardQ = usePolling(() => api.board(1), 3000);
   const sourcingQ = usePolling(() => api.sourcing(1), 3000);

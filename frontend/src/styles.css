@@ -4222,6 +4222,20 @@ kbd {
   gap: 8px;
 }
 
+/* A narrow screen puts the choice under its sentence rather than squeezing the sentence to a word a line */
+.alert-row:has(.choice-buttons) {
+  flex-wrap: wrap;
+}
+
+.alert-row:has(.choice-buttons) > span:not(.choice-buttons) {
+  flex: 1 1 300px;
+  min-width: 0;
+}
+
+.alert-row .choice-buttons span {
+  flex: none;
+}
+
 .alert-row .choice-buttons .spinner,
 .choice-buttons .spinner {
   flex: 0 0 auto;

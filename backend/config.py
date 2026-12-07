@@ -91,6 +91,8 @@ class Settings:
     # reshuffles settle), then send one merged update, and only if the pickup moved this much
     PICKUP_TEXT_SETTLE_SECONDS: int = int(os.getenv("PICKUP_TEXT_SETTLE_SECONDS", "90"))
     PICKUP_TEXT_MIN_CHANGE_MINUTES: int = int(os.getenv("PICKUP_TEXT_MIN_CHANGE_MINUTES", "15"))
+    # A booked job's own parts are checked this long before the job's start (enough for a sister-store van)
+    BOOKED_CHECK_LEAD_MINUTES: int = int(os.getenv("BOOKED_CHECK_LEAD_MINUTES", "60"))
 
     # Phone notifications (Web Push). Empty keys: a key pair is made once and kept in the database.
     VAPID_PUBLIC_KEY: str = os.getenv("VAPID_PUBLIC_KEY", "")
