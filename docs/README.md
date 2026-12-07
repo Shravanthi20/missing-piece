@@ -19,7 +19,7 @@ TEK-QUBIT: Women of Impact 2026 · Theme 1: AI & Automation · Team ImaginAI (Sh
 | 8 | [Testing and validation](08-testing-and-validation.md) | Engineering, QA | Automated tests, edge-case matrix and the 50-scenario evaluation |
 | 9 | [Demo script](09-demo-script.md) | Presenters | The 2-minute walkthrough with recovery steps |
 | 10 | [Decision log](10-decisions.md) | Engineering | Architecture decision records |
-| 11 | [Free deployment plan](11-deployment.md) | Presenters, engineering | Vercel (web app) + Render (API) on free plans, and keeping a shared demo safe for several judges |
+| 11 | [Free deployment plan](11-deployment.md) | Presenters, engineering | Vercel (web app) + a Hugging Face Space (API) on free plans, why not Render, and keeping a shared demo safe for several judges |
 
 ## Component status
 
