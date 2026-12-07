@@ -2,7 +2,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -463,6 +463,9 @@ def _reset():
     from trust.queue import clear_streams
 
     cleared = clear_streams()  # old events must not re-plan the fresh day
+    import demo_guard
+
+    demo_guard.was_reset()  # a clean morning: nothing to auto-reset until someone changes something
     return {"status": "reset", "streams_cleared": cleared, "demo_epoch": epoch}
 
 
@@ -502,9 +505,14 @@ def demo_preflight():
 
 
 @router.post("/demo/clock/pause")
-def clock_pause():
-    """The guided walkthrough holds the shop clock (and calls this as its heartbeat while it runs)."""
+def clock_pause(request: Request):
+    """The guided walkthrough holds the shop clock (and calls this as its heartbeat while it runs).
+    It also takes (and keeps) the presenter lock for the tab that runs it: see demo_guard."""
+    import demo_guard
     from workflow.locks import demo_gate
+
+    if not demo_guard.take(request.headers.get("x-demo-client")):
+        raise HTTPException(status_code=423, detail=demo_guard.LOCKED_MESSAGE)
 
     if not demo_gate.acquire(timeout=15):  # a reset is running: the next heartbeat holds the new day
         return {"paused": False, "shop_now": clock.now()}
@@ -515,9 +523,13 @@ def clock_pause():
 
 
 @router.post("/demo/clock/resume")
-def clock_resume():
-    """The walkthrough ended or stopped: the shop clock runs again from where it was held."""
+def clock_resume(request: Request):
+    """The walkthrough ended or stopped: the shop clock runs again from where it was held, and the
+    presenter lock is given back."""
+    import demo_guard
+
     clock.resume()
+    demo_guard.release(request.headers.get("x-demo-client"))
     return {"paused": False, "shop_now": clock.now()}
 
 

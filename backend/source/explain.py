@@ -1,13 +1,17 @@
 """
 explain(): one plain sentence on why option #1 wins.
 
+#1 is chosen by the day it gives (source/why_not.py rank_by_day). When it also costs less, the
+cost sentence is true and is used; when it costs the same or more, the sentence says what the
+runner-up's day would lose (promises missed, a car not ready today, more waiting).
+
 Only the scored numbers go to the language model, and the model's sentence is used
 only if it is at most 25 words and every number in it comes from those scores.
 Otherwise (or with the AI off, slow or failing) a fixed template is used.
 """
 import json
 import re
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from config import settings
 from llm import call_llm
@@ -40,6 +44,9 @@ def template_reason(options: List[Dict[str, Any]]) -> str:
     if runner.get("eta_hours") is None:
         return f"Lowest total at {inr(top['total'])}; {runner['source']} has not given a delivery time."
     sooner, saves = f["hours_sooner"], f["saves"]
+    by_day = day_reason(top, runner)
+    if by_day:
+        return by_day
     if sooner > 0 and saves > 0:
         return f"Arrives {hours_text(sooner)} sooner and saves {inr(saves)}."
     if saves > 0 and sooner < 0:
@@ -49,6 +56,45 @@ def template_reason(options: List[Dict[str, Any]]) -> str:
     if sooner > 0:
         return f"Same total cost, and arrives {hours_text(sooner)} sooner."
     return f"Lowest total cost at {inr(top['total'])}."
+
+
+def _names(people: List[str]) -> str:
+    people = [p for p in people if p]
+    return " and ".join(people) if len(people) <= 2 else ", ".join(people[:2]) + f" and {len(people) - 2} more"
+
+
+def _late_minutes(day: Dict[str, Any]) -> int:
+    return int(day.get("late_minutes", round(day.get("late_hours", 0.0) * 60)))
+
+
+def day_reason(top: Dict[str, Any], runner: Optional[Dict[str, Any]]) -> Optional[str]:
+    """
+    #1 won on the day it gives, not on cost (it costs the same or more than the runner-up): say what
+    the runner-up's day would lose. None when cost already explains it (the cost sentences are true).
+    """
+    if not runner or (runner.get("lend_risk") or {}).get("unsafe"):
+        return None
+    td, rd = top.get("day"), runner.get("day")
+    extra = round(top["total"] - runner["total"], 2)
+    if not td or not rd or extra < 0:
+        return None
+    cost = f", even though it costs {inr(extra)} more." if extra > 0 else ", at the same total cost."
+    missed = len(rd["missed"]) - len(td["missed"])
+    if missed > 0:
+        who = [n for n in rd["missed"] if n not in td["missed"]]
+        return (f"Keeps {missed} more promised pickup{'s' if missed > 1 else ''} than {runner['source']}"
+                + (f" ({_names(who)})" if who else "") + cost)
+    if missed < 0:
+        return None
+    not_ready = [n for n in rd.get("not_ready", []) if n not in td.get("not_ready", [])]
+    if len(rd.get("not_ready", [])) > len(td.get("not_ready", [])):
+        if not_ready:
+            return f"Gets {_names(not_ready)}'s car done today, which {runner['source']} wouldn't" + cost
+        return f"More cars are done today than with {runner['source']}" + cost
+    late = _late_minutes(rd) - _late_minutes(td)
+    if late > 0 and len(rd.get("not_ready", [])) == len(td.get("not_ready", [])):
+        return f"Customers wait {hours_text(late / 60)} less past their promised times than with {runner['source']}" + cost
+    return None
 
 
 def _allowed_numbers(options: List[Dict[str, Any]], facts: Dict[str, Any]) -> Set[float]:
@@ -112,6 +158,9 @@ def _prompt(options: List[Dict[str, Any]]) -> str:
 def explain(options: List[Dict[str, Any]]) -> Tuple[str, str]:
     """Return (sentence, "AI" | "template")."""
     if len(options) < 2 or options[0].get("eta_hours") is None:
+        return template_reason(options), "template"
+    if day_reason(options[0], options[1]):
+        # #1 won on the day, not on cost: the AI is only given costs and times, so the template says it
         return template_reason(options), "template"
     text = call_llm(_prompt(options), timeout=settings.EXPLAIN_TIMEOUT_SECONDS)
     if text:

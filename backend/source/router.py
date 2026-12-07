@@ -60,16 +60,34 @@ _AI_RETRY: Dict[Tuple[int, str], float] = {}  # (stall, part) -> when the AI las
 
 
 def _build_groups(stall: Stall, ro: RepairOrder, previous: List[Dict[str, Any]], db: Session) -> List[Dict[str, Any]]:
-    """Ranked options per missing part. The AI explanation is reused while the numbers are unchanged."""
+    """
+    Ranked options per missing part. The AI explanation is reused while the numbers are unchanged.
+
+    This is the one place the plan's order is made, so everything after it (the Found screen, the
+    why-not comparison, the agent's auto-approval, the manager's request card, the approval and its
+    fall-back to the next source) sees the same #1. The order is the real day's: the cost ranking
+    (options.rank), then each safe source with a known arrival re-planned by CP-SAT and the one
+    whose day misses the fewest promises first (why_not.rank_by_day).
+    """
     prev_by_part = {g.get("part_no"): g for g in previous or [] if isinstance(g, dict)}
     from source.bad_parts import bad_sources, is_bad
+    from source.why_not import rank_by_day
 
     ref = reference_time(stall, ro)
     bad = bad_sources(ro.id, db)  # sources that already sent a wrong or damaged one for this car
+    by_part = [(part_no, [o for o in ranked_options(part_no, ro, ref, db) if not is_bad(o, bad)])
+               for part_no in stall.missing or []]
+    try:
+        day_basis = rank_by_day(ro, [r for _, r in by_part], db, previous)["basis"]
+    except Exception:  # noqa: BLE001 - the day can't be worked out: the cost ranking still stands
+        day_basis = None
+        for _, ranked in by_part:
+            ranked.sort(key=lambda o: o["rank"])
+            for o in ranked:
+                o.pop("day", None)
     groups: List[Dict[str, Any]] = []
-    for part_no in stall.missing or []:
+    for part_no, ranked in by_part:
         part = db.query(Part).filter(Part.part_no == part_no).first()
-        ranked = [o for o in ranked_options(part_no, ro, ref, db) if not is_bad(o, bad)]
         for i, o in enumerate(ranked, start=1):
             o["rank"] = i
         prev = prev_by_part.get(part_no)
@@ -94,6 +112,7 @@ def _build_groups(stall: Stall, ro: RepairOrder, previous: List[Dict[str, Any]],
                 "category": part.category if part else "",
                 "explanation_by": by,
                 "empty_reason": None if ranked else top_reason,
+                "day_basis": day_basis,  # what the days on the options were worked out from (why_not reuses them)
                 "options": [_jsonable(o) for o in ranked],
             }
         )
@@ -154,7 +173,8 @@ def _no_source_out(ro: RepairOrder, groups: List[Dict[str, Any]], db: Session) -
 @router.get("/stalls/{stall_id}/options", response_model=PlanOptionsOut)
 def get_options(stall_id: int, db: Session = Depends(get_db)):
     """
-    Every way to get each missing part, ranked by total cost, with the reason in plain words.
+    Every way to get each missing part, ranked by the day each one gives (re-planned for real),
+    then by total cost, with the reason in plain words.
     Saves the proposal as a plan with status "proposed"; nothing is reserved or ordered here.
     """
     stall = db.query(Stall).filter(Stall.id == stall_id).first()

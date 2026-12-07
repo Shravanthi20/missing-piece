@@ -53,3 +53,23 @@ Short architecture decision records. Add one whenever a choice would surprise a 
 
 **Decision:** `POST /system/llm` flips the AI on or off live; `POST /demo/reset` reseeds, only when `DEMO_MODE=true`.
 **Why:** showing the fail-safe live is more convincing than describing it, and every rehearsal must start from the same state.
+
+## ADR-11 · The winning source is chosen by its day, then by cost
+
+**Decision:** every source with a known delivery time that is safe to lend gets a real CP-SAT re-plan, and #1 is the one with the fewest missed promises, then fewest cars not ready today, then fewest minutes late, then the lowest total cost. Unknown delivery times and unsafe lends stay below, by cost. The days are saved on the options with a fingerprint of what they depend on, so *Why not* reuses them.
+**Why:** ranking by the cost formula alone could recommend a source whose real day misses more promises than a dearer one. Trying every source with the same solver gives the best source and schedule together for a single missing part. With several parts, each is compared with the others held at their best until the choice settles.
+
+## ADR-12 · An independent checker after every solve
+
+**Decision:** `replan/validate.py` re-checks every solver plan without reusing the solver's constraint code. Violations are logged and audited as `plan_check_failed`, and the plan carries `checked` and `violations`; the plan itself is not changed.
+**Why:** a second, simpler implementation of the rules catches modelling mistakes the solver would faithfully reproduce, at under a millisecond per plan.
+
+## ADR-13 · A guard on everything the AI reads and writes
+
+**Decision:** `ai_guard.py` refuses notes that try to instruct the model (or carry links, code, hidden characters, or are too long) before they are sent, redacts phone numbers, emails and VINs from every prompt, and throws away answers that name a part the note doesn't support or another repair order. Gemini moved to the `google-genai` SDK.
+**Why:** a technician note or customer message is data, never an instruction. Refused notes cost nothing: the keyword rules read them. Speech audio and Sarvam Translate's customer texts are not redacted, because they can't be or must arrive whole.
+
+## ADR-14 · A shared hosted demo, guarded instead of split per visitor
+
+**Decision:** one demo day for all visitors, with a presenter lock during the walkthrough, an optional presenter token (`DEMO_ADMIN_TOKEN`) for demo controls, and an optional idle auto-reset. Hosting is Vercel (web app) plus a Render free web service (API) with SQLite.
+**Why:** the tables, shop clock, scheduled jobs and caches are shared and keyed by store; a separate day per visitor would touch most of the backend and multiply memory on a 512 MB server. Free Postgres options expire (Render, 30 days) or would run out of compute hours with the 30-second reminder job (Neon).

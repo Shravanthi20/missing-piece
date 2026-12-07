@@ -225,9 +225,9 @@ export function Proof({ notify }) {
           <span className="subtle">
             {tr("The rules for each method are written at the top of")} <code>backend/scripts/scenarios.py</code>.
           </span>
-          <button className="btn btn-secondary" onClick={run} disabled={busy}>
-            {busy ? <span className="spinner" /> : <Icon.Reset width={15} height={15} />} {busy ? tr("Running… about 40 seconds") : tr("Run again")}
-          </button>
+          <span className="subtle">
+            {tr("Saved run of {n} stalls. To run it again: python -m scripts.scenarios in backend/ (about 15 minutes).", { n: res.scenarios })}
+          </span>
           <button className="btn btn-primary" onClick={copy}>
             {tr("Copy table for slides")}
           </button>

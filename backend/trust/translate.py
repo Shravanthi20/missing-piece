@@ -16,6 +16,7 @@ import re
 from datetime import datetime
 from typing import Any, Dict, Optional
 
+from ai_guard import redact_map, restore
 from llm import call_llm
 
 LANGS = ("hi", "kn", "ta")
@@ -199,13 +200,18 @@ def _keeps_times(english: str, local: Optional[str]) -> bool:
 
 
 def _ai_translate(text: str, lang: str) -> Optional[str]:
+    # Phone numbers, emails and VINs don't go to the model: it sees [phone] etc. and they are put
+    # back in its translation (no translation if it dropped or added one). Times, names and
+    # amounts are sent as written: the translation must keep every time (_keeps_times).
+    sent, held = redact_map(text)
     prompt = (
         f"Translate this text message from a car service desk into {LANG_NAMES[lang]}, in a warm, polite tone. "
         "Keep every time exactly as written (for example 2:15 PM), and keep names and car models as they are. "
-        f"Reply with the translation only.\n\n{text}"
+        + ("Keep the placeholders [phone], [email] and [vin] exactly as written. " if held else "")
+        + f"Reply with the translation only.\n\n{sent}"
     )
     out = call_llm(prompt, timeout=8)
-    return out.strip().strip('"').strip() if out else None
+    return restore(out.strip().strip('"').strip(), held) if out else None
 
 
 _CACHE: Dict[tuple, tuple] = {}  # (English body, lang) -> a checked translation, so preview and send agree

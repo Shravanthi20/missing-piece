@@ -11,11 +11,22 @@ for _k, _v in dotenv_values(Path(__file__).resolve().parent.parent / ".env").ite
         os.environ[_k] = _v
 
 
+def _database_url(url: str) -> str:
+    """Hosted Postgres often hands out postgres://..., which SQLAlchemy 2 no longer accepts."""
+    url = url.strip()
+    if url.startswith("postgres://"):
+        return "postgresql://" + url[len("postgres://"):]
+    return url
+
+
+def _list(value: str) -> list:
+    return [v.strip().rstrip("/") for v in value.split(",") if v.strip()]
+
+
 class Settings:
-    DATABASE_URL: str = os.getenv(
-        "DATABASE_URL",
-        "postgresql://postgres:postgres@localhost:5432/missing_piece",
-    )
+    DATABASE_URL: str = _database_url(os.getenv("DATABASE_URL") or "postgresql://postgres:postgres@localhost:5432/missing_piece")
+    # Browser origins allowed to call the API (comma list). "*" (the default) = any origin.
+    CORS_ORIGINS: list = _list(os.getenv("CORS_ORIGINS", "*")) or ["*"]
     LLM_ENABLED: bool = os.getenv("LLM_ENABLED", "true").lower() in ("true", "1", "yes")
     LLM_TIMEOUT_SECONDS: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "3.0"))
     # The "why #1" line is a longer answer than a note label, so it gets more time
@@ -48,6 +59,12 @@ class Settings:
     # DEMO_CLOCK=10:15 to pin the original story times (tests and rehearsals do this).
     DEMO_CLOCK: str = os.getenv("DEMO_CLOCK", "")
     # The store's time zone: the shop clock and every "today" follow it, whatever zone the server runs in.
+    # Shared hosted demo. DEMO_ADMIN_TOKEN: when set, the demo controls (reset, shop clock, the
+    # Director's events, AI on/off, the walkthrough) need the header X-Demo-Token; the presenter opens
+    # the app once with ?presenter=<token>. Empty = anyone may use them (local demos, tests).
+    DEMO_ADMIN_TOKEN: str = os.getenv("DEMO_ADMIN_TOKEN", "").strip()
+    # Reset the demo by itself after this many minutes with no changes (and no walkthrough running). 0 = never.
+    DEMO_AUTO_RESET_MINUTES: float = float(os.getenv("DEMO_AUTO_RESET_MINUTES", "0") or 0)
     STORE_TZ: str = os.getenv("STORE_TZ", "Asia/Kolkata")
 
     # Cost constants, in rupees like the bill. The environment names end in _INR so an older

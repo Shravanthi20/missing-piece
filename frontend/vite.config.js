@@ -2,7 +2,10 @@ import { createLogger, defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 // 127.0.0.1, not localhost: uvicorn listens on IPv4 only, so "localhost" first tries ::1 and fails
-const API = process.env.API_URL || "http://127.0.0.1:8000"; // API_URL: a backend on another port or host
+// API_URL: a backend on another port or host for this dev proxy. (A hosted build calls the API
+// directly instead: set VITE_API_URL at build time, see src/api.js. The API must then allow the
+// app's address in CORS_ORIGINS.)
+const API = process.env.API_URL || "http://127.0.0.1:8000";
 
 /*
  * When the backend is down or restarting (uvicorn --reload restarts on every .py change), each

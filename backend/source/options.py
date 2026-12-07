@@ -6,6 +6,11 @@ Collect every way to get a missing part and score it by the total cost of the de
 
 Options with a known arrival time rank first, by total. A supplier with no delivery
 time is kept, flagged "call to confirm delivery time", and ranked below all of them.
+
+That cost ranking is the first cut. The plan's final order comes from the real day: each safe
+source with a known arrival is re-planned by the solver and the one whose day misses the fewest
+promises wins, cost breaking ties (source/why_not.py rank_by_day, applied where the plan's options
+are built in source/router.py). For one missing part that makes source + schedule a joint optimum.
 """
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
@@ -179,9 +184,13 @@ def score(option: Dict[str, Any], ro: RepairOrder, reference_time: datetime) -> 
 
 def rank(options: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
-    Known arrival time first (by total, then sooner), unknown arrival last (by total). A sister
-    store that would likely run short itself by lending goes below every safe source with a
-    known arrival time.
+    The cost ranking. Known arrival time first (by total, then sooner), unknown arrival last (by
+    total). A sister store that would likely run short itself by lending goes below every safe
+    source with a known arrival time.
+
+    This is not the final order: why_not.rank_by_day re-orders the safe sources with a known
+    arrival by the day each one gives (fewest missed promises, then fewest minutes late, then this
+    total), so a cheaper source that would make customers miss their promised time loses.
     """
     ordered = sorted(
         options,
@@ -224,8 +233,23 @@ def option_reason(option: Dict[str, Any], top: Dict[str, Any]) -> str:
         return "Known delivery time."
     parts: List[str] = []
     extra = _money(option["total"] - top["total"])
+    day, best = option.get("day"), top.get("day")
+    if day and best:  # #1 was chosen by the day it gives: say what this one's day loses first
+        missed = len(day["missed"]) - len(best["missed"])
+        not_ready = len(day.get("not_ready", [])) - len(best.get("not_ready", []))
+        late = _late_minutes(day) - _late_minutes(best)
+        if missed > 0:
+            parts.append(f"misses {missed} more promised pickup{'s' if missed > 1 else ''}")
+        elif not_ready > 0:
+            parts.append(f"{not_ready} more car{'s' if not_ready > 1 else ''} not ready today")
+        elif late > 0:
+            h, m = divmod(late, 60)
+            longer = (f"{h} h {m:02d} min" if m else f"{h} hour{'s' if h > 1 else ''}") if h else f"{m} minute{'s' if m > 1 else ''}"
+            parts.append(f"customers wait {longer} longer past their promised times")
     if extra > 0:
         parts.append(f"{inr(extra)} more than #1")
+    elif extra < 0:
+        parts.append(f"{inr(-extra)} less than #1")
     later = round(option["eta_hours"] - top["eta_hours"], 2)
     if later > 0:
         parts.append(f"arrives {_hours(later)} later")
@@ -238,6 +262,10 @@ def option_reason(option: Dict[str, Any], top: Dict[str, Any]) -> str:
         parts.insert(0, f"unsafe to lend: {round(risk['p'] * 100)}% chance {option['source'].split(' - ')[0]} runs short")
     text = ", ".join(parts) or "Same total as #1"
     return text[0].upper() + text[1:] + "."
+
+
+def _late_minutes(day: Dict[str, Any]) -> int:
+    return int(day.get("late_minutes", round(day.get("late_hours", 0.0) * 60)))
 
 
 def _hours(h: float) -> str:

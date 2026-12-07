@@ -442,11 +442,13 @@ def voice_note(payload: VoiceIn, user: User = Depends(current_user), db: Session
             heard["english"] = payload.text.strip()
     else:
         raise HTTPException(status_code=422, detail="Say or type which parts the car needs")
-    parts, read_by, reader = voice.read_parts(heard["english"], heard["transcript"], cat)
+    info: Dict[str, Any] = {}
+    parts, read_by, reader = voice.read_parts(heard["english"], heard["transcript"], cat, info=info)
     already = set(views.reported_categories(ro, db))
     for p in parts:
         p["already"] = p["category"] in already
-    return {**heard, "parts": parts, "read_by": read_by, "reader": reader, "catalogue": cat}
+    # guard: why the note wasn't given to the AI (a link, instructions to the AI ...), or None
+    return {**heard, "parts": parts, "read_by": read_by, "reader": reader, "catalogue": cat, "guard": info["guard"]}
 
 
 # ------------------------------------------------------------------ manager

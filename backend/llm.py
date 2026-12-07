@@ -3,6 +3,9 @@ Shared plain-text LLM call with a hard time budget.
 
 call_llm() never raises: on AI switched off, no key, timeout or any error it
 returns None, and the caller uses its deterministic fallback.
+
+Every prompt is redacted (ai_guard.redact: phone numbers, emails, VINs) before it goes to
+Gemini, OpenAI or Sarvam's chat model.
 """
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 import time
@@ -10,6 +13,7 @@ from typing import Optional, Tuple
 
 import httpx
 
+from ai_guard import redact
 from config import settings
 from spot.note_reader import _LLM_POOL, llm_provider
 
@@ -48,6 +52,7 @@ def call_llm(prompt: str, timeout: Optional[float] = None) -> Optional[str]:
     provider = llm_provider()
     if provider is None:
         return None
+    prompt = redact(prompt)
     fn = _gemini_text if provider == "gemini" else _openai_text
     future = _LLM_POOL.submit(fn, prompt)
     try:
@@ -87,6 +92,7 @@ def call_llm_named(prompt: str, timeout: float) -> Tuple[Optional[str], Optional
     key is set. Off when the AI layer is switched off."""
     if not settings.LLM_ENABLED:
         return None, None
+    prompt = redact(prompt)
     start = time.monotonic()
     provider = llm_provider()
     backup = bool(settings.SARVAM_API_KEY)

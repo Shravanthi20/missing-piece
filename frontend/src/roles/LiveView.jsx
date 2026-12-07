@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { api, fmtInr, fmtTime } from "../api.js";
+import { api, apiUrl, demoHeaders, fmtInr, fmtTime } from "../api.js";
 import { usePolling } from "../hooks.js";
 import { Icon } from "../components/Icons.jsx";
 import { useToast } from "./shell.jsx";
@@ -143,7 +143,11 @@ export default function LiveView() {
     api.clockResume().catch(() => {});
   };
   useEffect(() => {
-    const gone = () => beat.current && navigator.sendBeacon?.("/demo/clock/resume");
+    // keepalive: still sent as the tab closes, and (unlike a beacon) with the tab's id and token, so
+    // the presenter lock is given back at once
+    const gone = () =>
+      beat.current &&
+      fetch(apiUrl("/demo/clock/resume"), { method: "POST", keepalive: true, headers: demoHeaders() }).catch(() => {});
     window.addEventListener("pagehide", gone);
     return () => {
       window.removeEventListener("pagehide", gone);

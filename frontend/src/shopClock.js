@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { apiUrl, demoHeaders, setPresentationRunning } from "./api.js";
 
 /**
  * The shop clock, one for every screen. The demo moves the shop's time (reset, skip ahead, a
@@ -50,7 +51,9 @@ export function setShopOffset(seconds, paused = false) {
 
 async function load() {
   try {
-    const res = await fetch("/system/status");
+    const res = await fetch(apiUrl("/system/status"), { headers: demoHeaders() });
+    const locked = res.headers.get("X-Demo-Locked");
+    if (locked !== null) setPresentationRunning(locked === "1");
     if (res.ok) {
       const s = await res.json();
       apply(reading(s.shop_offset_seconds || 0, !!s.shop_clock_paused), false);

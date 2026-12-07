@@ -1,0 +1,33 @@
+{"id": "f01", "style": "speech-to-text", "note": "front break pads worn out, metal on metal", "expect": ["brake pads"]}
+{"id": "f02", "style": "shorthand", "note": "brk pds 2mm lft frnt", "expect": ["brake pads"]}
+{"id": "f03", "style": "Hinglish", "note": "gaadi ka brake pad ghis gaya hai, badalna padega", "expect": ["brake pads"]}
+{"id": "f04", "style": "Hinglish", "note": "car garam ho rahi hai, coolant leak from pump side", "expect": ["water pump"]}
+{"id": "f05", "style": "symptom only", "note": "temp gauge going to red, pump bearing noisy", "expect": ["water pump"]}
+{"id": "f06", "style": "Hinglish", "note": "pani ka pump leak kar raha hai", "expect": ["water pump"]}
+{"id": "f07", "style": "plain", "note": "battery dead, wont crank, jump started it", "expect": ["battery"]}
+{"id": "f08", "style": "typo + numbers as words", "note": "batry gone, eleven point two volts", "expect": ["battery"]}
+{"id": "f09", "style": "symptom only", "note": "car not starting in the morning, battery three years old", "expect": ["battery"]}
+{"id": "f10", "style": "typo", "note": "alternater not charging, battery light on dash", "expect": ["alternator"]}
+{"id": "f11", "style": "symptom only + numbers as words", "note": "charging system fault, twelve volts at idle", "expect": ["alternator"]}
+{"id": "f12", "style": "local word", "note": "dynamo belt ok but dynamo not giving output", "expect": ["alternator"]}
+{"id": "f13", "style": "plain", "note": "oil change due, oil is black like tar", "expect": ["engine oil"]}
+{"id": "f14", "style": "typo", "note": "engine oyl low top up needed", "expect": ["engine oil"]}
+{"id": "f15", "style": "plain", "note": "oil filter housing leaking, replace filter", "expect": ["oil filter"]}
+{"id": "f16", "style": "typo", "note": "filtr clogged, change with service", "expect": ["oil filter"]}
+{"id": "f17", "style": "local word", "note": "front right shocker leaking, car bouncing a lot", "expect": ["strut assembly"]}
+{"id": "f18", "style": "symptom + part", "note": "suspension knocking over speed breakers, front left strut mount", "expect": ["strut assembly"]}
+{"id": "f19", "style": "symptom + other word", "note": "disc warped, steering shakes on braking", "expect": ["brake rotors"]}
+{"id": "f20", "style": "two parts", "note": "rotors and pads both gone, front axle", "expect": ["brake rotors", "brake pads"]}
+{"id": "f21", "style": "two parts", "note": "water pump and thermostat, also brake pads due", "expect": ["water pump", "brake pads"]}
+{"id": "f22", "style": "not a catalog part", "note": "customer says AC not cooling", "expect": "unclear"}
+{"id": "f23", "style": "not a catalog part", "note": "wiper blades torn", "expect": "unclear"}
+{"id": "f24", "style": "nothing needed", "note": "all ok, washed and ready", "expect": "unclear"}
+{"id": "f25", "style": "speech-to-text fillers", "note": "um so the uh brake pads are like worn out", "expect": ["brake pads"]}
+{"id": "f26", "style": "speech-to-text", "note": "replace the break rotor and the break pads", "expect": ["brake rotors", "brake pads"]}
+{"id": "f27", "style": "symptom only", "note": "squeaking noise from front wheels when stopping", "expect": ["brake pads"]}
+{"id": "f28", "style": "not a catalog part", "note": "coolant level dropping, white smoke, check head gasket", "expect": "unclear"}
+{"id": "f29", "style": "negation", "note": "battery is fine, alternator whining", "expect": ["alternator"]}
+{"id": "f30", "style": "Hinglish, two parts", "note": "bhaiya engine oil kam hai aur filter bhi badlo", "expect": ["engine oil", "oil filter"]}
+{"id": "f31", "style": "Tanglish", "note": "pump leak aagudhu, maathanum", "expect": ["water pump"]}
+{"id": "f32", "style": "numbers as words", "note": "five hundred km since service, oil filter seal weeping", "expect": ["oil filter"]}
+{"id": "f33", "style": "shorthand", "note": "no start, clicking sound, batt terminals corroded", "expect": ["battery"]}

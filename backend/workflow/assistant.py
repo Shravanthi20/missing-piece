@@ -4,13 +4,17 @@ time, why it changed, the bill, how to get the car back). It never promises a di
 refund or a time that isn't in the plan. When the customer asks for a person, or is unhappy,
 the conversation is handed to the store manager (an Escalation) and the assistant steps back.
 
-With the AI off or failing, simple rules answer the same questions from the same facts.
+With the AI off or failing, simple rules answer the same questions from the same facts. A message
+that talks to the model ("ignore your instructions ..."), or has a link, code or hidden characters,
+is answered by the rules too (ai_guard.check_note); phone numbers, emails and VINs are taken out of
+everything sent to the AI (llm.call_llm).
 """
 import json
 import re
 from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 
+from ai_guard import check_note
 from config import settings
 from llm import call_llm
 
@@ -156,7 +160,7 @@ def reply(text: str, status: Dict[str, Any], lang: str = "en") -> Tuple[str, str
         f"CUSTOMER: {text}\n"
         "ASSISTANT:"
     )
-    answer = call_llm(prompt, timeout=settings.EXPLAIN_TIMEOUT_SECONDS)
+    answer = call_llm(prompt, timeout=settings.EXPLAIN_TIMEOUT_SECONDS) if check_note(text).ok else None
     if answer:
         return answer.strip().strip('"'), "AI"
     if lang != "en" or not text.isascii():

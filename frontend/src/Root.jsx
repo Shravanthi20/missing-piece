@@ -1,19 +1,75 @@
-import React, { useEffect, useState } from "react";
-import { api, setCustomerToken, setUser } from "./api.js";
-import App from "./App.jsx";
-import Landing from "./roles/Landing.jsx";
+import React, { Suspense, lazy, useEffect, useState } from "react";
+import { api, isPresentationRunning, onPresentationChange, setCustomerToken, setUser } from "./api.js";
 import Welcome from "./roles/Welcome.jsx";
-import HowToUse from "./roles/HowToUse.jsx";
-import TechApp from "./roles/TechApp.jsx";
-import ManagerApp from "./roles/ManagerApp.jsx";
-import CustomerApp from "./roles/CustomerApp.jsx";
-import LiveView from "./roles/LiveView.jsx";
-import { useRoute } from "./roles/shell.jsx";
-import { useLang } from "./roles/i18n.jsx";
-import { autoTranslate } from "./roles/autoTranslate.js";
-import { PhoneFrame, StatusBar } from "./components/Phone.jsx";
-import { Logo } from "./components/Art.jsx";
-import { DemoBar } from "./roles/Director.jsx";
+import { useRoute } from "./roles/route.js";
+import { useLang } from "./roles/lang.js";
+
+/*
+ * Each app loads when it is opened: the landing page (Welcome) is all a first visit downloads.
+ */
+const load = {
+  story: () => import("./App.jsx"),
+  signin: () => import("./roles/Landing.jsx"),
+  how: () => import("./roles/HowToUse.jsx"),
+  tech: () => import("./roles/TechApp.jsx"),
+  manager: () => import("./roles/ManagerApp.jsx"),
+  c: () => import("./roles/CustomerApp.jsx"),
+  live: () => import("./roles/LiveView.jsx"),
+};
+const App = lazy(load.story);
+const Landing = lazy(load.signin);
+const HowToUse = lazy(load.how);
+const TechApp = lazy(load.tech);
+const ManagerApp = lazy(load.manager);
+const CustomerApp = lazy(load.c);
+const LiveView = lazy(load.live);
+const DemoBar = lazy(() => import("./roles/Director.jsx").then((m) => ({ default: m.DemoBar })));
+const TabletStage = lazy(() => import("./roles/Stages.jsx").then((m) => ({ default: m.TabletStage })));
+const PhoneStage = lazy(() => import("./roles/Stages.jsx").then((m) => ({ default: m.PhoneStage })));
+
+/** While an app's code downloads (once; the browser keeps it). */
+function Loading() {
+  return (
+    <div className="role-loading" role="status" aria-live="polite" style={{ padding: "48px 24px", textAlign: "center", opacity: 0.7 }}>
+      Loading…
+    </div>
+  );
+}
+
+/**
+ * The hosted demo is shared: while someone presents the guided walkthrough, every other visitor
+ * can watch but the demo controls (reset, the shop clock, the Director) are paused for them.
+ */
+function PresentationBanner() {
+  const [on, setOn] = useState(isPresentationRunning);
+  useEffect(() => onPresentationChange(setOn), []);
+  if (!on || window.self !== window.top) return null;
+  return (
+    <div
+      className="presentation-banner"
+      role="status"
+      style={{
+        position: "fixed",
+        top: 8,
+        left: "50%",
+        transform: "translateX(-50%)",
+        zIndex: 10000,
+        maxWidth: "calc(100vw - 24px)",
+        padding: "8px 16px",
+        borderRadius: 999,
+        background: "rgba(11, 16, 22, 0.92)",
+        border: "1px solid #00c3b4",
+        color: "#e8f6f4",
+        font: "500 13px/1.35 Manrope, system-ui, sans-serif",
+        boxShadow: "0 6px 24px rgba(0,0,0,0.35)",
+        pointerEvents: "none",
+        textAlign: "center",
+      }}
+    >
+      A presentation is running — you can watch, changes are paused
+    </div>
+  );
+}
 
 /*
  * Inside the Live view's frames, the presenter's keys (→ next, ← back, P pause) still reach the
@@ -119,13 +175,33 @@ export default function Root() {
   const lang = useLang();
   // Lines the backend writes in English are translated on the technician's and customer's screens
   const onScreen = route.role === "tech" || route.role === "c" ? lang : "en";
-  useEffect(() => autoTranslate(onScreen), [onScreen]);
+  useEffect(() => {
+    // The translator (and its word lists) loads only once a screen needs another language
+    if (onScreen === "en" && !translator) return undefined;
+    let on = true;
+    import("./roles/autoTranslate.js")
+      .then((m) => {
+        translator = m;
+        if (on) m.autoTranslate(onScreen);
+      })
+      .catch(() => {});
+    return () => {
+      on = false;
+    };
+  }, [onScreen]);
   return (
-    <Boundary key={`${route.role}-${route.id}`}>
-      <Routed {...route} />
-    </Boundary>
+    <>
+      <PresentationBanner />
+      <Boundary key={`${route.role}-${route.id}`}>
+        <Suspense fallback={<Loading />}>
+          <Routed {...route} />
+        </Suspense>
+      </Boundary>
+    </>
   );
 }
+
+let translator = null; // roles/autoTranslate.js, once loaded
 
 /**
  * The phone frame is only for showing the apps on a computer. A phone, a tablet (touch screen),
@@ -152,7 +228,9 @@ function Routed(props) {
   if (role === "manager" && id && onComputer()) {
     return (
       <>
-        <DemoBar />
+        <Suspense fallback={null}>
+          <DemoBar />
+        </Suspense>
         <RoleApp {...props} />
       </>
     );
@@ -187,87 +265,6 @@ function OldCustomerLink() {
       <h2>This link has changed</h2>
       <p className="subtle">Customers now open their car from the private link in their text. On the demo sign-in page, pick the customer.</p>
       <a className="btn btn-primary" href="#/signin">Sign-in page</a>
-    </div>
-  );
-}
-
-/**
- * The technician's bay tablet on a computer: a real tablet frame, landscape or portrait. The app
- * runs inside at the tablet's true size (so it keeps its two-column layout) and the whole tablet
- * is scaled to fit the window.
- */
-const TABLET = { landscape: [1024, 700], portrait: [768, 1024], bezel: 14 };
-const PHONE = { w: 390, h: 844, minH: 700 };
-
-/** Scales a device of w x h to fill the window below the stage's header bar. */
-function useFit(w, h) {
-  const calc = () => Math.min(1.5, (window.innerWidth - 32) / w, (window.innerHeight - 84) / h);
-  const [scale, setScale] = useState(calc);
-  useEffect(() => {
-    const fit = () => setScale(calc());
-    fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, [w, h]); // eslint-disable-line react-hooks/exhaustive-deps
-  return scale;
-}
-
-function TabletStage({ id }) {
-  const [portrait, setPortrait] = useState(false);
-  const [sw, sh] = TABLET[portrait ? "portrait" : "landscape"];
-  const w = sw + TABLET.bezel * 2;
-  const h = sh + TABLET.bezel * 2;
-  const scale = useFit(w, h);
-  return (
-    <div className="phone-stage tablet-stage">
-      <header className="phone-stage-bar">
-        <strong className="brand"><Logo size={22} /> Missing Piece</strong>
-        <span className="subtle">Technician's bay tablet</span>
-        <a className="btn btn-ghost btn-sm" href={`#/tech/${id}`}>
-          Phone view
-        </a>
-        <a className="btn btn-ghost btn-sm" href="#/signin">
-          Sign-in page
-        </a>
-        <button className="btn btn-secondary btn-sm" onClick={() => setPortrait((p) => !p)} title="Turn the tablet">
-          {portrait ? "Landscape" : "Portrait"}
-        </button>
-      </header>
-      <div className="tablet-holder" style={{ width: w * scale, height: h * scale }}>
-        <div className={`device device-tablet ${portrait ? "portrait" : ""}`} style={{ width: w, height: h, transform: `scale(${scale})` }}>
-          <StatusBar />
-          <iframe title="Technician tablet" src={`#/tech/${id}/full`} />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/**
- * On a computer, the technician and customer apps are shown inside a phone, as in the Live view;
- * the app itself runs in the frame (same page, same address). On a real phone they fill the screen.
- */
-function PhoneStage({ role, id }) {
-  const src = window.location.hash;
-  // The phone is sized by its width so the text stays readable: it may be a little shorter than a
-  // real phone (never under minH) rather than shrink to fit the window's height.
-  const scale = useFit(PHONE.w, PHONE.minH);
-  const tall = Math.min(PHONE.h, (window.innerHeight - 84) / scale);
-  return (
-    <div className="phone-stage">
-      <header className="phone-stage-bar">
-        <strong className="brand"><Logo size={22} /> Missing Piece</strong>
-        <span className="subtle">{role === "tech" ? "Technician's phone" : "Customer's phone"}</span>
-        <a className="btn btn-ghost btn-sm" href={`#/${role}/${id}/full`} title="The app at full size: two columns on a tablet-wide screen">
-          {role === "tech" ? "Tablet view" : "Full screen"}
-        </a>
-        <a className="btn btn-ghost btn-sm" href="#/signin">
-          Sign-in page
-        </a>
-      </header>
-      <div className="tablet-holder" style={{ width: PHONE.w * scale, height: tall * scale, "--fit": scale, "--tall": `${tall}px` }}>
-        <PhoneFrame className="phone-stage-device" title={role === "tech" ? "Technician" : "Customer"} src={src} />
-      </div>
     </div>
   );
 }

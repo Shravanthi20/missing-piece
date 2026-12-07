@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Icon } from "../components/Icons.jsx";
-import { HowToUseButton } from "./HowToUse.jsx";
+import { HowToUseButton } from "./HowToUseButton.jsx";
 import "./welcome.css";
 
 /**
@@ -206,7 +206,7 @@ function IdleMeter() {
 
 const STEPS = [
   { icon: "Mic", tag: "01 · Spot", title: "Catch the stall", body: "Reads the technician's note or voice in four languages, matches parts to the VIN and checks the shelf: held vs missing, in seconds." },
-  { icon: "Search", tag: "02 · Source", title: "Find the best fix", body: "Sister stores, suppliers and approved alternatives, ranked by the total cost of delay. Each loser says why, from a real re-plan." },
+  { icon: "Search", tag: "02 · Source", title: "Find the best fix", body: "Sister stores, suppliers and approved alternatives, ranked by the day each one gives (promises kept first), then the total cost of delay. Each loser says why, from a real re-plan." },
   { icon: "Calendar", tag: "03 · Re-plan", title: "Keep the bays earning", body: "OR-Tools re-plans every bay and technician. Booked work carries on; the found repair slots in when its part lands." },
   { icon: "Send", tag: "04 · Follow through", title: "Nobody is left guessing", body: "Customer texts in their language, reminders, part check-in, wrong parts replaced, and every technician confirms their new plan." },
 ];

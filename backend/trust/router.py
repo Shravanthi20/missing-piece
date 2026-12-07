@@ -47,15 +47,18 @@ def post_restock(payload: RestockIn, db: Session = Depends(get_db)) -> Dict[str,
 
 @router.post("/scenarios/run")
 def run_scenarios(n: int = Query(50, ge=1, le=200), seed: int = Query(7)) -> Dict[str, Any]:
-    """Run the scenario test (usual way vs Missing Piece) and return the results table."""
-    from scripts.scenarios import run
+    """Run the scenario test (every method on the same stalls) and return the results table.
 
-    return run(n=n, seed=seed, write=n == 50 and seed == 7)
+    It saves the results only when none are saved yet: the saved file is the full 200-stall run
+    (python -m scripts.scenarios, about 15 minutes), which a quick run must never replace."""
+    from scripts.scenarios import latest, run
+
+    return run(n=n, seed=seed, write=latest() is None)
 
 
 @router.get("/scenarios/latest")
 def latest_scenarios() -> Dict[str, Any]:
-    """The last saved 50-scenario run (run it with POST /scenarios/run or python -m scripts.scenarios)."""
+    """The saved scenario run (python -m scripts.scenarios: 200 stalls over 4 seeds)."""
     from scripts.scenarios import latest
 
     return latest() or {}

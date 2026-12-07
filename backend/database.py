@@ -4,10 +4,16 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 from config import settings
 
 connect_args = {}
+engine_args = {}
 if settings.DATABASE_URL.startswith("sqlite"):
-    connect_args = {"check_same_thread": False}
+    # Requests, the background jobs and the AI threads share one file: wait for a write lock, don't fail
+    connect_args = {"check_same_thread": False, "timeout": 15}
+else:
+    # Hosted Postgres (free tiers) closes idle connections: check a pooled connection before use
+    # and renew it every few minutes.
+    engine_args = {"pool_pre_ping": True, "pool_recycle": 300}
 
-engine = create_engine(settings.DATABASE_URL, connect_args=connect_args)
+engine = create_engine(settings.DATABASE_URL, connect_args=connect_args, **engine_args)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 

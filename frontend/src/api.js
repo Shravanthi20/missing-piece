@@ -1,6 +1,99 @@
 // Thin wrapper over the FastAPI backend (proxied by Vite in dev).
 import { setShopOffset } from "./shopClock.js";
 
+/**
+ * Where the API is. Empty (the default): the same address as the app (Vite's proxy in dev, or a
+ * server that serves both). VITE_API_URL=https://api.example.com when the API runs on another host.
+ */
+export const API_BASE = String(import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
+export const apiUrl = (path) => `${API_BASE}${path}`;
+
+/*
+ * The shared demo. Each browser tab has its own id (X-Demo-Client): the tab running the guided
+ * walkthrough holds the "presenter lock", and the server tells every other tab to only watch.
+ * The Live view's frames are part of their parent tab, so they use its id.
+ * The presenter's token (DEMO_ADMIN_TOKEN on the server) comes once from ?presenter=<token> and is
+ * kept in this browser.
+ */
+const TOKEN_KEY = "mp:demoToken";
+function makeClientId() {
+  try {
+    if (window.self !== window.top && window.top.__mpClient) return (window.__mpClient = window.top.__mpClient);
+  } catch {
+    /* a frame from another site: its own id */
+  }
+  if (window.__mpClient) return window.__mpClient;
+  let id = null;
+  try {
+    id = sessionStorage.getItem("mp:client");
+  } catch {
+    /* storage off */
+  }
+  if (!id) id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  try {
+    sessionStorage.setItem("mp:client", id);
+  } catch {
+    /* storage off: one id for this page's life */
+  }
+  window.__mpClient = id;
+  return id;
+}
+const clientId = typeof window === "undefined" ? "" : makeClientId();
+
+function takePresenterToken() {
+  try {
+    const url = new URL(window.location.href);
+    const hashQuery = url.hash.includes("?") ? new URLSearchParams(url.hash.slice(url.hash.indexOf("?") + 1)) : null;
+    const token = url.searchParams.get("presenter") ?? hashQuery?.get("presenter");
+    if (token === null || token === undefined) return;
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY); // ?presenter= (empty) forgets it
+    // Out of the address bar (and out of anything copied from it)
+    url.searchParams.delete("presenter");
+    if (hashQuery) {
+      hashQuery.delete("presenter");
+      const rest = hashQuery.toString();
+      url.hash = url.hash.slice(0, url.hash.indexOf("?")) + (rest ? `?${rest}` : "");
+    }
+    window.history.replaceState(null, "", url.toString());
+  } catch {
+    /* no storage: the controls answer that they need the presenter link */
+  }
+}
+if (typeof window !== "undefined" && window.self === window.top) takePresenterToken();
+
+function presenterToken() {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+/** The headers every API call carries for the shared demo (tab id, and the presenter's token if any). */
+export function demoHeaders() {
+  const h = { "X-Demo-Client": clientId };
+  const token = presenterToken();
+  if (token) h["X-Demo-Token"] = token;
+  return h;
+}
+
+// "A presentation is running" (another tab holds the presenter lock): every answer says so
+const lockListeners = new Set();
+let presentationRunning = false;
+export function setPresentationRunning(on) {
+  if (on === presentationRunning) return;
+  presentationRunning = on;
+  lockListeners.forEach((f) => f(on));
+}
+export function onPresentationChange(fn) {
+  lockListeners.add(fn);
+  return () => lockListeners.delete(fn);
+}
+export function isPresentationRunning() {
+  return presentationRunning;
+}
+
 // The signed-in demo user (role apps). Sent as X-User-Id; the guided story signs in as nobody.
 let currentUserId = null;
 let currentToken = null;
@@ -20,17 +113,19 @@ function offlineError() {
 }
 
 async function request(path, { user, token, ...options } = {}) {
-  const headers = { "Content-Type": "application/json" };
+  const headers = { "Content-Type": "application/json", ...demoHeaders() };
   const link = token ?? (user ? null : currentToken);
   const who = user ?? currentUserId;
   if (link) headers["X-Customer-Token"] = link;
   else if (who) headers["X-User-Id"] = String(who);
   let res;
   try {
-    res = await fetch(path, { headers, ...options });
+    res = await fetch(apiUrl(path), { headers, ...options });
   } catch {
     throw offlineError(); // no connection at all
   }
+  const locked = res.headers.get("X-Demo-Locked");
+  if (locked !== null) setPresentationRunning(locked === "1");
   if (!res.ok) {
     const body = await res.json().catch(() => null);
     // The server (or the proxy in front of it) can't be reached: treat like a dropped connection

@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 from sqlalchemy.orm import Session
 
+from ai_guard import AnswerRejected, answer_problem, check_note, redact, supports
 from config import settings
 from database import SessionLocal
 from models import Part
@@ -123,22 +124,26 @@ def llm_provider() -> Optional[str]:
 # One long-lived pool so a slow LLM call never blocks the request past the timeout.
 _LLM_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="llm")
 
-
-def _call_gemini(note: str, db: Session) -> Dict[str, Any]:
+def _gemini_send(prompt: str, tools: List[Any]) -> str:
+    """One Gemini chat turn (google-generativeai), running a tool itself when the model asks for it."""
     import google.generativeai as genai
 
     genai.configure(api_key=settings.GEMINI_API_KEY)
+    model = genai.GenerativeModel(
+        model_name=settings.GEMINI_MODEL,
+        tools=tools,
+        generation_config={"temperature": 0.0},
+    )
+    chat = model.start_chat(enable_automatic_function_calling=True)
+    return (chat.send_message(prompt).text or "").strip()
+
+
+def _call_gemini(note: str, db: Session) -> Dict[str, Any]:
 
     def lookup_part_tool(name: str) -> str:
         """Look up matching automotive part categories in the parts catalog."""
         return json.dumps(lookup_part(name, db=db))
 
-    model = genai.GenerativeModel(
-        model_name=settings.GEMINI_MODEL,
-        tools=[lookup_part_tool],
-        generation_config={"temperature": 0.0},
-    )
-    chat = model.start_chat(enable_automatic_function_calling=True)
     # The catalog's categories go in the prompt, so most notes need one request (no tool round
     # trip): faster, and well inside the free tier's requests-per-minute limit.
     categories = sorted({c for (c,) in db.query(Part.category).distinct().all() if c})
@@ -150,8 +155,10 @@ def _call_gemini(note: str, db: Session) -> Dict[str, Any]:
         '{"part_category": "<category or null>", "confidence": <0.0 to 1.0>}.\n\n'
         f'Technician note: "{note}"'
     )
-    response = chat.send_message(prompt)
-    raw = (response.text or "").strip()
+    raw = _gemini_send(prompt, [lookup_part_tool])
+    problem = answer_problem(raw, note)
+    if problem:
+        raise AnswerRejected(problem)
     match = re.search(r"\{.*\}", raw, re.DOTALL)
     if not match:
         raise ValueError(f"Non-JSON response from Gemini: {raw}")
@@ -232,6 +239,9 @@ def _call_openai(note: str, db: Session) -> Dict[str, Any]:
             msg = resp2.json()["choices"][0]["message"]
 
     raw = (msg.get("content") or "").strip()
+    problem = answer_problem(raw, note)
+    if problem:
+        raise AnswerRejected(problem)
     match = re.search(r"\{.*\}", raw, re.DOTALL)
     if not match:
         raise ValueError(f"Non-JSON response from OpenAI: {raw}")
@@ -248,12 +258,23 @@ def read_note(note: str, db: Optional[Session] = None) -> Dict[str, Any]:
     Read a technician's note using the LLM (with lookup_part tool, temperature 0,
     3-second timeout). Falls back to keyword rules if AI is disabled, errors,
     times out, or returns < 60% confidence. The result says why in `fallback_reason`.
+
+    Guards (ai_guard): a note that talks to the model, or carries a link, code or hidden
+    characters, is never sent (`guard` says why); what is sent has phone numbers, emails and VINs
+    taken out; an answer naming a part the note gives no sign of, or another repair order, is
+    thrown away. The keyword rules always read the original note.
     """
+    check = check_note(note)
     provider = llm_provider()
-    if provider is None:
+    if provider is None or not check.ok:
         result = keyword_fallback(note)
-        result["fallback_reason"] = "AI switched off" if not settings.LLM_ENABLED else "No LLM API key"
+        if not check.ok and provider is not None:
+            result["fallback_reason"] = check.reason
+        else:
+            result["fallback_reason"] = "AI switched off" if not settings.LLM_ENABLED else "No LLM API key"
+        result["guard"] = check.reason
         return result
+    sent = redact(note)
 
     own_session = db is None
     session = db or SessionLocal()
@@ -262,8 +283,8 @@ def read_note(note: str, db: Optional[Session] = None) -> Dict[str, Any]:
             # The tool runs on the worker thread, so give it its own session.
             with SessionLocal() as tool_db:
                 if provider == "gemini":
-                    return _call_gemini(note, tool_db)
-                return _call_openai(note, tool_db)
+                    return _call_gemini(sent, tool_db)
+                return _call_openai(sent, tool_db)
 
         future = _LLM_POOL.submit(_invoke)
         try:
@@ -276,13 +297,22 @@ def read_note(note: str, db: Optional[Session] = None) -> Dict[str, Any]:
 
         category = result.get("part_category")
         if category and str(category).lower() not in ("null", "none"):
-            if float(result.get("confidence", 0.0)) >= 0.60:
+            confident = float(result.get("confidence", 0.0)) >= 0.60
+            if confident and not supports(note, str(category), KEYWORD_MAP):
+                fb = keyword_fallback(note)
+                fb["fallback_reason"] = "AI answer discarded: it named a part the note doesn't mention"
+                return fb
+            if confident:
                 result["part_category"] = str(category).lower().strip()
                 result.setdefault("evidence", None)
                 result["fallback_reason"] = None
                 return result
         fb = keyword_fallback(note)
         fb["fallback_reason"] = "AI less than 60% confident"
+        return fb
+    except AnswerRejected as exc:
+        fb = keyword_fallback(note)
+        fb["fallback_reason"] = str(exc)
         return fb
     except Exception as exc:  # noqa: BLE001 - any AI failure must fall back, never 500
         fb = keyword_fallback(note)

@@ -1,0 +1,64 @@
+# Render Blueprint: the Missing Piece API as a free web service.
+# The web app (frontend/) is hosted separately (Vercel): set its VITE_API_URL to this service's URL,
+# and this service's APP_URL and CORS_ORIGINS to the web app's URL.
+#
+# Free plan: the service sleeps after 15 minutes without requests (the first request after that
+# takes up to a minute), has 512 MB of memory and a disk that is wiped on every deploy and restart.
+# With DATABASE_URL on SQLite the demo data is rebuilt from the seed on each start; use a hosted
+# PostgreSQL (e.g. a free Neon or Supabase database) to keep it.
+services:
+  - type: web
+    name: missing-piece-api
+    runtime: python
+    plan: free
+    rootDir: backend # build and start run in backend/ (also picks up backend/.python-version)
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips "*"
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      # postgresql://user:password@host/db?sslmode=require (postgres://... is accepted too), or
+      # sqlite:///./missing_piece.db (data rebuilt on every start)
+      - key: DATABASE_URL
+        sync: false
+      # The web app's address (e.g. https://missing-piece.vercel.app): the link in customer texts
+      - key: APP_URL
+        sync: false
+      # Browser origins allowed to call the API, comma separated (the web app's address). Unset = any.
+      - key: CORS_ORIGINS
+        sync: false
+      # Shared demo safety: with a token, only someone who opened the app once with
+      # ?presenter=<token> may reset the demo, move the shop clock, use the Director or run the walkthrough
+      - key: DEMO_ADMIN_TOKEN
+        sync: false
+      # Back to a clean morning after this many minutes with no changes (0 = never)
+      - key: DEMO_AUTO_RESET_MINUTES
+        value: "30"
+      - key: DEMO_MODE
+        value: "true"
+      - key: STORE_TZ
+        value: Asia/Kolkata
+      - key: LLM_ENABLED
+        value: "true"
+      # AI (optional, one of the two): without a key, keyword rules and templates do the work
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      # Technician voice notes (optional)
+      - key: SARVAM_API_KEY
+        sync: false
+      # Customer payments, Razorpay TEST keys only (optional)
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      # Phone notifications: set a fixed key pair, or subscriptions break whenever the database is rebuilt
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        value: mailto:service@example.com

@@ -6,7 +6,9 @@ the earliest it can start), runs the CP-SAT scheduler, saves the result as the s
 plan, and describes what changed in plain words.
 """
 import json
+import logging
 import math
+import time
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -18,9 +20,12 @@ import re
 
 from models import AppState, Bay, JobPart, Message, Part, Plan, RepairOrder, Schedule, Stall, Technician, Vehicle
 from replan.scheduler import Job, Tech, solve
+from replan.validate import check_result
 from spot.parts_map import parts_for_job
 
 OPEN_RO = ("scheduled", "in_progress", "stalled")
+
+log = logging.getLogger(__name__)
 
 
 def _now() -> datetime:
@@ -654,6 +659,7 @@ def build(
 
     plannable = [it for it in items if it["state"] != "waiting"]
     placements, unscheduled_reasons, status, ms = {}, {}, "BOOKED", 0
+    checked, violations, check_ms = False, [], 0.0  # the day as booked isn't a solver plan: nothing to check
     if solve_it:
         told_cache: Dict[int, Optional[Dict[str, Any]]] = {}
         jobs = []
@@ -716,6 +722,15 @@ def build(
             time_limit=settings.SOLVER_TIME_LIMIT_SECONDS,
         )
         placements, unscheduled_reasons, status, ms = res.placements, res.unscheduled, res.status, res.wall_ms
+        # An independent check of the solver's answer against the rules it was given. It never
+        # changes the plan; a broken rule is logged and written to the decision log.
+        t0 = time.perf_counter()
+        problems = check_result(jobs, [b.id for b in bays], tech_objs, horizon, res)
+        check_ms = round((time.perf_counter() - t0) * 1000, 2)
+        checked = True
+        violations = [p.as_dict() for p in problems]
+        if problems:
+            _report_violations(store_id, reason, status, violations, db)
     else:
         from replan.scheduler import Placement
 
@@ -824,8 +839,22 @@ def build(
         "pickups": pickups,
         "focus_ro": focus_ro,
         "changes": _changes(jobs_out, waiting, unscheduled, tomorrow, crew, now, focus_ro) if solve_it else [],
-        "solver": {"status": status, "ms": ms},
+        "solver": {"status": status, "ms": ms, "check_ms": check_ms},
+        # The independent plan check (replan/validate.py): true once run; violations is empty normally
+        "checked": checked,
+        "violations": violations,
     }
+
+
+def _report_violations(store_id: int, reason: str, status: str, violations: List[Dict[str, Any]], db: Session) -> None:
+    """A solver plan broke a rule: say so loudly in the server log and in the decision log."""
+    from trust.audit import AGENT, audit
+
+    log.error("Plan check for store %s (%s, solver %s) found %d violation(s): %s",
+              store_id, reason, status, len(violations), "; ".join(v["message"] for v in violations))
+    audit(db, AGENT, "plan_check_failed",
+          {"store_id": store_id, "plan_reason": reason, "solver_status": status, "violations": violations},
+          reason=f"The plan for this re-plan ({reason}) broke {len(violations)} scheduling rule(s); see violations.")
 
 
 def _still_on_time(ro_id: int, pickup: datetime, db: Session) -> bool:
@@ -1004,6 +1033,8 @@ def current(store_id: int, db: Session) -> Dict[str, Any]:
         db.add(latest)
         db.commit()
     schedule = dict(latest.schedule)
+    schedule.setdefault("checked", False)  # a plan saved before the plan check existed
+    schedule.setdefault("violations", [])
     # A job that got stuck after this plan was made is flagged, so the plan doesn't look wrong.
     stuck_now = {s.ro_id for s in db.query(Stall).filter(Stall.status == "open").all()}
     schedule["jobs"] = [{**j, "stuck_since_plan": j["ro_id"] in stuck_now} for j in schedule["jobs"]]

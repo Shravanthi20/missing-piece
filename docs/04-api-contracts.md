@@ -118,6 +118,7 @@ The full response from `POST /notes` and `GET /stalls` adds the fields Screen 1 
 }
 ```
 
+- **Order:** among options with a known delivery time that are safe to lend, `rank` 1 is the one whose re-planned day has the fewest missed promises, then the fewest cars not ready today, then the fewest minutes late, then the lowest `total`. Options with no delivery time or unsafe to lend come after, by cost. Each option carries `day` (its re-planned day: pickup time, promises missed, minutes late, worked out once and reused by *why not*). When #1 costs more than #2, `reason` says what it keeps that #2 doesn't, e.g. *"Keeps 1 more promised pickup than Supplier Z (Sarah), even though it costs ₹6,275 more."*
 - `eta_hours` is `null` when a supplier gave no delivery time; `flags` then contains `"call to confirm delivery time"` and the option ranks below every option with a known time.
 - `reason` comes from the AI (≤ 25 words) or the template; it never changes a number. An AI sentence containing a number that is not one of the scores is thrown away and the template is used.
 - The response from `GET /stalls/{id}/options` wraps the options:
@@ -182,6 +183,20 @@ POST /repair-orders/{id}/not-today      (Trust)
 ```
 For a car the plan can't finish today. When an approval leaves it unfinished, no text is sent: the approval returns `decision_needed: true` and `held_reason`, and the plan's `alerts` carry `choices`. `overtime` lets the work run up to 2 hours past the technician's shift; `tomorrow` books the rest for the next morning. Either one re-plans and is logged, and returns `draft_text` with the real time (never the internal reason) for the manager to read and send. `409` if the car fits today, or if even overtime can't fit it (book tomorrow instead).
 
+### Plan checks (Re-plan)
+
+Every solver plan carries `checked: true`, `violations: []` and `solver.check_ms`. A violation is `{"code": "bay_overlap", "message": "…", "job": …, "other": …}`; codes: `bay_overlap`, `tech_overlap`, `missing_skill`, `outside_shift`, `too_early`, `pinned_moved`, `missing`, `wrong_duration`, `both`, `unknown_job`, `unknown_bay`, `unknown_tech`, `excluded_tech`, `outside_day`, `out_of_order`. A plan with violations is still returned, logged, and audited as `plan_check_failed`. The as-booked day (not a solver plan) has `checked: false`.
+
+### AI guard fields
+
+- `POST /notes`: when the note was refused before reaching the AI, `fallback_reason` says why (e.g. *"Not sent to the AI: the note gives the AI instructions"*). An AI answer that was thrown away gives a `fallback_reason` starting *"AI answer discarded"*.
+- `POST /tech/voice`: `guard` is the refusal reason, or `null`.
+
 ## Errors
 
 FastAPI's standard shape: `{"detail": "Repair order #9999 not found"}`. The UI shows `detail` in a toast.
+
+| Status | When |
+|---|---|
+| `401` | `DEMO_ADMIN_TOKEN` is set and a demo control (reset, shop clock, Director events, AI switch) was called without `X-Demo-Token` |
+| `423` | Another browser's walkthrough holds the presenter lock; the same demo controls are paused until it ends. Every response also carries `X-Demo-Locked` |

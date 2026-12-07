@@ -19,16 +19,18 @@ TEK-QUBIT: Women of Impact 2026 · Theme 1: AI & Automation · Team ImaginAI (Sh
 | 8 | [Testing and validation](08-testing-and-validation.md) | Engineering, QA | Automated tests, edge-case matrix and the 50-scenario evaluation |
 | 9 | [Demo script](09-demo-script.md) | Presenters | The 2-minute walkthrough with recovery steps |
 | 10 | [Decision log](10-decisions.md) | Engineering | Architecture decision records |
+| 11 | [Free deployment plan](11-deployment.md) | Presenters, engineering | Vercel (web app) + Render (API) on free plans, and keeping a shared demo safe for several judges |
 
 ## Component status
 
 | Component | Scope | Status |
 |-----------|-------|--------|
-| Platform | Repository, schema, seed data, application shell, API contracts | Complete |
-| Spot | Note interpretation, VIN fitment, stock check, night-before check, Stuck screen | Complete |
-| Source | Option collection, total-cost ranking, stock locking, Found screen | Designed |
-| Re-plan | CP-SAT scheduling, event handling, Moving screen | Designed |
-| Trust | Approval gate, audit log, event queue, scenario evaluation | Designed · runtime AI switch complete |
+| Platform | Repository, schema, seed data, application shell, API contracts, CI | Complete |
+| Spot | Note interpretation, VIN fitment, stock check, night-before and booked-job checks, Stuck screen | Complete |
+| Source | Options, total-cost scoring, day-first choice of the winning source, why not, lending risk, stock locks | Complete |
+| Re-plan | CP-SAT scheduling, independent plan checker, event handling, Moving screen and service floor | Complete |
+| Trust | Approval gate, audit log, event queue, AI guard, scenario and scale evidence | Complete |
+| Hosting | Free deployment plan, shared-demo guards, code-split web app | Ready to deploy |
 
 ## Guiding principle
 

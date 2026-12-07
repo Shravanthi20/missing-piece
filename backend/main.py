@@ -3,6 +3,9 @@ from contextlib import asynccontextmanager
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from config import settings
 
 from database import Base, engine, SessionLocal
 from llm import warm_up
@@ -21,9 +24,14 @@ scheduler = BackgroundScheduler()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from sqlalchemy import inspect as _inspect
+
+    fresh = not _inspect(engine).has_table("stores")
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         seed_database(db, reset=False)
+    if not fresh:
+        _stale_demo_on_start()
 
     # Warm the AI in the background so startup isn't held up waiting on it
     threading.Thread(target=warm_up, name="ai-warm-up", daemon=True).start()
@@ -48,6 +56,11 @@ async def lifespan(app: FastAPI):
 
         # Demo: a sister-store part is checked in at the bay by itself once its van is due
         scheduler.add_job(quiet(arrive_due), "interval", seconds=5, id="demo_arrivals", replace_existing=True)
+        if settings.DEMO_AUTO_RESET_MINUTES > 0:
+            import demo_guard
+
+            # Shared hosted demo: back to a clean morning after a while with nobody changing anything
+            scheduler.add_job(demo_guard.auto_reset, "interval", seconds=60, id="demo_auto_reset", replace_existing=True)
         scheduler.start()
     yield
     if scheduler.running:
@@ -61,28 +74,68 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+def _stale_demo_on_start() -> None:
+    """With DEMO_AUTO_RESET_MINUTES, a restart (a free host wakes up after sleeping, which it only
+    does after 15 idle minutes) starts on a clean morning if the last reset is older than that."""
+    minutes = settings.DEMO_AUTO_RESET_MINUTES
+    if minutes <= 0 or not settings.DEMO_MODE:
+        return
+    from datetime import datetime, timezone
+
+    from spot.router import _epoch, _reset
+
+    try:
+        epoch = _epoch()
+        since = datetime.fromisoformat(epoch.rsplit("-", 1)[0]) if epoch else None
+    except ValueError:
+        since = None
+    if since is None or (datetime.now(timezone.utc) - since).total_seconds() >= minutes * 60:
+        _reset()
+
+
+# Paths that skip the per-request work below (keep-alive pings must stay cheap: no database at all)
+_QUIET_PATHS = {"/health"}
+
 
 @app.middleware("http")
 async def remember_public_address(request, call_next):
-    """Customer links in texts use the address the app is opened at (a tunnel) when APP_URL is local."""
+    """Customer links in texts use the address the app is opened at (a tunnel) when APP_URL is local.
+    Also: the shared demo's guard (presenter lock, admin token) and the shop clock headers."""
+    if request.url.path in _QUIET_PATHS or request.method == "OPTIONS":
+        return await call_next(request)
+    import demo_guard
     from workflow.links import saw_request
 
     h = request.headers
     saw_request(h.get("origin"), h.get("x-forwarded-host") or h.get("host"), h.get("x-forwarded-proto"))
-    response = await call_next(request)
+    client = h.get("x-demo-client")
+    refused = demo_guard.check(request.method, request.url.path, client, h.get("x-demo-token"))
+    if refused:
+        status, message = refused
+        response = JSONResponse({"detail": message, "presentation_running": status == 423}, status_code=status)
+    else:
+        demo_guard.saw(request.method, request.url.path)
+        response = await call_next(request)
     # Where the shop clock is, on every answer: a screen that sees it change moves every other screen too
     import clock
 
     response.headers["X-Shop-Offset"] = f"{clock.offset_seconds():.0f}"
     response.headers["X-Shop-Paused"] = "1" if clock.paused() else ""
+    # A presentation is running in another tab: this screen shows "you can watch, changes are paused"
+    response.headers["X-Demo-Locked"] = "1" if demo_guard.locked_for(client) else ""
     return response
+
+
+# Added last so it wraps everything above: a refused demo control (423) still carries CORS headers,
+# and the browser may read the shop clock headers when the app and the API are on different hosts.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-Shop-Offset", "X-Shop-Paused", "X-Demo-Locked"],
+)
 
 
 app.include_router(spot_router, tags=["Spot"])
@@ -94,5 +147,7 @@ app.include_router(workflow_router, tags=["Roles"])
 
 
 @app.get("/health")
+@app.head("/health", include_in_schema=False)
 def health():
+    """Keep-alive and the host's health check: no database, no clock, nothing written."""
     return {"status": "ok", "service": "missing-piece"}

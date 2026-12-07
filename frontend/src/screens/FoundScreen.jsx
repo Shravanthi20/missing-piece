@@ -291,7 +291,7 @@ function AgentSteps({ stall, group, animate }) {
     },
     {
       tag: "Rank",
-      what: t("Ranked every option by the full cost of the delay"),
+      what: t("Ranked every option by the day it gives, then the full cost of the delay"),
       detail: t("Part + delivery + idle bay time + a loaner if late"),
     },
   ];
@@ -750,7 +750,7 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
                     runnerUp.wait_cost > 0 ? t("{name} would also need a loaner car.", { name: stall.customer_name }) : "",
                   ].join(" ")
                 : top
-                  ? t("Ranked by the full cost of the delay, not just the price of the part.")
+                  ? t("Ranked by the day each option gives (promises kept first), then by the full cost of the delay.")
                   : error
                     ? t("Couldn't load the options: {error}", { error })
                     : lead

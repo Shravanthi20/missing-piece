@@ -4,13 +4,7 @@ import { Icon } from "../components/Icons.jsx";
 import { LangSwitch, useT } from "./i18n.jsx";
 import { usePwa } from "../pwa.js";
 
-/** Hash routes: #/tech/101, #/manager/201, #/c/<private token>, #/live, #/story, #/ (sign-in). */
-export function parseRoute(hash = window.location.hash) {
-  const [, role = "", id = "", view = ""] = hash.replace(/^#/, "").split("/");
-  const full = view === "full"; // #/tech/101/full: the app at full size on a computer (tablet layout), no phone frame
-  if (role === "c") return { role, id: id || null, full }; // a customer's link: a random code, not a number
-  return { role, id: id ? Number(id) : null, full };
-}
+export { parseRoute, useRoute, go } from "./route.js"; // kept apart so the landing page loads without this file
 
 /** Whether a CSS media query matches, kept up to date (e.g. "(min-width: 768px)"). */
 export function useMedia(query) {
@@ -73,20 +67,6 @@ export function AppSetup({ pwa }) {
 }
 
 export { usePwa };
-
-export function useRoute() {
-  const [route, setRoute] = useState(parseRoute());
-  useEffect(() => {
-    const on = () => setRoute(parseRoute());
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
-  return route;
-}
-
-export function go(path) {
-  window.location.hash = path;
-}
 
 /** One toast at a time, like the story screens. */
 export function useToast() {

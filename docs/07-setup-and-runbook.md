@@ -65,6 +65,11 @@ Open http://localhost:5173. Vite proxies the API paths to port 8000.
 | `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` | empty | Razorpay **test** keys (`rzp_test_…`) for the customer checkout. Empty hides payment; live keys are refused |
 | `SARVAM_API_KEY` | empty | Sarvam AI key for the technician's voice notes (speech-to-text in Hindi, Kannada, Tamil, English) and for translating the chat assistant's fallback answers. Empty turns the mic off; typing still works |
 | `SARVAM_STT_MODEL` | `saaras:v4` | Sarvam speech-to-text model |
+| `CORS_ORIGINS` | `*` | Browser origins allowed to call the API, comma separated. Set to the web app's address when hosted |
+| `DEMO_ADMIN_TOKEN` | empty | When set, demo controls (reset, shop clock, Director, AI switch, walkthrough) need the presenter link `?presenter=<token>`. Empty = as before |
+| `DEMO_AUTO_RESET_MINUTES` | `0` (off) | Back to a clean morning after this many minutes with no changes and no presentation running |
+
+The web app reads one build-time variable, `VITE_API_URL` (in `frontend/.env` or the host's settings): the API's address when it is on another origin. Empty uses the same origin and the Vite proxy, as in local development.
 
 `backend/.env` is loaded from the backend folder wherever you start the server. Never commit `.env` files (they are in `.gitignore`).
 
@@ -76,7 +81,9 @@ $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = "1"
 python -m pytest -q
 ```
 
-Tests use their own SQLite file and switch the AI off, so they need no network or keys.
+Tests use their own SQLite file and switch the AI off, so they need no network or keys. GitHub Actions runs them on every push (`.github/workflows/checks.yml`), with the PostgreSQL-only tests against a real PostgreSQL, and builds the web app.
+
+Evidence scripts, from `backend/`: `python -m scripts.scenarios` (methods compared on replayed stalls), `python -m scripts.scale` (solve time as the shop grows), `python -m scripts.note_eval` (how notes are read, and misleading notes refused).
 
 ```powershell
 cd frontend
@@ -94,6 +101,10 @@ npm run build
 | Note always "Read by keyword rules" | No LLM key, or the AI switch is off. That's expected; it's the fail-safe |
 | Blank page after editing many files at once | Vite cached a half-written file; restart `npm run dev` |
 | Night check shows no warnings | It checks **tomorrow**; seed data dates are relative to the day you seeded. Reset the demo data |
+
+## Hosting
+
+See [11 · Free deployment plan](11-deployment.md): the web app on Vercel and the API on Render, both free.
 
 ## Resetting for a rehearsal
 

@@ -8,6 +8,11 @@ parts the job needs.
 2. The English text is read for every part named in it: the AI first (it gets the car's part
    list), then keyword and spelling rules, which also know a few common words in Hindi,
    Kannada and Tamil script. Several parts in one sentence come back as several items.
+   Guards (ai_guard): a transcript that talks to the model, or has a link, code or hidden
+   characters, never goes to the AI (the rules read it, and `guard` says why); phone numbers,
+   emails and VINs are taken out of what is sent; a part the AI names that the note gives no
+   sign of, or an answer about another repair order, is dropped. The audio itself goes to
+   Sarvam's speech-to-text as recorded: a recording can't be redacted.
 
 Nothing is logged here: the technician approves the list (all at once or part by part) and the
 approved parts go through POST /tech/report like a picked part.
@@ -21,6 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from ai_guard import answer_problem, check_notes, supports
 from config import settings
 from llm import call_llm_named
 from spot.note_reader import FUZZY_VOCAB, KEYWORD_MAP
@@ -177,8 +183,9 @@ def ai_parts(text: str, catalogue: List[str], said: str = "") -> Tuple[Optional[
         + 'Reply with JSON only: {"parts": [{"category": "<name or null>", "heard": "<the words they used>"}]}\n'
         + (f"AS SPOKEN: {said}\nTRANSLATION: {text}" if both else f"NOTE: {text}")
     )
-    raw, reader = call_llm_named(prompt, timeout=settings.VOICE_AI_TIMEOUT_SECONDS)
-    if not raw:
+    raw, reader = call_llm_named(prompt, timeout=settings.VOICE_AI_TIMEOUT_SECONDS)  # redacted inside
+    note = f"{said}\n{text}"
+    if not raw or answer_problem(raw, note):
         return None, None
     m = re.search(r"\{.*\}", raw, re.S)
     try:
@@ -193,7 +200,11 @@ def ai_parts(text: str, catalogue: List[str], said: str = "") -> Tuple[Optional[
         cat = cat.strip().lower() if isinstance(cat, str) and cat.strip() else None
         if cat is not None and cat not in known:
             cat = None
+        if cat is not None and not supports(note, cat, {**KEYWORD_MAP, **NATIVE_WORDS}):
+            continue  # a part the note gives no sign of: not the technician's words
         heard = str(it.get("heard") or cat or "").strip()[:80]
+        if not check_notes(heard).ok:
+            continue  # the AI's "heard" is shown on screen: no links, code or instructions in it
         key = cat or heard.lower()
         if key and key not in seen:
             seen.add(key)
@@ -201,11 +212,16 @@ def ai_parts(text: str, catalogue: List[str], said: str = "") -> Tuple[Optional[
     return out, reader
 
 
-def read_parts(english: str, transcript: str, catalogue: List[str]) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
-    """(parts, read_by "AI" or "keywords", which AI). Each part: category (None = not a part we know), heard, fits."""
+def read_parts(english: str, transcript: str, catalogue: List[str],
+               info: Optional[Dict[str, Any]] = None) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
+    """(parts, read_by "AI" or "keywords", which AI). Each part: category (None = not a part we know), heard, fits.
+    `info`, if given, gets "guard": why the note wasn't sent to the AI (None when it could be)."""
     text = english or transcript
     parts, by, reader = None, "keywords", None
-    if text.strip():
+    check = check_notes(transcript, english)
+    if info is not None:
+        info["guard"] = check.reason
+    if text.strip() and check.ok:
         parts, reader = ai_parts(text, catalogue, said=transcript)
         by = "AI" if parts is not None else "keywords"
     if parts is None or not any(p["category"] for p in parts):
