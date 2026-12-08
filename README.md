@@ -53,6 +53,7 @@ Every feature, screen by screen
 
 **The pitch**
 - [What makes it different](#what-makes-it-different)
+- [Screenshots](#screenshots): the whole day in 12 screens
 - [A morning at Store A](#a-morning-at-store-a): the whole product in one stuck water pump
 - [Feature tour](#feature-tour): [technician](#for-the-technician) · [service manager](#for-the-service-manager) · [customer](#for-the-customer) · [the agent](#behind-the-scenes-the-agent) · [presenting](#for-presenting-and-judging)
 - [Hard questions, and where the app answers them](#hard-questions-and-where-the-app-answers-them)
@@ -84,6 +85,35 @@ Every feature, screen by screen
 | **Speaks everyone's language** | Technicians talk in Hindi, Kannada, Tamil or English. Customers get texts, chat and the whole app in their language, and a pickup time is never mistranslated. |
 | **Doesn't stop at "approved"** | It chases a customer who hasn't answered, pings the technician when the part reaches the bay, and finds another part if the first one is wrong or damaged. |
 | **Keeps the floor in the loop** | Every technician whose job moved sees *old bay and time → new* and presses **Got it**; the manager sees who hasn't. |
+
+---
+
+## Screenshots
+
+The day in order, left to right (screens 2 to 11 come from the **Watch the automation** walkthrough). Click a screen to open it full size.
+
+<table>
+<tr>
+<td align="center" width="33%"><a href="docs/screenshots/01-landing.jpg"><img src="docs/screenshots/01-landing.jpg" alt="Landing page" width="100%"/></a><br/><sub><b>1.</b> Landing page</sub></td>
+<td align="center" width="33%"><a href="docs/screenshots/03-live-view-morning.jpg"><img src="docs/screenshots/03-live-view-morning.jpg" alt="Live view: three roles, one backend" width="100%"/></a><br/><sub><b>2.</b> Live view: three roles, one backend</sub></td>
+<td align="center" width="33%"><a href="docs/screenshots/04-voice-report-hindi.jpg"><img src="docs/screenshots/04-voice-report-hindi.jpg" alt="Missing part reported by voice, in Hindi" width="100%"/></a><br/><sub><b>3.</b> Missing part reported by voice, in Hindi</sub></td>
+</tr>
+<tr>
+<td align="center" width="33%"><a href="docs/screenshots/05-cheapest-fix-not-cheapest-part.jpg"><img src="docs/screenshots/05-cheapest-fix-not-cheapest-part.jpg" alt="Cheapest fix, not cheapest part" width="100%"/></a><br/><sub><b>4.</b> Cheapest fix, not cheapest part</sub></td>
+<td align="center" width="33%"><a href="docs/screenshots/06-sister-store-lends-last-unit.jpg"><img src="docs/screenshots/06-sister-store-lends-last-unit.jpg" alt="Sister store asked for its last unit" width="100%"/></a><br/><sub><b>5.</b> Sister store asked for its last unit</sub></td>
+<td align="center" width="33%"><a href="docs/screenshots/07-manager-approves.jpg"><img src="docs/screenshots/07-manager-approves.jpg" alt="Manager approves, seeing the knock-on" width="100%"/></a><br/><sub><b>6.</b> Manager approves, seeing the knock-on</sub></td>
+</tr>
+<tr>
+<td align="center" width="33%"><a href="docs/screenshots/09-text-in-tamil.jpg"><img src="docs/screenshots/09-text-in-tamil.jpg" alt="Customer text in English and Tamil" width="100%"/></a><br/><sub><b>7.</b> Customer text in English and Tamil</sub></td>
+<td align="center" width="33%"><a href="docs/screenshots/10-customer-approves-on-phone.jpg"><img src="docs/screenshots/10-customer-approves-on-phone.jpg" alt="Customer approves on her phone" width="100%"/></a><br/><sub><b>8.</b> Customer approves on her phone</sub></td>
+<td align="center" width="33%"><a href="docs/screenshots/12-agent-acts-alone.jpg"><img src="docs/screenshots/12-agent-acts-alone.jpg" alt="Agent acts alone when nobody is affected" width="100%"/></a><br/><sub><b>9.</b> Agent acts alone when nobody is affected</sub></td>
+</tr>
+<tr>
+<td align="center" width="33%"><a href="docs/screenshots/13-damaged-part-replaced.jpg"><img src="docs/screenshots/13-damaged-part-replaced.jpg" alt="Damaged delivery caught" width="100%"/></a><br/><sub><b>10.</b> Damaged delivery caught</sub></td>
+<td align="center" width="33%"><a href="docs/screenshots/14-end-of-day-summary.jpg"><img src="docs/screenshots/14-end-of-day-summary.jpg" alt="The day, from its event log" width="100%"/></a><br/><sub><b>11.</b> The day, from its event log</sub></td>
+<td align="center" width="33%"><a href="docs/screenshots/18-proof-200-stalls.jpg"><img src="docs/screenshots/18-proof-200-stalls.jpg" alt="Proof on the same 200 stalls" width="100%"/></a><br/><sub><b>12.</b> Proof on the same 200 stalls</sub></td>
+</tr>
+</table>
 
 ---
 
@@ -946,7 +976,7 @@ missing-piece/
 │                          technician, manager (rail, bell, toasts), customer (tracker, receipt),
 │                          reports, ROI, translations
 ├── e2e/                   the 15-step walkthrough played in a real browser
-├── docs/                  full project documentation (11-deployment.md: free hosting)
+├── docs/                  full project documentation (11-deployment.md: hosting; screenshots/: the README gallery)
 ├── .github/workflows/     CI: tests, PostgreSQL tests and the web app build on every push
 ├── render.yaml            the API as a Render free web service (too little CPU for a live demo)
 └── docker-compose.yml     PostgreSQL and Redis for local development
