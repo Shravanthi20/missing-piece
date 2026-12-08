@@ -52,26 +52,26 @@ Every feature, screen by screen
 ## Contents
 
 **The pitch**
-- [What makes it different](#what-makes-it-different)
-- [Screenshots](#screenshots): the whole day in 12 screens
-- [A morning at Store A](#a-morning-at-store-a): the whole product in one stuck water pump
-- [Feature tour](#feature-tour): [technician](#for-the-technician) · [service manager](#for-the-service-manager) · [customer](#for-the-customer) · [the agent](#behind-the-scenes-the-agent) · [presenting](#for-presenting-and-judging)
-- [Hard questions, and where the app answers them](#hard-questions-and-where-the-app-answers-them)
+1. [What makes it different](#what-makes-it-different)
+2. [Screenshots](#screenshots): the whole day in 12 screens
+3. [A morning at Store A](#a-morning-at-store-a): the whole product in one stuck water pump
+4. [Feature tour](#feature-tour): [technician](#for-the-technician) · [service manager](#for-the-service-manager) · [customer](#for-the-customer) · [the agent](#behind-the-scenes-the-agent) · [presenting](#for-presenting-and-judging)
+5. [Hard questions, and where the app answers them](#hard-questions-and-where-the-app-answers-them)
 
 **How it works**
-- [The problem](#the-problem)
-- [Spot it. Source it. Re-plan it.](#spot-it-source-it-re-plan-it)
-- [How a fix is ranked](#how-a-fix-is-ranked) · [Why not the other sources](#why-not-the-other-sources) · [Lending risk for sister stores](#lending-risk-for-sister-stores)
-- [A human decides whenever someone's time or money is at stake](#a-human-decides-whenever-someones-time-or-money-is-at-stake)
-- [After the approval: following through](#after-the-approval-following-through)
-- [Hand the job over](#a-technician-who-cant-carry-on-hand-the-job-over) · [Plan-change notices](#technicians-confirm-plan-changes) · [The service floor](#the-service-floor) · [Voice notes](#voice-notes)
-- [The customer's own language](#in-the-customers-own-language) · [Offline](#when-the-customers-connection-drops) · [Installable apps and notifications](#installable-apps-and-phone-notifications)
-- [Architecture](#architecture) · [Edge cases, handled](#edge-cases-handled) · [How it would plug into Tekion](#how-it-would-plug-into-tekion)
+1. [The problem](#the-problem)
+2. [Spot it. Source it. Re-plan it.](#spot-it-source-it-re-plan-it)
+3. [How a fix is ranked](#how-a-fix-is-ranked) · [Why not the other sources](#why-not-the-other-sources) · [Lending risk for sister stores](#lending-risk-for-sister-stores)
+4. [A human decides whenever someone's time or money is at stake](#a-human-decides-whenever-someones-time-or-money-is-at-stake)
+5. [After the approval: following through](#after-the-approval-following-through)
+6. [Hand the job over](#a-technician-who-cant-carry-on-hand-the-job-over) · [Plan-change notices](#technicians-confirm-plan-changes) · [The service floor](#the-service-floor) · [Voice notes](#voice-notes)
+7. [The customer's own language](#in-the-customers-own-language) · [Offline](#when-the-customers-connection-drops) · [Installable apps and notifications](#installable-apps-and-phone-notifications)
+8. [Architecture](#architecture) · [Edge cases, handled](#edge-cases-handled) · [How it would plug into Tekion](#how-it-would-plug-into-tekion)
 
 **Run it**
-- [Quick start](#quick-start) · [Try it](#try-it) · [Tests and proof](#tests-and-proof)
-- [What it's worth](#what-its-worth) · [Demo data](#demo-data) · [API](#api) · [Technology](#technology) · [Repository layout](#repository-layout)
-- [What's built](#whats-built) · [Limits](#limits) · [Future scope](#future-scope) · [Documentation](#documentation)
+1. [Quick start](#quick-start) · [Try it](#try-it) · [Tests and proof](#tests-and-proof)
+2. [What it's worth](#what-its-worth) · [Demo data](#demo-data) · [API](#api) · [Technology](#technology) · [Repository layout](#repository-layout)
+3. [What's built](#whats-built) · [Limits](#limits) · [Future scope](#future-scope) · [Documentation](#documentation)
 
 ---
 
