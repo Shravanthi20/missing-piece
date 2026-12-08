@@ -7,7 +7,7 @@
 An AI agent for dealership service departments. It **spots** a stalled repair the moment a technician says it, **sources** the right part across sister stores and suppliers, and **re-plans** every bay so the customer still gets their car on time.
 
 [![checks](https://github.com/Shravanthi20/missing-piece/actions/workflows/checks.yml/badge.svg)](https://github.com/Shravanthi20/missing-piece/actions/workflows/checks.yml)
-![Tests](https://img.shields.io/badge/tests-344%20(339%20without%20PostgreSQL)-2ea44f)
+![Tests](https://img.shields.io/badge/tests-351%20(346%20without%20PostgreSQL)-2ea44f)
 ![Languages](https://img.shields.io/badge/languages-English%20·%20हिन्दी%20·%20ಕನ್ನಡ%20·%20தமிழ்-4f8cff)
 ![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
 ![React](https://img.shields.io/badge/frontend-React%20%2B%20Vite-61dafb)
@@ -245,7 +245,7 @@ What if Arjun says **Keep it here**? The request moves to the next usable source
 | How does the customer know what's going on? | A private tracking page: live status and ready time, texts in her language, approve or decline new work, chat, bill and payment. It keeps working offline. | `#/c/<code>` from her text. [More](#when-the-customers-connection-drops) |
 | What's it worth to a dealer? | It depends on your numbers, so the calculator uses them. Stuck jobs, hours saved and promises kept come from the store's own data; everything else can be edited, and each result shows its sum. | Manager → Reports → *What it's worth a month*. [More](#what-its-worth) |
 | Does it scale and survive failures? | With Redis configured, stock changes are queued per store (Redis Streams) and handled by stateless workers; without it, the same steps run directly. Stock rows are locked, and orders have unique keys. Every plan is re-checked by an independent checker. Measured honestly: the demo day's re-plans are proven optimal (a test checks it after a no-show and a walk-in); up to 20 bays it returns the best plan it finds in 5 seconds, without proving it optimal; at 40 bays or more it finds none yet. | [Edge cases](#edge-cases-handled) · [Scale](#how-we-prove-it-works) |
-| How do you know it works? | 344 automated tests (339 run without PostgreSQL), run on every push by GitHub Actions; a 15-step end-to-end browser walkthrough; 200 replayed stalls against four baselines, including the strongest simple rule; 23 misleading notes, all refused; the lending-risk model checked on 90 held-out days. And a list of what it does *not* prove. | [Tests and proof](#tests-and-proof) · [Limits](#limits) |
+| How do you know it works? | 351 automated tests (346 run without PostgreSQL), run on every push by GitHub Actions; a 15-step end-to-end browser walkthrough; 200 replayed stalls against four baselines, including the strongest simple rule; 23 misleading notes, all refused; the lending-risk model checked on 90 held-out days. And a list of what it does *not* prove. | [Tests and proof](#tests-and-proof) · [Limits](#limits) |
 
 ---
 
@@ -525,6 +525,7 @@ flowchart LR
 - **Maths layer:** VIN fitment, total-cost scoring, the OR-Tools CP-SAT bay scheduler, the lending-risk forecast, and stock row locks with unique order keys. Same input, same answer.
 - **Built to scale and stay up:** stock and repair-order changes are queued per store (Redis Streams) and handled by stateless workers. If the AI is down, keyword rules read the notes and the maths still ranks and re-plans.
 - **Every plan is checked twice.** After each solve, an independent checker ([`replan/validate.py`](backend/replan/validate.py)) re-verifies the plan without reusing the solver's code: no bay or technician double-booked, the right skills, inside shifts, no work before its part arrives, jobs under way left where they are, and every job either placed or reported. A failure is logged and written to the audit log as `plan_check_failed`; every plan in the API carries `checked` and `violations`. It takes under a millisecond.
+- **Screens update the moment something changes.** Every saved change sends a small signal down one Server-Sent Events stream per browser tab ([`backend/live.py`](backend/live.py), `GET /stream`), and the open screens fetch fresh data at once instead of waiting for their next poll. Only a version number travels, never data. The screens still poll as before, so a dropped stream or a server restart only means waiting a few seconds, as it did before. The Live view's frames share their tab's stream, because a browser opens at most 6 connections to one server.
 
 ### Keeping the AI honest
 
@@ -773,7 +774,7 @@ export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 python -m pytest -q
 ```
 
-Tests use their own SQLite file and switch the AI off, so they need no network or keys, and never read or write the saved Sarvam answers. The suite has **344 tests (339 run without PostgreSQL)**; the other 5 need PostgreSQL: set `TEST_POSTGRES_URL` and takes about 3 minutes. `PYTEST_DISABLE_PLUGIN_AUTOLOAD` keeps unrelated pytest plugins installed on your machine from loading.
+Tests use their own SQLite file and switch the AI off, so they need no network or keys, and never read or write the saved Sarvam answers. The suite has **351 tests (346 run without PostgreSQL)**; the other 5 need PostgreSQL: set `TEST_POSTGRES_URL` and takes about 3 minutes. `PYTEST_DISABLE_PLUGIN_AUTOLOAD` keeps unrelated pytest plugins installed on your machine from loading.
 
 **On every push and pull request**, [GitHub Actions](.github/workflows/checks.yml) runs three jobs: the full test suite on SQLite, the 5 row-lock and order-key tests against a real PostgreSQL 16, and a production build of the web app.
 
@@ -918,6 +919,7 @@ The hero case is **RO #4521**: Sarah's 2021 Toyota RAV4 2.5L in Bay 3 for a brak
 | `GET` | `/push/key` · `POST /push/subscribe` · `POST /push/unsubscribe` | Web Push: the server's public key, and this phone's subscription |
 | `POST` | `/demo/advance` | Move the demo shop clock ahead and run any reminders that are due |
 | `GET` | `/health` | Cheap liveness check for keep-alive pings (no database work) |
+| `GET` | `/stream` | Server-Sent Events: a version number each time something is saved, so open screens refresh at once (polling stays as the backup) |
 | `POST` | `/demo/reset` | Start the demo day again from the seed: 10:15 AM, the clock running. Returns 423 while someone else's walkthrough runs, and 401 without `X-Demo-Token` when `DEMO_ADMIN_TOKEN` is set (the same for the clock, Director and AI-switch endpoints) |
 | `GET` | `/demo/preflight` | What would stop a walkthrough: `APP_URL` empty, on localhost or not answering, or the AI switched off |
 | `POST` | `/demo/booked-check?ro_id=` | Skip the clock to a booked job's parts check (its start minus the lead time) and run it now |
@@ -966,7 +968,7 @@ missing-piece/
 │   ├── ai_guard.py        refuses misleading notes, removes personal data, checks AI answers
 │   ├── demo_guard.py      presenter lock, presenter token and auto reset for a shared demo
 │   ├── scripts/           evidence: scenarios (5 methods, 200 stalls), scale, note evaluation
-│   └── tests/             344 tests (339 run without PostgreSQL); tests/data has the misleading and fresh note sets
+│   └── tests/             351 tests (346 run without PostgreSQL); tests/data has the misleading and fresh note sets
 ├── frontend/
 │   ├── public/            app manifests, icons, service worker
 │   └── src/
@@ -1032,7 +1034,7 @@ What Missing Piece does not prove yet, so the numbers above are read the right w
 - **The AI uses outside services** (Gemini or OpenAI for notes and wording, Sarvam for voice and translation). Without keys, keyword rules and hand-written templates take over, which covers fewer phrasings and fewer languages. Gemini is called through `google-generativeai`, which Google has deprecated; moving to `google-genai` needs newer `pydantic` and `httpx` first.
 
 **Testing**
-- **The 344 backend tests (339 run without PostgreSQL) and the web app build run on every push.** The 15-step browser walkthrough doesn't: it needs a running backend, the AI switched on and a public `APP_URL`, so it is run by hand.
+- **The 351 backend tests (346 run without PostgreSQL) and the web app build run on every push.** The 15-step browser walkthrough doesn't: it needs a running backend, the AI switched on and a public `APP_URL`, so it is run by hand.
 
 ## Future scope
 

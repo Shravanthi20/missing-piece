@@ -61,6 +61,7 @@ const apiPaths = [
   "/names",
   "/queue",
   "/health",
+  "/stream",
   // Role apps
   "/auth",
   "/tech",

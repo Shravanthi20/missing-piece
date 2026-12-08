@@ -158,7 +158,7 @@ export function SideCar({ vehicle = "", seed, className = "" }) {
       <path d={glass} fill="none" stroke="#0b0f16" strokeWidth="1.4" strokeLinejoin="round" />
       {pillars.map(([x, y, w, h]) => <rect key={x} x={x} y={y} width={w} height={h} fill="#141922" />)}
       <path d={suv ? "M84 22L122 22L88 49L66 49Z" : "M122 40L146 40L118 60L100 60Z"} fill="#fff" opacity=".12" />
-      <path d={`M24 ${belt + 6}Q160 ${belt}296 ${belt + 7}`} fill="none" stroke={light} strokeWidth="1.6" opacity=".7" />
+      <path d={`M24 ${belt + 6}Q160 ${belt} 296 ${belt + 7}`} fill="none" stroke={light} strokeWidth="1.6" opacity=".7" />
       <path d={`M${suv ? 135 : 157} ${belt}V93M${suv ? 214 : 222} ${belt + 2}Q217 78 214 93M${suv ? 62 : 84} ${belt + 1}Q59 76 63 92`} fill="none" stroke={dark} strokeWidth="1.1" opacity=".75" />
       <rect x={suv ? 114 : 136} y={belt + 6} width="13" height="3.2" rx="1.6" fill={dark} opacity=".8" />
       <rect x={suv ? 196 : 205} y={belt + 6} width="13" height="3.2" rx="1.6" fill={dark} opacity=".8" />

@@ -11,12 +11,13 @@
 | Plan checker | `test_validate.py` | 39 | Real plans pass with 0 violations; a hand-made bad plan is caught for every rule |
 | Trust | `test_trust.py` | 22 | Approval gate, rollback, AI down, customer texts, Redis Streams (fakeredis), audit |
 | AI guard | `test_ai_guard.py` | 55 | Redaction of phones, emails and VINs in every outbound prompt; all 23 misleading notes refused; honest notes not refused; AI answers checked |
-| Roles | `test_roles.py` | 87 | Technician, manager and customer flows end to end through the API |
+| Roles | `test_roles.py` | 89 | Technician, manager and customer flows end to end through the API |
 | Hand-over | `test_handover.py` | 6 | Handing jobs over, inactive technicians |
 | Presenter | `test_presenter.py` | 19 | The 15-step walkthrough's backend: clock, preflight, told times, payments after a reset |
 | Shared demo safety | `test_demo_safety.py` | 10 | Presenter lock, `DEMO_ADMIN_TOKEN`, `/health` |
 | Evidence scripts | `test_scenarios.py` | 5 | The scenario and scale scripts on tiny counts: output shape, and every method's plan is sane |
-| **Total** | | **342** | **337 pass and 5 skip without PostgreSQL**; all run in CI, the 5 against a real PostgreSQL |
+| Live updates | `test_live.py` | 7 | A saved change bumps the version and a read or rollback doesn't; a burst of changes is one signal; streams send keep-alives, end by themselves and stop when the screen has gone; `GET /stream` is an event stream |
+| **Total** | | **351** | **346 pass and 5 skip without PostgreSQL**; all run in CI, the 5 against a real PostgreSQL |
 
 All tests use their own SQLite file and switch the AI off, so they need no network or keys. GitHub Actions runs them on every push, plus a production build of the web app.
 

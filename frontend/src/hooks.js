@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { onLiveChange } from "./live.js";
 
-/** Calls `fn` now and every `ms` milliseconds; returns { data, error, loading, refresh }. */
+// After a live signal, a screen refreshes at most this often (a burst of changes is one refresh)
+const LIVE_MIN_GAP_MS = 700;
+
+/**
+ * Calls `fn` now and every `ms` milliseconds; returns { data, error, loading, refresh }.
+ * A polling screen (ms > 0) also refreshes as soon as the server saves a change (see live.js).
+ */
 export function usePolling(fn, ms, deps = []) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
@@ -27,6 +34,25 @@ export function usePolling(fn, ms, deps = []) {
     if (!ms) return undefined;
     const t = setInterval(refresh, ms);
     return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refresh, ms, ...deps]);
+
+  useEffect(() => {
+    if (!ms) return undefined;
+    let timer = null;
+    let last = 0;
+    const off = onLiveChange(() => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        last = Date.now();
+        refresh();
+      }, Math.max(0, LIVE_MIN_GAP_MS - (Date.now() - last)));
+    });
+    return () => {
+      off();
+      clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refresh, ms, ...deps]);
 
