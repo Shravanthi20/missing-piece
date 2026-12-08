@@ -1,9 +1,9 @@
 import threading
 from contextlib import asynccontextmanager
 from apscheduler.schedulers.background import BackgroundScheduler
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from config import settings
 
@@ -18,6 +18,7 @@ from customer.router import router as customer_router
 from trust.router import router as trust_router
 from workflow.router import router as workflow_router
 import workflow.push  # noqa: F401  (phone notifications for customer texts and chat replies)
+import live  # noqa: F401  (the "something changed" signal for open screens, GET /stream)
 
 scheduler = BackgroundScheduler()
 
@@ -94,7 +95,7 @@ def _stale_demo_on_start() -> None:
 
 
 # Paths that skip the per-request work below (keep-alive pings must stay cheap: no database at all)
-_QUIET_PATHS = {"/health"}
+_QUIET_PATHS = {"/health", "/stream"}
 
 
 @app.middleware("http")
@@ -144,6 +145,17 @@ app.include_router(replan_router, tags=["Re-plan"])
 app.include_router(customer_router, tags=["Customer"])
 app.include_router(trust_router, tags=["Trust"])
 app.include_router(workflow_router, tags=["Roles"])
+
+
+@app.get("/stream", include_in_schema=False)
+async def stream(request: Request):
+    """Server-Sent Events: a version number each time something is saved, so open screens refresh at
+    once. The screens keep polling too; this only makes them faster. See live.py."""
+    return StreamingResponse(
+        live.stream(request.is_disconnected),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/health")

@@ -38,6 +38,7 @@ Short architecture decision records. Add one whenever a choice would surprise a 
 
 **Decision:** the UI polls `GET /stalls` and `GET /board` every 3 s.
 **Why:** the build plan asks for it; it's simpler, survives backend restarts, and 3 s is fast enough for a bay manager.
+**Later:** kept as the backup under ADR-15's live signal.
 
 ## ADR-8 · Demo VINs cached in `vehicles`
 
@@ -73,3 +74,10 @@ Short architecture decision records. Add one whenever a choice would surprise a 
 
 **Decision:** one demo day for all visitors, with a presenter lock during the walkthrough, an optional presenter token (`DEMO_ADMIN_TOKEN`) for demo controls, and an optional idle auto-reset. Hosting is Vercel (web app) plus a Render free web service (API) with SQLite.
 **Why:** the tables, shop clock, scheduled jobs and caches are shared and keyed by store; a separate day per visitor would touch most of the backend and multiply memory on a 512 MB server. Free Postgres options expire (Render, 30 days) or would run out of compute hours with the 30-second reminder job (Neon).
+
+## ADR-15 · A live "something changed" signal on top of polling
+
+**Decision:** every database commit that changed a row bumps a version number (SQLAlchemy session events), and `GET /stream` pushes it to open screens as Server-Sent Events. A screen that polls refreshes as soon as the number changes, at most once every 0.7 s. Polling stays exactly as it was. One stream per browser tab: the Live view's frames share their top window's stream. A stream ends after 30 seconds and the browser reconnects in 1.
+**Why:** on a hosted server each poll is a round trip, so a change could take several seconds to show on another screen. The signal makes it near instant without touching the agent's logic. Server-Sent Events instead of WebSockets: one-way is all that's needed, it is plain HTTP through any proxy, and the browser reconnects by itself. Keeping polling means a dropped stream, a buffering proxy or a restart costs nothing new. One stream per tab, because over HTTP/1.1 a browser opens at most 6 connections to a server; a stream per frame would starve the apps' own requests. Streams end on their own so a server restart never waits on open connections.
+**Limit:** the signal covers commits made in the web process. With `REDIS_URL` set, re-plans saved by a separate queue worker reach the screens through polling.
+

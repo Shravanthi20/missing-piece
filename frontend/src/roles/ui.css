@@ -792,7 +792,6 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; border: 1px solid 
 .mgr-top .store-btn, .mgr-top .bell-btn, .mgr-top .lang-switch { background: rgba(255, 255, 255, .06); border-color: rgba(255, 255, 255, .14); color: #e7ecf5; }
 .mgr-top .store-btn:hover, .mgr-top .bell-btn:hover { border-color: rgba(255, 255, 255, .32); }
 .mgr-top .lang-switch select { color: #fff; }
-.mgr-top .lang-switch option { color: var(--mp-text); }
 .mgr-top .avatar { background: rgba(255, 255, 255, .1); border-color: transparent; color: #fff; }
 .mgr-top .btn-ghost { color: #d6dded; }
 .mgr-top .btn-ghost:hover { color: #fff; background: rgba(255, 255, 255, .08); }

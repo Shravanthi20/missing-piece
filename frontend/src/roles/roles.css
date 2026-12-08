@@ -343,6 +343,8 @@ textarea.field { resize: vertical; }
                border-radius: 999px; padding: 5px 8px 5px 10px; background: var(--mp-card); }
 .lang-switch select { border: 0; background: transparent; color: var(--mp-text); font: 600 13px/1 var(--font); cursor: pointer; }
 .lang-switch select:focus { outline: none; }
+/* The open list: white on dark everywhere, so it reads the same whatever the OS theme draws behind it */
+.lang-switch option { background: #0b1220; color: #fff; }
 .lang-switch:focus-within { outline: 2px solid #087aff55; }
 .lang-switch.compact { padding: 4px 6px 4px 8px; }
 

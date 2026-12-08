@@ -2,6 +2,7 @@
 // time), queue what the customer does, and replay it in order when the connection is back.
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
+import { onLiveChange } from "../live.js";
 
 // What can wait for the connection. Paying can't: the checkout needs to be online.
 const ACTIONS = {
@@ -93,12 +94,14 @@ export function useCarFeed(user, token, lang, { onReplayed, onFailed } = {}) {
     if (!user) return undefined;
     refresh();
     const t = setInterval(refresh, 3000);
+    const offLive = onLiveChange(() => refresh()); // a new message shows at once (see live.js)
     const up = () => refresh();
     const down = () => setOnline(false);
     window.addEventListener("online", up);
     window.addEventListener("offline", down);
     return () => {
       clearInterval(t);
+      offLive();
       window.removeEventListener("online", up);
       window.removeEventListener("offline", down);
     };
