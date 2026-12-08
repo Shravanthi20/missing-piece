@@ -963,6 +963,44 @@ function PlanNotices({ items, onAck, jobs = [] }) {
   );
 }
 
+/**
+ * A car has to move: out of its bay to the waiting area (the bay is needed, or the manager sent it out),
+ * into a free bay, or over to another bay. "Done" once it's moved.
+ */
+function CarMoves({ items, onDone }) {
+  const { t } = useT();
+  if (!items?.length) return null;
+  return (
+    <section className="tnotices tmoves" aria-label={t("Move a car")}>
+      <div className="tnotices-head">
+        <strong>
+          <Icon.Truck width={16} height={16} /> {t("Move a car")}
+        </strong>
+      </div>
+      <ul>
+        {items.map((m) => (
+          <li key={m.id} className={`tnotice tnotice-${m.to_bay ? "added" : "removed"}`}>
+            <span className="tnotice-text">
+              <small>{t("{customer}'s car · RO #{ro}", { customer: m.customer, ro: m.ro_id })}</small>
+              <strong>
+                {m.to_bay == null
+                  ? t("{bay} → waiting area", { bay: m.from_bay })
+                  : m.from_bay == null
+                    ? t("Waiting area → {bay}", { bay: m.to_bay })
+                    : `${m.from_bay} → ${m.to_bay}`}
+              </strong>
+              <small>{m.reason}</small>
+            </span>
+            <button className="btn btn-secondary" onClick={() => onDone([m.id])}>
+              {t("Done")}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 const DONE = ["on_shelf", "delivered"];
 
 /** The car in my bay, seen from above, and what it needs as a checklist. */
@@ -1045,6 +1083,15 @@ export default function TechApp({ id }) {
   const wide = useMedia("(min-width: 768px)");
   const jobsQ = usePolling(() => (user ? api.techJobs() : null), user ? 3000 : 0, [user?.id]);
   const noticesQ = usePolling(() => (user ? api.techNotices(true) : null), user ? 4000 : 0, [user?.id]);
+  const movesQ = usePolling(() => (user ? api.carMoves() : null), user ? 4000 : 0, [user?.id]);
+  const movesDone = async (ids) => {
+    try {
+      await api.carMovesDone(ids);
+      movesQ.refresh?.();
+    } catch (err) {
+      notify(err.message, "error");
+    }
+  };
   const { data: voiceCfg } = usePolling(api.voiceConfig, 0);
   const [reporting, setReporting] = useState(null);
   const [dropping, setDropping] = useState(null); // { job } (null job = all of them)
@@ -1203,6 +1250,7 @@ export default function TechApp({ id }) {
     <div className={`role-app phone-app tech-app ${wide ? "tech-wide" : ""}`}>
       {!wide && <RoleBar user={user} compact />}
       <AppSetup pwa={pwa} />
+      {wide && <CarMoves items={movesQ.data} onDone={movesDone} />}
       {wide ? (
         <BayDisplay user={user} jobs={jobs} notes={notes} dayNotes={dayNotes} onDone={done} log={log} unread={unread} onSeen={() => setUnread(0)} onAck={ackNotices} inactive={inactive}
           onBack={backAtWork} onFit={fit} onReport={(job) => setReporting({ job, mode: "pick" })} onHold={(job) => setReporting({ job, mode: "voice", hold: true })}
@@ -1213,6 +1261,7 @@ export default function TechApp({ id }) {
           {view === "jobs" && (
             <>
               {hello}
+              <CarMoves items={movesQ.data} onDone={movesDone} />
               <PlanNotices items={notes} onAck={ackNotices} jobs={jobs} />
               <MyBay job={pickNow(jobs, shopNowMs())} />
               {jobsQ.loading && !jobs.length && <div className="skeleton" style={{ height: 160, borderRadius: 16 }} />}

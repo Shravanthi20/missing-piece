@@ -21,6 +21,10 @@ const money = (n) => fmtInr(n);
 
 /* ------------------------------------------------------------------ inbox */
 
+// One source of a part: a supplier's rush delivery is its own option
+const optId = (o) => `${o.source_type}-${o.source_id}${o.rush ? "-rush" : ""}`;
+const fmtDate = (iso) => new Date(`${iso}T00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
 function OptionLine({ o, selected, onPick, name, why }) {
   const { t } = useT();
   const d = why?.day;
@@ -41,6 +45,8 @@ function OptionLine({ o, selected, onPick, name, why }) {
           {o.arrives_at ? t("Arrives {time}", { time: fmtTime(o.arrives_at) }) : t("No delivery time: call to confirm")}
           {d && (d.pickup_at || d.not_today) && ` · ${d.not_today ? t("Car not ready today") : t("Car ready {time}", { time: fmtTime(d.pickup_at) })}`}
         </small>
+        {o.rush_note && <small className="aopt-note is-rush">{o.rush_note}</small>}
+        {o.reliability_note && <small className="aopt-note is-late">{o.reliability_note}</small>}
         {why?.why && (
           <small className={`dayline-why why-${why.kind}`}>
             <strong>{why.kind === "better_promises" ? t("Worth a look") : t("Why not")}:</strong> {why.why}
@@ -64,7 +70,7 @@ function RequestCard({ r, onDone, notify, manager }) {
     Object.fromEntries(
       (r.alternatives || []).map((g) => {
         const p = r.picks.find((x) => x.part_no === g.part_no) || g.options[0];
-        return [g.part_no, p ? `${p.source_type}-${p.source_id}` : ""];
+        return [g.part_no, p ? optId(p) : ""];
       }),
     ),
   );
@@ -95,11 +101,12 @@ function RequestCard({ r, onDone, notify, manager }) {
       if (instead) body.instead = instead;
       if (r.kind === "plan" && approve) {
         body.options = (r.alternatives || []).map((g) => {
-          const o = g.options.find((x) => `${x.source_type}-${x.source_id}` === choice[g.part_no]) || g.options[0];
+          const o = g.options.find((x) => optId(x) === choice[g.part_no]) || g.options[0];
           return {
             part_no: o.part_no,
             source_type: o.source_type,
             source_id: o.source_id,
+            rush: !!o.rush,
           };
         });
         if (goodwill && amount > 0)
@@ -202,6 +209,11 @@ function RequestCard({ r, onDone, notify, manager }) {
             {
               id: "escalate",
               label: "Escalate to the manufacturer",
+              enabled: true,
+            },
+            {
+              id: "not_today",
+              label: "Not today: the car waits for the part",
               enabled: true,
             },
           ]}
@@ -317,15 +329,15 @@ function RequestCard({ r, onDone, notify, manager }) {
             </legend>
             {g.options.map((o) => (
               <OptionLine
-                key={`${o.source_type}-${o.source_id}`}
+                key={optId(o)}
                 o={o}
                 why={whyFor(g, o)}
                 name={`r${r.id}-${g.part_no}`}
-                selected={choice[g.part_no] === `${o.source_type}-${o.source_id}`}
+                selected={choice[g.part_no] === optId(o)}
                 onPick={() =>
                   setChoice((c) => ({
                     ...c,
-                    [g.part_no]: `${o.source_type}-${o.source_id}`,
+                    [g.part_no]: optId(o),
                   }))
                 }
               />
@@ -352,8 +364,8 @@ function RequestCard({ r, onDone, notify, manager }) {
             <button
               className="btn btn-secondary"
               onClick={() => decide(false, "skip")}
-              disabled={!!busy || !r.new_work}
-              title={!r.new_work ? t("Part of the job the customer booked: it can't be dropped") : undefined}
+              disabled={!!busy}
+              title={t("The work waits for the part; the customer is told, and chooses whether to take the car if it's safe to drive")}
             >
               {busy === "skip" && <span className="spinner" />}
               {t("Not today")}
@@ -490,7 +502,128 @@ function NeedsYou({ inboxQ, notify, manager }) {
 }
 
 /** Beside the board: how the shop stands, plan changes not seen, hand-overs, and what was decided today. */
-function TodaySide({ inboxQ, plan }) {
+/**
+ * Every part the store is waiting for, where each car is meanwhile, parts nobody has (reminded every
+ * day), what other stores still can't find, and cars someone still has to move.
+ */
+function AwaitedParts({ notify }) {
+  const { t, part } = useT();
+  const q = usePolling(api.awaitedParts, 8000);
+  const [busy, setBusy] = useState(null);
+  const d = q.data;
+  if (!d || (!d.parts.length && !d.asked.length && !d.moves.length)) return null;
+  const where = (r) =>
+    r.where === "bay" ? r.bay
+      : r.where === "waiting_area" ? t("Waiting area")
+        : r.where === "home" ? t("At home")
+          : r.where === "booked" ? t("Booked back in")
+            : t("Not here yet");
+  const status = (r) => {
+    if (r.state === "coming") return r.arrives_at ? t("Arrives {time}", { time: fmtTime(r.arrives_at) }) : t("Delivery time to confirm");
+    if (r.state === "no_source") return r.days > 0 ? t("No source · day {n}", { n: r.days + 1 }) : t("No source");
+    if (r.state === "here") return r.here?.status === "booked" ? t("Booked") : r.here?.status === "shelved" ? t("On the shelf") : t("Here");
+    return t(r.note || "Deciding");
+  };
+  // Buttons on a row: the part came another way, or a part nobody came back for
+  async function act(key, call, done) {
+    setBusy(key);
+    try {
+      const res = await call();
+      notify?.(res?.message || res?.line || done, "success");
+      q.refresh?.();
+    } catch (err) {
+      notify?.(err.message, "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+  const shown = new Set();
+  const firstOf = (r) => {
+    const k = `${r.ro_id}-${r.state}`;
+    if (shown.has(k)) return false;
+    shown.add(k);
+    return true;
+  };
+  return (
+    <div className="side-block awaited" aria-label={t("Awaited parts")}>
+      {d.moves.length > 0 && (
+        <>
+          <span className="side-label">{t("Cars to move ({n})", { n: d.moves.length })}</span>
+          <ul className="awaited-list">
+            {d.moves.map((m) => (
+              <li key={`m${m.id}`}>
+                <span className="pill pill-wait">{m.to_bay == null ? t("Out") : t("In")}</span>
+                <span>
+                  <strong>{m.customer} · {m.to_bay == null ? t("{bay} → waiting area", { bay: m.from_bay }) : m.from_bay == null ? t("Waiting area → {bay}", { bay: m.to_bay }) : `${m.from_bay} → ${m.to_bay}`}</strong>
+                  <small>{m.tech ? `${m.tech} · ` : ""}{m.reason}</small>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {d.parts.length > 0 && (
+        <>
+          <span className="side-label">{t("Awaited parts ({n})", { n: d.parts.length })}</span>
+          <ul className="awaited-list">
+            {d.parts.map((r, i) => (
+              <li key={`${r.ro_id}-${r.part_no || r.part}-${i}`}>
+                <span className={`pill ${r.state === "coming" || r.state === "here" ? "pill-ok" : r.state === "no_source" ? "pill-bad" : "pill-wait"}`}>{status(r)}</span>
+                <span>
+                  <strong>{part(r.part)} · {r.customer}</strong>
+                  <small>
+                    RO #{r.ro_id} · {where(r)}{r.source ? ` · ${r.source}` : ""}
+                    {(r.state === "no_source" || r.state === "here") && r.note ? ` · ${r.note}` : ""}
+                    {r.state === "here" && r.here?.status === "waiting" && r.here.return_soon
+                      ? ` · ${t("return to the supplier by {date}", { date: fmtDate(r.here.return_by) })}` : ""}
+                  </small>
+                  {r.state === "no_source" && firstOf(r) && (
+                    <span className="awaited-actions">
+                      <button className="btn btn-secondary" disabled={!!busy}
+                        onClick={() => act(`here${r.ro_id}`, () => api.managerPartHere(r.ro_id), t("Part checked in"))}>
+                        {busy === `here${r.ro_id}` && <span className="spinner" />} {t("Part is here")}
+                      </button>
+                    </span>
+                  )}
+                  {r.state === "here" && r.here?.status === "waiting" && (r.here.return_soon || r.here.return_asked) && firstOf(r) && (
+                    <span className="awaited-actions">
+                      <button className="btn btn-secondary" disabled={!!busy}
+                        onClick={() => act(`ret${r.ro_id}`, () => api.unclaimed(r.ro_id, "return"), t("Returned to the supplier"))}>
+                        {busy === `ret${r.ro_id}` && <span className="spinner" />} {t("Return it")}
+                      </button>
+                      <button className="btn btn-ghost" disabled={!!busy}
+                        onClick={() => act(`shelf${r.ro_id}`, () => api.unclaimed(r.ro_id, "shelf"), t("Put on the shelf"))}>
+                        {busy === `shelf${r.ro_id}` && <span className="spinner" />} {t("Put it on the shelf")}
+                      </button>
+                    </span>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {d.asked.length > 0 && (
+        <>
+          <span className="side-label">{t("Other stores still need")}</span>
+          <ul className="awaited-list">
+            {d.asked.map((a) => (
+              <li key={`a${a.ro_id}`}>
+                <span className="pill pill-bad">{a.store}</span>
+                <span>
+                  <strong>{(a.part_names.length ? a.part_names : a.parts.map(part)).join(", ")}</strong>
+                  <small>{a.vehicle} · RO #{a.ro_id}{a.manager ? ` · ${t("tell {name}", { name: a.manager })}` : ""}</small>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+function TodaySide({ inboxQ, plan, notify }) {
   const { t, part } = useT();
   const pending = inboxQ.data?.pending || [];
   const decided = inboxQ.data?.decided || [];
@@ -500,6 +633,7 @@ function TodaySide({ inboxQ, plan }) {
         <span className="side-label">{t("Shop status")}</span>
         <p className="side-status">{quietLine(plan, t, pending.length)}</p>
       </div>
+      <AwaitedParts notify={notify} />
       <Handovers h={inboxQ.data?.handovers} />
       <PlanReach r={inboxQ.data?.plan_reach} />
       {decided.length > 0 && (
@@ -2119,12 +2253,44 @@ function TransfersIn({ user }) {
   );
 }
 
+// How far each supplier's quoted times are trusted, from its own deliveries (source/reliability.py)
+function SupplierRecord() {
+  const { t } = useT();
+  const q = usePolling(api.suppliers, 30000);
+  const rows = q.data?.suppliers || [];
+  if (!rows.length) return null;
+  return (
+    <section className="card" aria-label={t("Supplier record")}>
+      <h3>{t("Supplier record")}</h3>
+      <p className="subtle">{t("From each supplier's deliveries in the last 90 days. A supplier that keeps arriving late has its lateness added to the time it quotes, and damaged or wrong parts add to its total, so the ranking stops trusting it.")}</p>
+      <table className="supplier-board">
+        <thead>
+          <tr><th>{t("Supplier")}</th><th>{t("On time")}</th><th>{t("Added to its times")}</th></tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.source}>
+              <td>
+                <strong>{r.source}</strong>
+                <small>{t(r.note)}</small>
+              </td>
+              <td className="tnum">{r.on_time_pct == null ? "–" : `${r.on_time_pct}%`}<small>{t("{n} deliveries", { n: r.deliveries })}</small></td>
+              <td className="tnum">{r.buffer_hours ? t("+{h} h", { h: r.buffer_hours }) : "–"}{r.problems ? <small>{t("{n} damaged or wrong", { n: r.problems })}</small> : null}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
 function Parts({ user, notify, compact, focus, onClear }) {
   const stallsQ = usePolling(api.stalls, 10000);
   return (
     <div className="stack">
       <StockingTips user={user} notify={notify} compact={compact} initialQuery={focus} />
       <TransfersIn user={user} />
+      <SupplierRecord />
       <Stock focus={focus} onClear={onClear} />
       <NightCheck warnings={stallsQ.data?.night_warnings || []} onRun={stallsQ.refresh} notify={notify} />
     </div>
@@ -2172,7 +2338,7 @@ function Today({ inboxQ, notify, user, onOpenCustomer }) {
             <MovingScreen key={user.store_id} storeId={user.store_id} notify={notify} embedded onOpenCustomer={onOpenCustomer} />
           </div>
         )}
-        <TodaySide inboxQ={inboxQ} plan={planQ.data} />
+        <TodaySide inboxQ={inboxQ} plan={planQ.data} notify={notify} />
       </div>
     </div>
   );

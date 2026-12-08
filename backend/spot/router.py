@@ -444,6 +444,17 @@ def demo_reset():
 
 
 def _reset():
+    from workflow.locks import resetting, wait_for_requests
+
+    resetting.set()  # new requests wait (main.py) ...
+    try:
+        wait_for_requests()  # ... and the ones already running finish first
+        return _rebuild()
+    finally:
+        resetting.clear()
+
+
+def _rebuild():
     import json as _json
     import secrets
 
@@ -455,8 +466,10 @@ def _reset():
         db.rollback()  # end this read before the tables are dropped, or the drop waits on it forever
         seed_database(db, reset=True)
         for key, value in links:
-            if not db.query(AppState).filter(AppState.key == key).first():
-                db.add(AppState(key=key, value=value))
+            # The saved link wins over one made meanwhile, so an open customer screen stays on its car
+            db.query(AppState).filter(AppState.key == key).delete()
+            db.add(AppState(key=key, value=value))
+        db.flush()
         epoch = f"{datetime.now(timezone.utc).isoformat()}-{secrets.token_hex(3)}"
         db.query(AppState).filter(AppState.key == "demo_epoch").delete()
         db.add(AppState(key="demo_epoch", value=_json.dumps(epoch)))

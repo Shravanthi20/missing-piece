@@ -13,15 +13,17 @@
 | AI guard | `test_ai_guard.py` | 55 | Redaction of phones, emails and VINs in every outbound prompt; all 23 misleading notes refused; honest notes not refused; AI answers checked |
 | Roles | `test_roles.py` | 89 | Technician, manager and customer flows end to end through the API |
 | Hand-over | `test_handover.py` | 6 | Handing jobs over, inactive technicians |
-| Presenter | `test_presenter.py` | 19 | The 15-step walkthrough's backend: clock, preflight, told times, payments after a reset |
-| Shared demo safety | `test_demo_safety.py` | 10 | Presenter lock, `DEMO_ADMIN_TOKEN`, `/health` |
+| Presenter | `test_presenter.py` | 19 | The 30-step walkthrough's backend: clock, preflight, told times, payments after a reset |
+| Shared demo safety | `test_demo_safety.py` | 13 | Presenter lock, `DEMO_ADMIN_TOKEN`, `/health`; a reset while screens are open: they wait and get the fresh day, saved customer links win, two screens making the same first link get one link |
 | Evidence scripts | `test_scenarios.py` | 5 | The scenario and scale scripts on tiny counts: output shape, and every method's plan is sane |
 | Live updates | `test_live.py` | 7 | A saved change bumps the version and a read or rollback doesn't; a burst of changes is one signal; streams send keep-alives, end by themselves and stop when the screen has gone; `GET /stream` is an event stream |
-| **Total** | | **351** | **346 pass and 5 skip without PostgreSQL**; all run in CI, the 5 against a real PostgreSQL |
+| Bay holds and roll-outs | `test_spots.py` | 12 | A waiting car keeps a free bay; with no bay free the car least likely to be worked on today goes out; "I'll get it myself" holds a bay a day; moves are told to the technician and manager with the reason; "Not today" lets the customer choose when it is safe; no-source parts are raised daily with every store; an arrived part goes to whoever is free with the car's story |
+| After the part is found | `test_rebook.py` | 15 | A part for a car at home offers her free times instead of planning an empty bay; her pick books the car; a time taken meanwhile is refused; slots never overlap another booking; no pick brings a call task then a daily reminder; the manager is asked to return or shelve before the return window closes; a shelved part is set aside again; a car in the shop carries on as before; a late supplier gets its lateness added and its damaged parts costed; a short record isn't held against it; deliveries are recorded against the time first promised; rush is offered only when it pays for itself |
+| **Total** | | **381** | **376 pass and 5 skip without PostgreSQL**; all run in CI, the 5 against a real PostgreSQL |
 
 All tests use their own SQLite file and switch the AI off, so they need no network or keys. GitHub Actions runs them on every push, plus a production build of the web app.
 
-The end-to-end browser test, `e2e/presenter_walkthrough.py`, plays the 15-step walkthrough in a real browser. It needs a running backend with the AI on and a public `APP_URL`, so it runs by hand, not in CI.
+The end-to-end browser test, `e2e/presenter_walkthrough.py`, plays the 30-step walkthrough in a real browser. It needs a running backend with the AI on and a public `APP_URL`, so it runs by hand, not in CI.
 
 Run: `cd backend; $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD="1"; python -m pytest -q`
 

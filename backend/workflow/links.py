@@ -7,6 +7,7 @@ import json
 import secrets
 from typing import Optional
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from config import settings
@@ -29,9 +30,12 @@ def token_for(ro_id: int, db: Session) -> str:
         token = "".join(secrets.choice(ALPHABET) for _ in range(10))
         if _get(f"link:{token}", db) is None:
             break
-    db.add(AppState(key=f"link_of:{ro_id}", value=json.dumps(token)))
-    db.add(AppState(key=f"link:{token}", value=json.dumps(ro_id)))
-    db.flush()
+    try:
+        with db.begin_nested():  # two screens can make this car's first link in the same moment: one wins
+            db.add(AppState(key=f"link_of:{ro_id}", value=json.dumps(token)))
+            db.add(AppState(key=f"link:{token}", value=json.dumps(ro_id)))
+    except IntegrityError:
+        return _get(f"link_of:{ro_id}", db)
     return token
 
 

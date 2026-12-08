@@ -34,6 +34,7 @@ REASONS: Dict[str, str] = {
     "unwell": "Unwell or must leave",
     "shift_end": "End of shift or a long break",
     "other": "Other",
+    "part_arrived": "The part came while they were busy",  # given by the agent, not picked by a technician
 }
 
 

@@ -139,6 +139,116 @@ function Note({ n, askHere, declinedHere, car, extra, onChanged, notify }) {
   );
 }
 
+/**
+ * After "Not today": a car that's safe to drive without the part can go home until the part is here,
+ * or stay with us until it's fitted, her choice. A car that isn't safe stays, and the page says why.
+ */
+function WaitChoice({ offer, car, onChanged, notify }) {
+  const { t, part } = useT();
+  const [busy, setBusy] = useState(null);
+  const what = offer.parts.map((p) => part(p).toLowerCase()).join(", ");
+  async function choose(answer) {
+    setBusy(answer);
+    try {
+      await api.waitChoice(answer);
+      await onChanged();
+      notify(answer === "home" ? t("Got it: take your car home. We'll book you back in when the part is here.")
+        : t("Got it: your car stays with us until the {part} is fitted.", { part: what }), "success");
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+  if (!offer.safe) {
+    return (
+      <section className="ccard ccard-warn">
+        <h3><Icon.Wrench width={16} height={16} /> {t("Your car stays with us")}</h3>
+        <p>{t("Your car isn't safe to drive without the {part}, so it stays with us until it's fitted. We'll update you every day.", { part: what })}</p>
+      </section>
+    );
+  }
+  if (offer.answer) {
+    return (
+      <section className="ccard">
+        <h3><Icon.Check width={16} height={16} /> {offer.answer === "home" ? t("You're taking your car home") : t("Your car stays with us")}</h3>
+        <p>{offer.answer === "home"
+          ? t("We'll book you back in when the {part} is here.", { part: what })
+          : t("We keep it until the {part} is fitted, and update you every day.", { part: what })}</p>
+      </section>
+    );
+  }
+  return (
+    <section className="ccard ccard-warn">
+      <h3><Icon.Wrench width={16} height={16} /> {t("The {part} can't be fitted today", { part: what })}</h3>
+      <p>{offer.kind === "skip"
+        ? t("Your {job} goes ahead. Take your car home after it, or leave it with us until the {part} is fitted?", { job: car.job_type, part: what })
+        : t("Your car is safe to drive without it. Take it home until the part is here, or leave it with us until it's fitted?")}</p>
+      <div className="ccard-actions">
+        <button className="btn btn-primary" onClick={() => choose("home")} disabled={!!busy}>
+          {busy === "home" && <span className="spinner dark" />} {t("Take it home")}
+        </button>
+        <button className="btn btn-secondary" onClick={() => choose("leave")} disabled={!!busy}>
+          {busy === "leave" && <span className="spinner" />} {t("Leave it here")}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+// Her part is here and her car is at home: she picks a time to bring it in (source/rebook.py)
+function RebookCard({ offer, onChanged, notify }) {
+  const { t, part } = useT();
+  const [busy, setBusy] = useState(null);
+  const what = offer.parts.map((p) => part(p).toLowerCase()).join(", ");
+  async function pick(slot) {
+    setBusy(slot.start);
+    try {
+      await api.rebook(slot.start);
+      await onChanged();
+      notify(t("Booked for {time}.", { time: slot.label }), "success");
+    } catch (err) {
+      notify(err.message, "error");
+      await onChanged();
+    } finally {
+      setBusy(null);
+    }
+  }
+  if (offer.status === "booked") {
+    return (
+      <section className="ccard">
+        <h3><Icon.Check width={16} height={16} /> {t("Booked back in")}</h3>
+        <p>{t("Your booking: {time}. The {part} is set aside for your car.", { time: offer.booked?.label || "", part: what })}</p>
+      </section>
+    );
+  }
+  if (offer.status === "returned") {
+    return (
+      <section className="ccard">
+        <h3><Icon.Wrench width={16} height={16} /> {t("Ready when you are")}</h3>
+        <p>{t("We sent the {part} back to the supplier as we didn't hear from you. Reply or call us and we'll order it again.", { part: what })}</p>
+      </section>
+    );
+  }
+  return (
+    <section className="ccard ccard-good">
+      <h3><Icon.Check width={16} height={16} /> {t("Your {part} is here", { part: what })}</h3>
+      <p>{t("Pick a time to bring your car in. Each one has a technician and a bay free for the whole job.")}</p>
+      {(offer.slots || []).length ? (
+        <div className="ccard-slots">
+          {offer.slots.map((s) => (
+            <button key={s.start} className="btn btn-secondary slot-btn" onClick={() => pick(s)} disabled={!!busy}>
+              {busy === s.start && <span className="spinner" />} {s.label}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="subtle">{t("No free time in the next few days: we'll call you to find one.")}</p>
+      )}
+    </section>
+  );
+}
+
 function StatusTab({ car, onChanged, notify }) {
   const { t, part, job } = useT();
   const [mode, setMode] = useState(car.handover.mode);
@@ -229,6 +339,9 @@ function StatusTab({ car, onChanged, notify }) {
         </section>
       )}
 
+
+      {car.rebook && <RebookCard offer={car.rebook} onChanged={onChanged} notify={notify} />}
+      {car.wait_offer && !car.rebook && <WaitChoice offer={car.wait_offer} car={car} onChanged={onChanged} notify={notify} />}
 
       {extra && extra.booked && (
         <section className="ccard">

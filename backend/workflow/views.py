@@ -398,7 +398,8 @@ def approval_out(r: ApprovalRequest, db: Session) -> Dict[str, Any]:
             alternatives.append({"part_no": g["part_no"], "part_name": g.get("part_name", g["part_no"]),
                                  "category": g.get("category", ""),
                                  "options": [{k: o.get(k) for k in ("part_no", "source_type", "source_id", "source", "total",
-                                                                    "total_known", "arrives_at", "eta_hours", "reason", "rank", "lend_risk", "order_key")}
+                                                                    "total_known", "arrives_at", "eta_hours", "reason", "rank", "lend_risk", "order_key",
+                                                                    "rush", "rush_note", "reliability_note", "quoted_eta_hours")}
                                              for o in g["options"]]})
     stall = db.query(Stall).filter(Stall.id == r.stall_id).first() if r.stall_id else None
     return {
@@ -563,6 +564,19 @@ def notifications(ro: RepairOrder, db: Session, lang: str = "en") -> List[Dict[s
     return sorted(items, key=lambda n: n["at"], reverse=True)
 
 
+def _wait_offer(ro: RepairOrder, db: Session) -> Optional[Dict[str, Any]]:
+    from source.no_source import wait_offer
+
+    return wait_offer(ro, db)
+
+
+def _rebook(ro: RepairOrder, db: Session) -> Optional[Dict[str, Any]]:
+    """Her part is here and her car is at home: the times she can pick (source/rebook.py)."""
+    from source.rebook import offer
+
+    return offer(ro, db)
+
+
 def car_status(ro: RepairOrder, db: Session, lang: Optional[str] = None) -> Dict[str, Any]:
     from trust import translate
     from trust.deferred import declined, warning_for
@@ -626,6 +640,9 @@ def car_status(ro: RepairOrder, db: Session, lang: Optional[str] = None) -> Dict
         "repair_declined": declined(ro.id, db),
         # Found but not done today (the manager's call): she still hears about it, with the risk
         "not_today": _skipped(ro, db),
+        # After "Not today": take the car home or leave it here (safe to drive), or why it stays (not safe)
+        "wait_offer": _wait_offer(ro, db),
+        "rebook": _rebook(ro, db),
         # Shown before "Not now" is confirmed: what can happen without the repair
         "decline_warnings": [{"part": p.get("category") or p["name"], **warning_for(p.get("category") or "")} for p in extra],
         "bill": bill(ro, db),

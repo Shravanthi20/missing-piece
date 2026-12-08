@@ -942,3 +942,31 @@ h1, h2, .ccar h2, .big-number { font-variant-numeric: normal; }
 .roi-rows b { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .roi-rows .roi-sum { border-top: 2px solid var(--mp-border); }
 .roi-note { display: flex; gap: 6px; align-items: flex-start; margin-top: 8px; font-size: 12.5px; }
+
+/* Awaited parts and cars to move (manager's Today side panel) */
+.awaited { display: flex; flex-direction: column; gap: 8px; }
+.awaited-list { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; }
+.awaited-list li { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--mp-border-soft); font-size: 14px; }
+.awaited-list li:last-child { border-bottom: 0; }
+.awaited-list .pill { flex: none; white-space: nowrap; }
+.awaited-list strong { display: block; font-size: 13px; }
+.awaited-list small { display: block; font-size: 12px; color: var(--mp-text-3); }
+
+/* The customer's choice after "Not today" */
+.ccard-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.ccard-actions .btn { flex: 1 1 140px; }
+
+/* Her part is here, her car is at home: pick a time (source/rebook.py) */
+.ccard-good { border-color: var(--success-icon); }
+.ccard-slots { display: flex; flex-direction: column; gap: 8px; }
+.ccard-slots .slot-btn { justify-content: flex-start; min-height: 44px; }
+
+/* Awaited parts: the manager's buttons on a row, and the supplier record */
+.awaited-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.awaited-actions .btn { min-height: 32px; padding: 4px 10px; font-size: 12px; }
+.supplier-board { width: 100%; border-collapse: collapse; font-size: 13px; }
+.supplier-board th, .supplier-board td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--mp-border); vertical-align: top; }
+.supplier-board td small { display: block; color: var(--mp-text-3); font-size: 12px; }
+.aopt-note { display: block; font-size: 12px; color: var(--mp-text-3); }
+.aopt-note.is-rush { color: var(--success-text); }
+.aopt-note.is-late { color: var(--warning-text, #b45309); }

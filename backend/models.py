@@ -111,6 +111,9 @@ class Supplier(Base):
     price = Column(Float, nullable=False)
     delivery_cost = Column(Float, nullable=False, default=0.0)
     eta_hours = Column(Float, nullable=True)
+    rush_eta_hours = Column(Float, nullable=True)  # express delivery, if the supplier offers it
+    rush_fee = Column(Float, nullable=True)  # what express costs on top of delivery_cost
+    return_days = Column(Integer, nullable=True)  # how long they take an unused part back (None: PART_RETURN_DAYS)
 
 
 class Reservation(Base):
@@ -411,3 +414,40 @@ class OpsEvent(Base):
     category = Column(Text, nullable=True)  # part category
     other_store_id = Column(Integer, nullable=True)  # borrowed from / lent to
     minutes = Column(Float, nullable=True)  # stockout: minutes from the note to a confirmed part
+
+
+class CarMove(Base):
+    """
+    A car has to be moved: out of its bay to the waiting area, into a bay, or from one bay to another
+    (replan/spots.py). The car's technician presses "Done" once it's moved; the manager sees it in the activity.
+    """
+
+    __tablename__ = "car_moves"
+
+    id = Column(Integer, primary_key=True, index=True)
+    store_id = Column(Integer, ForeignKey("stores.id"), nullable=False, index=True)
+    ro_id = Column(Integer, ForeignKey("repair_orders.id"), nullable=False, index=True)
+    tech_id = Column(Integer, ForeignKey("technicians.id"), nullable=True, index=True)
+    from_bay = Column(Text, nullable=True)  # None: from the waiting area
+    to_bay = Column(Text, nullable=True)  # None: to the waiting area
+    reason = Column(Text, nullable=False, default="")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    done_at = Column(DateTime, nullable=True)
+
+
+class Delivery(Base):
+    """
+    Every part a source delivered (or tried to): when it was promised, when it came, and whether it
+    could be used. Supplier reliability (source/reliability.py) is learnt from these.
+    """
+
+    __tablename__ = "deliveries"
+    id = Column(Integer, primary_key=True, index=True)
+    source = Column(Text, nullable=False, index=True)  # "Supplier A", "Store B - Sister Store"
+    source_type = Column(Text, nullable=False)  # supplier | sister_store
+    part_no = Column(Text, nullable=True)
+    ro_id = Column(Integer, nullable=True)
+    promised_at = Column(DateTime, nullable=True)
+    arrived_at = Column(DateTime, nullable=True)
+    problem = Column(Text, nullable=True)  # None | damaged | wrong
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

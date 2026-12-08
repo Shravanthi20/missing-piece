@@ -112,9 +112,13 @@ def check(db, store_id: Optional[int] = None) -> List[str]:
             done.append(f"call task {ro.id}")
         _save(ro.id, st, db)
     db.commit()
-    from source.no_source import check_overdue
+    from source.no_source import check_overdue, daily_reminders
+    from source import rebook
+    from replan import spots
 
-    return done + check_due(db) + check_overdue(db) + unattended(db, store_id)
+    # rebook.check: a part here for a car at home (call task, a daily reminder, the supplier's return window)
+    out = done + check_due(db) + check_overdue(db) + daily_reminders(db) + rebook.check(db) + unattended(db, store_id)
+    return out + (spots.tick(db) if store_id is None else [])  # time passes: a job starts, a bay hold runs out
 
 
 def unattended(db, store_id: Optional[int] = None) -> List[str]:

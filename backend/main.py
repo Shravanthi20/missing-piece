@@ -1,3 +1,4 @@
+import asyncio
 import threading
 from contextlib import asynccontextmanager
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -96,6 +97,7 @@ def _stale_demo_on_start() -> None:
 
 # Paths that skip the per-request work below (keep-alive pings must stay cheap: no database at all)
 _QUIET_PATHS = {"/health", "/stream"}
+_TAKES_RESET_LOCK = {"/demo/reset", "/demo/clock/pause"}
 
 
 @app.middleware("http")
@@ -104,6 +106,23 @@ async def remember_public_address(request, call_next):
     Also: the shared demo's guard (presenter lock, admin token) and the shop clock headers."""
     if request.url.path in _QUIET_PATHS or request.method == "OPTIONS":
         return await call_next(request)
+    if request.url.path in _TAKES_RESET_LOCK:  # these take their own turn with a reset (workflow/locks.demo_gate)
+        return await _serve(request, call_next)
+    from workflow.locks import request_ended, request_started, resetting
+
+    # A demo reset is rebuilding the tables: answer from the fresh data a moment later, not with an error
+    for _ in range(300):  # up to 15 s
+        if not resetting.is_set():
+            break
+        await asyncio.sleep(0.05)
+    request_started()
+    try:
+        return await _serve(request, call_next)
+    finally:
+        request_ended()
+
+
+async def _serve(request, call_next):
     import demo_guard
     from workflow.links import saw_request
 

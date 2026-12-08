@@ -7,7 +7,7 @@
 An AI agent for dealership service departments. It **spots** a stalled repair the moment a technician says it, **sources** the right part across sister stores and suppliers, and **re-plans** every bay so the customer still gets their car on time.
 
 [![checks](https://github.com/Shravanthi20/missing-piece/actions/workflows/checks.yml/badge.svg)](https://github.com/Shravanthi20/missing-piece/actions/workflows/checks.yml)
-![Tests](https://img.shields.io/badge/tests-351%20(346%20without%20PostgreSQL)-2ea44f)
+![Tests](https://img.shields.io/badge/tests-381%20(376%20without%20PostgreSQL)-2ea44f)
 ![Languages](https://img.shields.io/badge/languages-English%20·%20हिन्दी%20·%20ಕನ್ನಡ%20·%20தமிழ்-4f8cff)
 ![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
 ![React](https://img.shields.io/badge/frontend-React%20%2B%20Vite-61dafb)
@@ -176,11 +176,11 @@ What if Arjun says **Keep it here**? The request moves to the next usable source
 
 | Section | What's in it |
 |---|---|
-| **Today** | What needs a decision, with a count. **Approve & ask Sarah**, **Approve & order**, or **Reject** → **Not today** / **I'll get the part myself**. Before the tap: *"This also moves Grace's pickup from 1:45 to 2:30 PM."* Then the **Service floor** (below), pickup times, *Plan changes not seen yet* and *Jobs handed over today*. **Day plan** switches the floor to the bay timeline six hours ahead. |
+| **Today** | What needs a decision, with a count. **Approve & ask Sarah**, **Approve & order**, or **Reject** → **Not today** / **I'll get the part myself**. Before the tap: *"This also moves Grace's pickup from 1:45 to 2:30 PM."* Then the **Service floor** (below), pickup times, **Awaited parts** (every part on its way, every part nobody has with a **Part is here** button, parts here for a car at home and whether she has booked, **Return it** / **Put it on the shelf** before a supplier's return window closes, what other stores still need, and cars someone still has to move), *Plan changes not seen yet* and *Jobs handed over today*. **Day plan** switches the floor to the bay timeline six hours ahead. |
 | **Service floor** | One column per bay with a top-down car in it, coloured by status (working green, waiting on a part red, needs an answer amber, ready teal), its RO, and a ring for the time left before the promise. In front of each bay, the cars queued for it with their start times; below, *Waiting on part* and *Ready for pickup*. Tap a car for its jobs, part steps and latest arrival. [More](#the-service-floor) |
 | **Bell and toasts** | A slim icon rail, a store switcher, and a bell that counts what happened: a new request, a customer asking for a person, a part sent by another store or checked in, a re-plan. Each also slides in as a toast. |
 | **Customers** | Search by name, phone, RO, plate or car. Filter chips with counts (Needs your OK, Waiting on part, Late, Ready). A side panel with messages, approvals, parts and the bill. Texts are written in English and arrive in the customer's language; both versions are shown before **Send**. |
-| **Parts** | What to keep on the shelf: on the shelf vs suggested, a 30-day strip of stalls, stocking cost against idle-bay cost, *Why N?* for the formula, and an **Order** button. Plus tomorrow's bookings that are missing a part. |
+| **Parts** | The **Supplier record**: each supplier's on-time share, the hours added to its quoted times, and damaged or wrong deliveries. What to keep on the shelf: on the shelf vs suggested, a 30-day strip of stalls, stocking cost against idle-bay cost, *Why N?* for the formula, and an **Order** button. Plus tomorrow's bookings that are missing a part. |
 | **Reports** | 7, 30 or 90 days against the period before: idle bay hours and money saved, promises kept, time to a plan, stalls by how they were solved, top parts, hand-overs by reason, the 200-stall proof, the **ROI calculator** and the *Full record* of every step by the agent or a person. |
 | **Asked by another store** | When another store wants your last unit: **Send it** or **Keep it here**, with your own lending risk. |
 
@@ -192,6 +192,7 @@ What if Arjun says **Keep it here**? The request moves to the next usable source
 |---|---|
 | **Live tracking** | Status, ready time, and every update, without logging in (the link is a random code, never the RO number). New updates slide down as banners. |
 | **Where's my part** | A delivery-style tracker: *Part found → On the way → At your car → Being fitted*. On the way, the van sits where the real ETA puts it, with minutes to go. |
+| **Pick a time** | Her car went home to wait for a part, and the part is here: **Your water pump is here** with three times a technician and a bay are free (*Today 2:30 PM*, *Tomorrow 9:00 AM*, *Tomorrow 1:30 PM*). One tap books the car in. |
 | **Answer on the message** | **Approve**, **Not now** (with an honest warning about the risk) or **Call me**, instead of "Reply YES". |
 | **Chat assistant** | Answers "Why is it late?" in her language, and hands over to a person on **Talk to a person**. |
 | **Her language** | Tamil, Hindi or Kannada for every button, text and even names (Ravi → ரவி). **Show English** any time. |
@@ -206,7 +207,10 @@ What if Arjun says **Keep it here**? The request moves to the next usable source
 | Reads messy notes ("watr pump leakng") and voice, matches parts to the VIN, holds what's in stock | Guess a part the note doesn't name: it asks a person |
 | Ranks every source by total cost of delay, re-plans the day per source, scores lending risk | Take another store's last unit without that store's manager |
 | Approves alone when nothing changes for anyone (Noah's brake pads), and texts the customer from a safe template | Approve new work, a later pickup, or anything that moves another customer past their promise |
-| Reminds a silent customer at 15 min, raises a call task at 30, releases the held part at 45 | Leave a stall with no next step: no source means four choices and a follow-up deadline |
+| Reminds a silent customer at 15 min, raises a call task at 30, releases the held part at 45 | Leave a stall with no next step: no source means five choices and a follow-up deadline |
+| Learns each supplier's record from its own deliveries: adds a late supplier's lateness to its quoted time, and the cost of damaged or wrong parts to its total | Trust a supplier's quoted time just because it's the quote |
+| Offers rush delivery when the idle bay it saves costs more than the fee | Pay for rush when it doesn't pay for itself |
+| Books a car back in when its part arrives: offers free times, books the one she taps, raises a call task if she doesn't, and asks the manager before a part's return window closes | Plan a job for a car that's at home, or keep a part until the supplier won't take it back |
 | Re-plans bays and technicians after every no-show, walk-in, late, wrong or damaged part | Move a job that's already under way |
 | Checks tomorrow's bookings against stock every evening at 7 PM, and each booked job's parts again an hour before it starts | Text a pickup time that's still moving: it waits for it to settle |
 
@@ -215,18 +219,27 @@ What if Arjun says **Keep it here**? The request moves to the next usable source
 | Route | What it is |
 |---|---|
 | `#/` | **Landing page.** The pitch in motion: a bay board that loops *moving → stuck → found → re-planned*, an idle-bay meter, the four-step flow, a cost race (cheapest part vs cheapest fix), the features, the three apps in device frames and the judges' questions. All animation stops when the device asks for reduced motion. |
-| `#/how` | **How to Use.** 25 walkthroughs in seven groups. Each has numbered steps tagged by *whose screen* (Ravi, Carlos, Neha, Arjun, Sarah, Guided story), *what you should see*, and links that open the right screen. It covers every branch: Store B sends or keeps its last unit, approve / reject / *I'll get it myself*, an unsafe lender, the agent approving alone, *Not now* and no answer, wrong, damaged or late parts with the overtime choice, hand-over, plan changes, no-shows and walk-ins, voice, offline, languages, install, AI off, and Reports with ROI. |
+| `#/how` | **How to Use.** 27 walkthroughs in seven groups. Each has numbered steps tagged by *whose screen* (Ravi, Carlos, Neha, Arjun, Sarah, Guided story), *what you should see*, and links that open the right screen. It covers every branch: Store B sends or keeps its last unit, approve / reject / *I'll get it myself*, an unsafe lender, the agent approving alone, *Not now* and no answer, wrong, damaged or late parts with the overtime choice, a car at home booked back in, late suppliers and rush delivery, hand-over, plan changes, no-shows and walk-ins, voice, offline, languages, install, AI off, and Reports with ROI. |
 | `#/live` | **All three roles side by side** on one backend: technician, manager (switch between Neha and Arjun) and customer, the phones with a status bar showing the demo time. The **Director** bar makes things happen at Store A: **Part late**, **Part arrived**, **Wrong / damaged**, **Walk-in**, **No-show**, **+15 min** on the shop clock, **Sample notes**, and **Watch the automation**. The same bar sits above the manager app opened on its own on a computer (`#/manager/201`), outside the app itself; **X** hides it. The technician and customer pages show only the phone or tablet, scaled to fill the window. **Expand** opens the manager full width; **Sound on/off** for the chimes. |
 | `#/story` | **Guided story**: the single-screen walkthrough of Stuck → Found → Moving, with the AI switch and **Reset demo data**. |
 | `#/signin` | **Sign in as someone** (no password in the demo), with **How to use**, **Guided story** and **Live demo** at the top. |
 
-**Watch the automation** (on `#/live`) is a 15-step walkthrough of the whole day, in two acts: Sarah's water pump (the agent asks people), then Noah's brake pads (the agent acts alone). The presenter sets the pace:
+**Watch the automation** (on `#/live`) is a 30-step story of one day at Store A, told in four acts. Each act adds a harder case than the one before:
+
+| Act | Steps | What happens | What it proves |
+|---|---|---|---|
+| **1 · Sarah, the hero** | 1–12 | Ravi reports Sarah's leaking water pump by voice in Hindi. The cheapest part is the dearest fix. Store B's manager is asked for his last pump. Neha sees the knock-on, the floor keeps working, Sarah is texted in Tamil, reminded and asked to approve. The pump arrives, is fitted, and she pays. | Detect, source across stores, re-plan the bay, and people decide where it matters |
+| **2 · A walk-in at lunch** | 13–17 | Aarav walks in with a CR-V that won't charge, and there's no alternator on the shelf. **Rush delivery** is offered because the idle bay it saves pays for its fee, and **Supplier C** gets an extra hour because it is often late. Emma doesn't show up and her slot goes to the next car. Then Store B's van runs 2 hours late. | Rush and reliability decide the ranking; the day re-plans itself after no-shows and late vans |
+| **3 · The afternoon** | 18–25 | The agent approves Noah's pads alone. Carlos finds Olivia's water pump leaking, and **no store or supplier has one**. Neha picks *Send home and rebook* from five choices, and Olivia is told the truth with no made-up date. She drives home after her brakes. Noah's pads arrive damaged and are caught before fitting. Aarav's car and Noah's car are finished. | Nothing has the part; a bad delivery; the agent acting alone only when it's on time |
+| **4 · Closing the loops** | 26–30 | Olivia's pump arrives while her car is at home, so she gets three free times instead of a planned empty bay, and books one with a tap. The supplier record shows who is trusted less. Tonight's check finds tomorrow's cars missing a part. The day ends in numbers. | Booking a car back in, supplier reliability, the night-before check, and what it saved |
+
+The presenter sets the pace:
 
 - **Before step 1**, a check stops the walkthrough if `APP_URL` is on localhost or doesn't answer (a customer's link must open on their phone), or if the AI is switched off. Then the demo is reset to a clean 10:15 AM morning.
 - **→** goes to the next step, **←** shows the one before, **P** pauses. At a *Live choice* (Neha's approval, Sarah's answer, overtime or tomorrow) tap the real button on the screen, or press → for the usual answer.
 - **The shop clock is held** while it runs (*Clock paused* in the Director bar). Time moves only when a step moves it, so every run shows the same times however long you talk. Stop, Reset, the end card, or a closed tab let the clock run again.
 - Each step checks what has already happened and does only what's missing, so a tap made by hand never breaks a later step.
-- **The end card** counts this run from its own event log: missing parts found, damaged deliveries caught, decisions by the agent and by people, texts and reminders.
+- **The end card** counts this run from its own event log: missing parts found, a part nobody had, late vans, walk-ins and no-shows, damaged deliveries caught, decisions by the agent and by people, texts and reminders.
 
 ---
 
@@ -245,7 +258,7 @@ What if Arjun says **Keep it here**? The request moves to the next usable source
 | How does the customer know what's going on? | A private tracking page: live status and ready time, texts in her language, approve or decline new work, chat, bill and payment. It keeps working offline. | `#/c/<code>` from her text. [More](#when-the-customers-connection-drops) |
 | What's it worth to a dealer? | It depends on your numbers, so the calculator uses them. Stuck jobs, hours saved and promises kept come from the store's own data; everything else can be edited, and each result shows its sum. | Manager → Reports → *What it's worth a month*. [More](#what-its-worth) |
 | Does it scale and survive failures? | With Redis configured, stock changes are queued per store (Redis Streams) and handled by stateless workers; without it, the same steps run directly. Stock rows are locked, and orders have unique keys. Every plan is re-checked by an independent checker. Measured honestly: the demo day's re-plans are proven optimal (a test checks it after a no-show and a walk-in); up to 20 bays it returns the best plan it finds in 5 seconds, without proving it optimal; at 40 bays or more it finds none yet. | [Edge cases](#edge-cases-handled) · [Scale](#how-we-prove-it-works) |
-| How do you know it works? | 351 automated tests (346 run without PostgreSQL), run on every push by GitHub Actions; a 15-step end-to-end browser walkthrough; 200 replayed stalls against four baselines, including the strongest simple rule; 23 misleading notes, all refused; the lending-risk model checked on 90 held-out days. And a list of what it does *not* prove. | [Tests and proof](#tests-and-proof) · [Limits](#limits) |
+| How do you know it works? | 381 automated tests (376 run without PostgreSQL), run on every push by GitHub Actions; a 30-step end-to-end browser walkthrough; 200 replayed stalls against four baselines, including the strongest simple rule; 23 misleading notes, all refused; the lending-risk model checked on 90 held-out days. And a list of what it does *not* prove. | [Tests and proof](#tests-and-proof) · [Limits](#limits) |
 
 ---
 
@@ -277,7 +290,7 @@ flowchart LR
 In two steps. **First the day:** every source with a known delivery time that is safe to lend gets a real re-plan of the whole day, and the one whose day keeps the most promises wins: fewest missed promises, then fewest cars not ready today, then fewest minutes late. **Then the money:** when the days come out the same, the lowest total cost wins.
 
 ```
-Total cost = part + delivery + (idle bay hours × ₹3,125) + customer wait cost
+Total cost = part + delivery + (idle bay hours × ₹3,125) + customer wait cost + damaged-or-wrong risk
 ```
 
 | Option | Part + delivery | Idle bay | Customer wait | **Total** |
@@ -289,6 +302,10 @@ Supplier A's part is ₹750 cheaper, but the sister store saves **₹9,875** onc
 
 Every source is tried, and each day is solved by the same CP-SAT model as the live plan. So for a single missing part, the source and the schedule are chosen together (within the solver's 5-second limit), not a guess followed by a plan. With several missing parts, each part's sources are compared with the other parts held at their best, until the choice stops changing. Sources with no delivery time, or unsafe to lend, are ranked below the rest by cost.
 *Prices are illustrative, in rupees like the bill: ₹3,125 an hour = about ₹25,000 a bay-day ÷ 8 hours.*
+
+**A supplier is trusted as far as its own record goes.** Every delivery is recorded when it's checked in (and when it's late, damaged or wrong), and [`backend/source/reliability.py`](backend/source/reliability.py) reads the last 90 days. A supplier on time less than 80% of the time (with at least 3 deliveries) gets its average lateness added to the time it quotes, so Supplier C's "3 hours" is planned as 4. A supplier that sent damaged or wrong parts gets that share of a second wait added to its total (1 in 6 × hours × ₹3,125), the expected cost of having to find another. The option says why: *"Late 3 of its last 6 deliveries, so 1 hour is added to the time it quotes; 1 of 6 came damaged or wrong."* Supplier A, on time 9 times in 10, is used as quoted. The manager's **Parts** screen shows each supplier's record.
+
+**Rush delivery, only when it pays for itself.** A supplier can offer express delivery for a fee. It's listed as its own option, **Supplier A (rush)**, only when the idle bay and waiting it saves cost more than the fee, so the ranking decides when it's worth paying: for the Ford's brake rotors, *"Rush costs ₹1,000 more and arrives 1.5 hours sooner: ₹4,688 less idle bay and waiting, so it pays for itself."* A rush fee bigger than the bay time it saves is never offered.
 
 ### Why not the other sources
 
@@ -394,10 +411,13 @@ flowchart LR
 | Event | Who reports it | What Missing Piece does |
 |-------|----------------|-------------------------|
 | **Customer hasn't approved** | Nobody: the agent notices | 15 min: a reminder text. 30 min: a "Call Sarah" task in the manager's Customers list. 45 min: the held part is released, only the booked job goes ahead, and she is told she can still ask for it. Everything closes on its own when she taps Approve. |
-| **Part arrived** | The parts desk (in the demo: Live view → **Director** → **Part arrived**) | Marks it delivered to the car's bay. Ravi's phone shows *"Water pump delivered to Bay 3. Ready to fit."*, Sarah's tracker moves to *Being fitted*, and on the Service floor a puzzle piece snaps onto the car. |
+| **Part arrived** | The parts desk (in the demo: Live view → **Director** → **Part arrived**) | Records the delivery against the time first promised (for the supplier's record), marks it delivered and re-plans so the job starts as soon as anyone with the skill is free. If that's the technician who had the car, they're told which bay to bring it to. If they're busy, the technician who is free gets the job as a hand-over with the car's story so far (what was booked, what was found, what's done, what's left, the promised time), and the first technician is told who took it. Sarah's tracker moves to *Being fitted*, and on the Service floor a puzzle piece snaps onto the car. |
 | **Customer says "Not now"** | The customer | After a warning about what can happen without the repair (a stronger one for brakes, steering or airbags), the part's reservation is released, the repair comes off the plan and the bill, and the day is re-planned, so her car is usually ready sooner and she is told automatically. It's logged with the warning she saw and saved as **deferred work** on her car: a reminder after 14 days, and "still due" on her next booking. Declined work that comes back later is real revenue for the dealer. |
-| **Nobody has the part** | Nobody: the agent notices | No sister store, supplier or approved alternative has it, so the manager gets a **No source found** card (also on the Found page) with four choices: send home and rebook (only when the car is safe to drive without the part), keep the car with a loaner, call the supplier, or escalate to the manufacturer. Each choice creates a follow-up task with a deadline ("Check with Supplier A and Supplier B about the water pump by 4:15 PM") and Neha is reminded if it passes with no update. Sarah's text promises when she'll hear next, never a made-up arrival date. Sending the car home or giving a loaner takes the work off the day's plan, so the bay keeps earning. |
-| **Wrong or damaged part** | Manager, or the **technician** from his phone | Returns the part (wrong) or writes it off (damaged), leaves that source out, re-opens the job and lets the agent find another, under the usual approval rules. Ravi gets a red *"Don't fit it"* warning. |
+| **Nobody has the part** | Nobody: the agent notices | No sister store, supplier or approved alternative has it, so the manager gets a **No source found** card (also on the Found page) with five choices: send home and rebook (only when the car is safe to drive without the part), keep the car with a loaner, call the supplier, escalate to the manufacturer, or **Not today** (the car waits outside for the part; see below). Each choice creates a follow-up task with a deadline ("Check with Supplier A and Supplier B about the water pump by 4:15 PM") and Neha is reminded if it passes with no update. Every shop day after that (9 AM, `NO_SOURCE_REMINDER_HOUR`) the part is brought up again with Neha and with every sister store's manager, who may find one on their shelf or from their own suppliers. Sarah's text promises when she'll hear next, never a made-up arrival date. Sending the car home, a loaner or Not today takes the work off the day's plan, so the bay keeps earning. |
+| **"Not today"** | Manager (on the request, after **Reject**, or on the No source card) | Found work the car is safe to drive without: the booked job goes ahead, the repair is saved as recommended work, and Sarah's page asks **Take it home** or **Leave it here** (then the part becomes Neha's task, reminded every day, and the car waits in the waiting area). The booked job's own part, or a part the car isn't safe without (brakes, steering, struts, tyres, airbags): nothing is dropped, the car goes out to the waiting area, and the text says it stays until the part is fitted, with an update every day. A safe car's owner can also choose to take it home and be booked back in. |
+| **The part is here, the car is at home** | Manager (**Part is here** on the Awaited parts row) | The car went home to wait (*Send home*, or she tapped *Take it home*), so it isn't put on today's plan as if it were in a bay. The part is set aside for the car, and [`backend/source/rebook.py`](backend/source/rebook.py) finds the next 3 times a technician with the skills and a bay are both free for the whole job (today from an hour on, then the first morning and afternoon times of the next days). Sarah gets a text and taps one in the app; that books the car (start, bay, technician, promised time) and re-plans the day if it's today. No pick after 4 hours (`REBOOK_CALL_HOURS`): a "Call Sarah" task for Neha. Every shop day after that she's reminded once. |
+| **A part nobody comes back for** | Nobody: the agent notices | A part waiting for its car is counted against the supplier's return window (`Supplier.return_days`, else 30 days). 5 days before it closes, Neha is asked on the Awaited parts row: **Return it** (back to the supplier; Sarah is told it'll be ordered again when she's ready) or **Put it on the shelf** (anyone can use it; if Sarah books later it's set aside again if it's still there, else it's a follow-up task to get another). Dealers don't get stuck with parts the supplier won't take back. |
+| **Wrong or damaged part** | Manager, or the **technician** from his phone | Returns the part (wrong) or writes it off (damaged), leaves that source out, re-opens the job and lets the agent find another, under the usual approval rules. Ravi gets a red *"Don't fit it"* warning. It goes on the supplier's record too. |
 
 ### A technician who can't carry on: hand the job over
 
@@ -436,7 +456,7 @@ The manager's **Today** opens on the floor: one column per bay, a top-down car i
 
 | A car is | When |
 |---|---|
-| **In a bay** | One of its plan jobs is under way there (started, or held in its bay by the plan until it ends) |
+| **In a bay** | One of its plan jobs is under way there (started, or held in its bay by the plan until it ends), or it's waiting and a bay is free (see below) |
 | **Queued for a bay** | Its next job is planned there; the queue is in plan order, with start times |
 | **Waiting on part** | Its part is still being found, or is on its way |
 | **Ready for pickup** | Its last job has ended on the shop clock, or the repair order is completed |
@@ -446,6 +466,17 @@ The colour is its status: working (green), waiting on a part (red), needs an ans
 When the backend re-plans (a no-show, a walk-in, a late or wrong part), the cars move to their new places one at a time, about 0.7 s each, a faded outline stays at the old place for two seconds, and a line says what changed: *"Emma: Bay 3 → Bay 2 · ready 1:30 PM (was 2:00 PM)"*. A walk-in drives in from the gate, a no-show fades out, a finished car moves to *Ready for pickup* when the clock passes its end. When a stall is resolved (the part reached the car), a puzzle piece snaps onto it with a chime and it shows *Ready to fit*. Devices that ask for reduced motion get the new places without the movement.
 
 Tap a car for its jobs (bay, technician, times), each missing part's steps (found → approved → on the way → at the car), the latest arrival, and at most two actions: review the request, text the customer, or open them in **Customers**. **Day plan** switches back to the timeline. In the Live view's narrow middle pane, the bays show two by two with the next car in each queue and **+N** for the rest.
+
+### Where a waiting car stands: in a bay, or the waiting area
+
+The plan decides when each job runs and in which bay. Between jobs, [`backend/replan/spots.py`](backend/replan/spots.py) decides where each car physically is, and tells people when one has to move:
+
+1. **A car being worked on is in its job's bay.**
+2. **A waiting car keeps a free bay.** A car waiting for a part, a decision or a technician never sits outside while a bay stands empty: it stays in the bay it's in, or goes to its own bay, or to the bay that stays free the longest.
+3. **When a bay is needed and none is free, the car least likely to be worked on today goes out**, even if it isn't the one in that bay (the likelier car moves over into the bay it frees). Most likely first: its next job is planned today (sooner first), its part is coming but the work doesn't fit today, a fix waits for someone's decision, its part has no delivery time, no store or supplier has its part.
+4. **A person can send a car out early.** *Not today* and *loaner* send it to the waiting area. *I'll get the part myself* lets it keep its bay for up to a day (`BAY_HOLD_HOURS`, 24) unless another car needs the bay; after that it goes out.
+
+Every move is a card on the technician's phone (*"Bay 1 → waiting area: Bay 1 is needed for Emma's oil change at 10:15 AM, and this car is the least likely to be worked on today (no store or supplier has its part)"*) with a **Done** button, a phone notification, and a line in the manager's activity; the manager's **Awaited parts** panel lists the moves nobody has marked done. Nothing here changes the plan itself: bays are handed out in the plan's gaps.
 
 ### Voice notes
 
@@ -550,7 +581,7 @@ The fresh notes were written by us, separately from the keyword rules, not by an
 ### Edge cases, handled
 
 <details>
-<summary><b>45 edge cases, each with what the app does</b> (click to open)</summary>
+<summary><b>57 edge cases, each with what the app does</b> (click to open)</summary>
 
 | Case | How |
 |------|-----|
@@ -584,19 +615,33 @@ The fresh notes were written by us, separately from the keyword rules, not by an
 | The customer doesn't answer | Reminder at 15 minutes, call task at 30. The reminder keeps the pickup time they were already told, so no false "hasn't been told" alert |
 | A part arrives wrong or damaged | The unit is returned or written off and its stock fixed; that store or supplier is never offered again for this car |
 | A part is checked in twice | The second check-in is refused |
-| No store or supplier has the part at all | Never an empty list or a silent stall: a "No source found" card with four choices, each with a follow-up deadline and a reminder if it passes. "Send home" is offered only when the car is safe to drive without the part (not for brakes, steering, struts, tyres or airbags) |
+| No store or supplier has the part at all | Never an empty list or a silent stall: a "No source found" card with five choices, each with a follow-up deadline and a reminder if it passes, then raised again every day with this store and every sister store. "Send home" is offered only when the car is safe to drive without the part (not for brakes, steering, struts, tyres or airbags) |
 | A part the customer declined is reported damaged | Refused: it was released, so nothing is on its way |
 | Two backends share one Redis | Each database has its own event streams, so a test copy never makes the real one re-plan; tests never touch a real Redis |
 | New work approved by the manager | Held, not shipped or ordered, until the customer approves; marked tentative on the Today timeline. Marking a held part as arrived is refused: it hasn't been sent |
 | The customer never answers about new work | The hold is released after 45 minutes (`APPROVAL_RELEASE_MINUTES`), the plan and bill go back to the booked job, and she gets a text saying she can still ask for it |
 | The customer declines the found repair | Released (a sister store's unit back on its shelf, a supplier order cancelled, a part already here put on our shelf), removed from the plan and the bill, re-planned, and remembered on the car with a reminder. Declining after approving isn't allowed in the app: she is asked to call |
-| The manager rejects the fix | Never a silent stall: **Not today** (new work only) takes the repair off the job, plan and bill and tells the technician not to fit it; **I'll get the part myself** gives the manager a follow-up deadline and the technician an **It's here** button. The booked job's own part can't be dropped |
+| The manager rejects the fix | Never a silent stall: **Not today** takes safe found work off the job, plan and bill (the customer can still leave the car until it's fitted), and for the booked job's own part or an unsafe one sends the car out to wait for it; **I'll get the part myself** gives the manager a follow-up deadline, the car keeps its bay for up to a day, and the technician gets an **It's here** button |
+| A car waits while a bay is free | It waits in the bay, not outside: the floor never shows a waiting car next to an empty bay |
+| A car needs a bay and none is free | The waiting car least likely to be worked on today goes out (no source before no delivery time before a pending decision before work that doesn't fit today before planned work); its technician gets a move card with the reason, the manager sees it |
+| "I'll get the part myself" and it doesn't come | The car keeps its bay for a day (`BAY_HOLD_HOURS`), then its technician and the manager are told to move it out |
+| "Not today" on a part the car is unsafe without | No choice for the customer: the car stays in the waiting area until the part is fitted, and she hears every day |
+| "Not today" on a part the car is safe without | She chooses in the app: **Take it home** (booked back in when the part is here) or **Leave it here** (it waits outside; the part becomes the manager's task, reminded every day) |
+| The part arrives while the technician is busy | The job goes to the technician who is free, as a hand-over with the car's story so far; the first technician is told who took it |
 | A found fault isn't fixed today | The customer is still told: a text with what was found and the risk (e.g. "a leaking water pump can make the engine overheat") opens for the manager to check and send, and it's saved on the car as recommended work with a reminder |
 | Another store agreed to send its last unit, then it isn't needed | The unit is released: their manager sees "No longer needed", and the release is logged at both stores |
 | New work whose part is already on our shelf | Still asks: an "Ask the customer" card, the job is tentative on the plan, the technician is told not to fit it yet, and the bill doesn't change until the customer approves |
 | Two repairs found on one visit | A yes or "Not now" is per repair: approving the pump doesn't approve a later alternator |
 | A sister store's part is checked in | Its stock leaves that store's shelf, so the count is right everywhere |
 | An event on one car | Other cars keep the bay and technician the last plan gave them, unless moving gets them done hours sooner. The first plan shown is saved, so the next re-plan stays close to what everyone saw |
+| The part arrives for a car that went home | Not planned as if the car were in a bay: she's offered the next free times and books one in the app |
+| A booking time is taken before she taps it | Refused with "That time was just taken: pick another", and the card shows fresh times |
+| Nobody picks a time | A call task for the manager after 4 hours, then one reminder text a day |
+| A part waits for a customer who doesn't come back | 5 days before the supplier's return window closes, the manager is asked: return it or put it on the shelf |
+| A shelved part is used before she books | Her booking still goes ahead; getting another part becomes the manager's follow-up task |
+| A supplier keeps arriving late, or sends damaged parts | Its lateness is added to its quoted time and its damaged share to its total; too short a record (under 3 deliveries) isn't held against it |
+| A rush fee is offered for a part | Listed only if the idle bay it saves is worth more than the fee; its own order key, so it's never ordered twice |
+| A demo reset while screens are open | Requests wait for the reset and get the fresh day; a customer's saved link is kept |
 | The first AI call of the day is slow | The AI is warmed up when the backend starts, and the "why" line waits a little longer before falling back to the template |
 
 </details>
@@ -724,7 +769,7 @@ Open **Live demo** (`#/live`).
 <summary><b>3. Why not, lending risk, plan changes, ROI</b></summary>
 
 1. **Why not:** in `#/story`, tap **Ravi's note**, **Send note**, then **Found**. Under each source: the pickup time it would give, the promises it would miss, and *Why not*. Store B carries its *Lending risk* chip.
-2. **Unsafe to lend:** open Carlos (`#/tech/103`), on Liam's 2020 Ford F-150 tap **Report a missing part** → **Brake Rotors** → **Send**. Neha's request card lists Store C (₹10,719) below Supplier A (₹12,188), flagged *unsafe to lend* at 30%.
+2. **Unsafe to lend:** open Carlos (`#/tech/103`), on Liam's 2020 Ford F-150 tap **Report a missing part** → **Brake Rotors** → **Send**. Neha's request card lists Store C (₹10,719) below Supplier A (₹12,188) and its rush delivery (₹8,500), flagged *unsafe to lend* at 30%.
 3. **Plan changes:** on the Live view, **Director** → **No-show** → David. On Neha's Service floor the cars move one at a time, a faded outline stays at each old place for two seconds, and a line says what changed. Open `#/tech/101/full` (Ravi): *Your plan changed*, old and new bay and time. Neha's *Plan changes not seen yet* lists who hasn't pressed **Got it**.
 4. **ROI:** Neha → **Reports** → *What it's worth a month*. Change any number; each result shows its sum. **Reset** goes back to the store's own figures.
 5. **The model card:** `GET http://localhost:8000/lend-risk`, or `python -m lend_risk.make_data` from `backend/` to regenerate the dataset.
@@ -774,11 +819,11 @@ export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 python -m pytest -q
 ```
 
-Tests use their own SQLite file and switch the AI off, so they need no network or keys, and never read or write the saved Sarvam answers. The suite has **351 tests (346 run without PostgreSQL)**; the other 5 need PostgreSQL: set `TEST_POSTGRES_URL` and takes about 3 minutes. `PYTEST_DISABLE_PLUGIN_AUTOLOAD` keeps unrelated pytest plugins installed on your machine from loading.
+Tests use their own SQLite file and switch the AI off, so they need no network or keys, and never read or write the saved Sarvam answers. The suite has **381 tests (376 run without PostgreSQL)**; the other 5 need PostgreSQL: set `TEST_POSTGRES_URL` and takes about 3 minutes. `PYTEST_DISABLE_PLUGIN_AUTOLOAD` keeps unrelated pytest plugins installed on your machine from loading.
 
 **On every push and pull request**, [GitHub Actions](.github/workflows/checks.yml) runs three jobs: the full test suite on SQLite, the 5 row-lock and order-key tests against a real PostgreSQL 16, and a production build of the web app.
 
-### The 15-step walkthrough, end to end
+### The 30-step walkthrough, end to end
 
 `e2e/presenter_walkthrough.py` plays **Watch the automation** in a real browser from a clean reset, taking the usual answer at every live choice, and reports pass or fail per step. A step fails if the walkthrough stops, a step takes over 4 minutes, or a caption line wouldn't fit on one line on a 1280 px wide screen.
 
@@ -787,7 +832,7 @@ pip install playwright && python -m playwright install chromium   # once (or it 
 python e2e/presenter_walkthrough.py --url http://localhost:5173 --runs 3 --shots e2e/shots
 ```
 
-Screenshots of steps 13, 14 and 15 (and a live choice when one is waiting) and of the end card go to `--shots` (`--shot-steps` picks others). Run it against a test backend, not the one you present from: it resets the demo.
+Screenshots of steps 14, 20, 27 and 30 (and a live choice when one is waiting) and of the end card go to `--shots` (`--shot-steps` picks others). Run it against a test backend, not the one you present from: it resets the demo.
 
 ### How we prove it works
 
@@ -891,7 +936,7 @@ The hero case is **RO #4521**: Sarah's 2021 Toyota RAV4 2.5L in Bay 3 for a brak
 | `GET` | `/lend-risk` | The lending-risk model card: the history it learned from, weekday and burstiness, and its score on 90 held-out days |
 | `POST` | `/plans/{id}/preview` | Before the tap: the new pickup time and who else it moves; nothing is saved *(Trust)* |
 | `POST` | `/plans/{id}/approve` | The approval gate *(Trust)* |
-| `GET` | `/schedule` | The store's live plan: every bay, what changed, pickup times, alerts, and `checked` / `violations` from the independent plan checker *(Re-plan)* |
+| `GET` | `/schedule` | The store's live plan: every bay, what changed, pickup times, alerts, `spots` (where each car stands: in a bay or the waiting area), and `checked` / `violations` from the independent plan checker *(Re-plan)* |
 | `GET` | `/bays/{id}/schedule` | A bay's re-planned day *(Re-plan)* |
 | `POST` | `/events` | `no_show`, `walk_in`, `part_late` (`delay_hours`), `part_arrived` or `part_wrong` (`problem`: `wrong` or `damaged`) *(Re-plan)* |
 | `POST` | `/repair-orders/{id}/not-today` | The manager's choice for a car that doesn't fit today: `overtime` or `tomorrow` *(Trust)* |
@@ -920,6 +965,14 @@ The hero case is **RO #4521**: Sarah's 2021 Toyota RAV4 2.5L in Bay 3 for a brak
 | `POST` | `/demo/advance` | Move the demo shop clock ahead and run any reminders that are due |
 | `GET` | `/health` | Cheap liveness check for keep-alive pings (no database work) |
 | `GET` | `/stream` | Server-Sent Events: a version number each time something is saved, so open screens refresh at once (polling stays as the backup) |
+| `GET` | `/tech/car-moves` | Cars this technician has to move (out of a bay, into one, or to another), with the reason |
+| `POST` | `/tech/car-moves/done` | The car is moved |
+| `GET` | `/manager/awaited-parts` | Every part the store waits for, where each car is meanwhile, parts nobody has, what other stores still need, and moves not done |
+| `POST` | `/me/wait-choice` | After "Not today" on a part the car is safe without: `home` or `leave` |
+| `POST` | `/me/rebook` | Her part is here and her car is at home: `{start}`, one of the times in `GET /me/car` → `rebook.slots` |
+| `POST` | `/manager/part-here` | A part nobody had came another way: the job goes on (car in the shop) or its customer is asked to pick a time (car at home) |
+| `POST` | `/manager/unclaimed/{ro_id}` | A part nobody came back for: `return` (to the supplier) or `shelf` |
+| `GET` | `/manager/suppliers` | Each supplier's delivery record: on time, the buffer added to its quoted times, damaged or wrong deliveries |
 | `POST` | `/demo/reset` | Start the demo day again from the seed: 10:15 AM, the clock running. Returns 423 while someone else's walkthrough runs, and 401 without `X-Demo-Token` when `DEMO_ADMIN_TOKEN` is set (the same for the clock, Director and AI-switch endpoints) |
 | `GET` | `/demo/preflight` | What would stop a walkthrough: `APP_URL` empty, on localhost or not answering, or the AI switched off |
 | `POST` | `/demo/booked-check?ro_id=` | Skip the clock to a booked job's parts check (its start minus the lead time) and run it now |
@@ -958,9 +1011,11 @@ missing-piece/
 │   ├── schemas.py         API contracts (Stall, Option, …)
 │   ├── seed.py            demo dealer group
 │   ├── spot/              note reader, VIN fitment, stock check, night check
-│   ├── source/            options, cost scoring, day-first choice, stock locks, why not the others
+│   ├── source/            options, cost scoring, day-first choice, stock locks, why not the others,
+│   │                      supplier reliability and rush, no-source choices, booking a car back in
 │   ├── lend_risk/         synthetic demand history, its generator, the lending-risk model
-│   ├── replan/            OR-Tools scheduler, independent plan checker, events, what changed and why
+│   ├── replan/            OR-Tools scheduler, independent plan checker, events, what changed and why,
+│   │                      where each waiting car stands (spots)
 │   ├── trust/             approval gate, audit, texts, translation, reminders, queue
 │   ├── workflow/          role apps' API, agent pipeline, voice, chat, hand-over, notices, push
 │   ├── customer/          customer texts and their translations
@@ -968,7 +1023,7 @@ missing-piece/
 │   ├── ai_guard.py        refuses misleading notes, removes personal data, checks AI answers
 │   ├── demo_guard.py      presenter lock, presenter token and auto reset for a shared demo
 │   ├── scripts/           evidence: scenarios (5 methods, 200 stalls), scale, note evaluation
-│   └── tests/             351 tests (346 run without PostgreSQL); tests/data has the misleading and fresh note sets
+│   └── tests/             381 tests (376 run without PostgreSQL); tests/data has the misleading and fresh note sets
 ├── frontend/
 │   ├── public/            app manifests, icons, service worker
 │   └── src/
@@ -977,7 +1032,7 @@ missing-piece/
 │       └── roles/         landing page, How to Use, sign-in, live view and its Director bar,
 │                          technician, manager (rail, bell, toasts), customer (tracker, receipt),
 │                          reports, ROI, translations
-├── e2e/                   the 15-step walkthrough played in a real browser
+├── e2e/                   the 30-step walkthrough played in a real browser
 ├── docs/                  full project documentation (11-deployment.md: hosting; screenshots/: the README gallery)
 ├── .github/workflows/     CI: tests, PostgreSQL tests and the web app build on every push
 ├── render.yaml            the API as a Render free web service (too little CPU for a live demo)
@@ -995,11 +1050,13 @@ missing-piece/
 | **Follow-through**: impact-based auto-approve, automatic texts, translated texts and apps, approve in the app, reminders and call tasks, part delivered to the bay, wrong or damaged parts | Done |
 | **Trust**: approval gate (all-or-nothing), knock-on preview, audit log, overtime-or-tomorrow choice, Redis Streams queue, fail-safe AI, stocking tips, scenario test | Done, 22 tests |
 | **Proof and safety**: day-first choice of the winning source, independent plan checker, AI guard (misleading notes refused, personal data removed), 200-stall scenarios against four baselines, scale benchmark | Done, 112 tests |
-| **Hosting**: GitHub Actions CI, deployment plan (Vercel + Azure App Service), shared-demo guards, code-split web app | Done, 10 tests |
+| **Hosting**: GitHub Actions CI, deployment plan (Vercel + Azure App Service), shared-demo guards, code-split web app | Done, 13 tests |
 | **People and phones**: hand-over with reasons and a report, inactive technicians, installable apps with Web Push, tablet layout, pickup-text debounce, offline customer page | Done |
 | **Showing its working**: why not the other sources, lending risk from a demand model, plan-change notices, ROI calculator | Done |
-| **Front door**: animated landing page, How to Use with 25 walkthroughs | Done |
-| **Presenting**: 15-step walkthrough with live choices, held shop clock, preflight, end card from the event log, saved Sarvam answers, end-to-end browser test | Done, passes 3 runs in a row |
+| **Front door**: animated landing page, How to Use with 27 walkthroughs | Done |
+| **Where cars stand**: bay holds and roll-outs, "Not today", awaited parts, daily reminders to every store | Done, 12 tests |
+| **After the part is found**: booking a car at home back in, parts nobody comes back for, supplier reliability, rush delivery | Done, 15 tests |
+| **Presenting**: 30-step walkthrough in four acts with live choices, held shop clock, preflight, end card from the event log, saved Sarvam answers, end-to-end browser test | Done, passes 3 runs in a row |
 
 ## Limits
 
@@ -1008,6 +1065,8 @@ What Missing Piece does not prove yet, so the numbers above are read the right w
 **The data**
 - **The dealer group is made up.** 3 stores, 12 bays, 7 technicians, 31 parts, 3 suppliers and 21 repair orders. No public dataset of dealer repair orders, bays or multi-store stock exists. The numbers compare methods; they don't predict a dealer's savings.
 - **Parts demand is synthetic too.** The lending-risk model is scored on held-out days of data we generated ourselves, with patterns we put in. So the Brier score shows the model learns those patterns, not that it would be right on a real store. It reads a standard DMS parts-sales export, so this is the first thing to swap.
+- **The supplier delivery record is seeded too.** Supplier C's late and damaged deliveries are made up so the reliability rules have something to show; in a real shop they'd come from the DMS receiving history. Return windows (30 days, 14 for Supplier C) and rush fees are illustrative.
+- **Booking back in looks at bookings, not the solver.** The offered times come from free technician and bay time (today's plan, and the bookings on later days), not from a full re-plan of each future day; today's booking is re-planned straight away, a later day's when that day comes.
 - **Prices, distances, delivery times and the ₹3,125 idle-bay hour are illustrative.** Delivery times are single values, not ranges. Real shuttles and vendor runs leave at set times.
 
 **The 200-stall test**
@@ -1034,7 +1093,7 @@ What Missing Piece does not prove yet, so the numbers above are read the right w
 - **The AI uses outside services** (Gemini or OpenAI for notes and wording, Sarvam for voice and translation). Without keys, keyword rules and hand-written templates take over, which covers fewer phrasings and fewer languages. Gemini is called through `google-generativeai`, which Google has deprecated; moving to `google-genai` needs newer `pydantic` and `httpx` first.
 
 **Testing**
-- **The 351 backend tests (346 run without PostgreSQL) and the web app build run on every push.** The 15-step browser walkthrough doesn't: it needs a running backend, the AI switched on and a public `APP_URL`, so it is run by hand.
+- **The 381 backend tests (376 run without PostgreSQL) and the web app build run on every push.** The 30-step browser walkthrough doesn't: it needs a running backend, the AI switched on and a public `APP_URL`, so it is run by hand.
 
 ## Future scope
 

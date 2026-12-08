@@ -139,6 +139,25 @@ class AckIn(BaseModel):
     ids: Optional[List[int]] = None  # None: all of them
 
 
+@router.get("/tech/car-moves")
+def my_car_moves(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Cars this technician has to move: out of a bay to the waiting area, into a bay, or to another bay."""
+    from replan import spots
+
+    require(user, "technician")
+    return spots.for_tech(user.tech_id, db)
+
+
+@router.post("/tech/car-moves/done")
+def car_moves_done(payload: AckIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """ "Done": the car is moved."""
+    from replan import spots
+
+    require(user, "technician")
+    n = spots.mark_done(user.tech_id, payload.ids, db)
+    return {"done": n, "open": spots.for_tech(user.tech_id, db)}
+
+
 @router.post("/tech/notices/ack")
 def ack_notices(payload: AckIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     """ "Got it": the technician has seen where their job moved."""
@@ -647,7 +666,7 @@ def decide(request_id: int, payload: DecideIn, background: BackgroundTasks,
             db.commit()
         elif instead == "skip":
             try:
-                draft = {"text": no_source.skip(ro, stall, req.plan_id, who, payload.note, db)["draft_text"]}
+                draft = {"text": no_source.not_today(ro, stall, req.plan_id, who, payload.note, db)["draft_text"]}
             except ValueError as exc:
                 db.rollback()
                 raise HTTPException(status_code=409, detail=str(exc)) from None
@@ -874,6 +893,104 @@ def my_decline_repair(user: User = Depends(current_user), db: Session = Depends(
         raise HTTPException(status_code=409, detail=str(exc))
     db.expire_all()
     return views.car_status(ro, db)
+
+
+class WaitIn(BaseModel):
+    answer: Literal["home", "leave"]
+
+
+@router.post("/me/wait-choice")
+def my_wait_choice(payload: WaitIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """After "Not today" (safe to drive): take the car home until the part is here, or leave it with us."""
+    from source import no_source
+
+    ro = _my_ro(user, db)
+    try:
+        no_source.answer_wait(ro, payload.answer, user.name, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    db.expire_all()
+    return views.car_status(ro, db)
+
+
+@router.get("/manager/awaited-parts")
+def manager_awaited_parts(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Every part this store is waiting for, where each car is meanwhile, and what other stores still need."""
+    from workflow.awaited import awaited
+
+    require(user, "manager")
+    return awaited(user.store_id, db)
+
+
+class RebookIn(BaseModel):
+    start: str  # one of the offered times (ISO), from GET /me/car rebook.slots
+
+
+@router.post("/me/rebook")
+def my_rebook(payload: RebookIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Her part is here and her car is at home: she picks one of the offered times, and the car is booked in."""
+    from source import rebook
+
+    ro = _my_ro(user, db)
+    try:
+        rebook.book(ro, payload.start, user.name, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    db.expire_all()
+    return views.car_status(ro, db)
+
+
+class ManagerPartHereIn(BaseModel):
+    ro_id: int
+
+
+@router.post("/manager/part-here")
+def manager_part_here(payload: ManagerPartHereIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """A part nobody had came in another way (the manager's own call, a supplier that came through). The car may
+    be in the shop (the job goes on) or at home (its customer is asked to pick a time to bring it in)."""
+    from source import no_source
+
+    require(user, "manager")
+    ro = _ro(payload.ro_id, db)
+    if ro.store_id != user.store_id:
+        raise HTTPException(status_code=403, detail="That car is at another store")
+    stall = (db.query(Stall).filter(Stall.ro_id == ro.id, Stall.status.in_(("open", "parked")))
+             .order_by(Stall.id.desc()).first())
+    if stall is None or no_source.state(ro.id, db) is None:
+        raise HTTPException(status_code=409, detail="This car isn't waiting for a part someone is getting another way")
+    try:
+        message = no_source.part_here(ro, stall, user.name, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {"message": message}
+
+
+class UnclaimedIn(BaseModel):
+    action: Literal["return", "shelf"]
+
+
+@router.post("/manager/unclaimed/{ro_id}")
+def manager_unclaimed(ro_id: int, payload: UnclaimedIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """A part waiting for a customer who hasn't come back: send it back to the supplier, or put it on the shelf."""
+    from source import rebook
+
+    require(user, "manager")
+    ro = _ro(ro_id, db)
+    if ro.store_id != user.store_id:
+        raise HTTPException(status_code=403, detail="That car is at another store")
+    try:
+        return rebook.decide_unclaimed(ro, payload.action, user.name, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@router.get("/manager/suppliers")
+def manager_suppliers(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Each supplier's delivery record: on time, late, damaged or wrong, and the buffer the ranking adds."""
+    from source import reliability
+
+    require(user, "manager")
+    return {"suppliers": reliability.board(db)}
 
 
 @router.post("/me/call-me")

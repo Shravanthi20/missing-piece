@@ -25,6 +25,9 @@ _ADDITIVE_COLUMNS = {
     },
     "messages": {"lang": "TEXT", "translations": "JSON", "facts": "JSON"},
     "repair_orders": {"starts_at": "TIMESTAMP"},
+    "suppliers": {"rush_eta_hours": "REAL" if settings.DATABASE_URL.startswith("sqlite") else "DOUBLE PRECISION",
+                  "rush_fee": "REAL" if settings.DATABASE_URL.startswith("sqlite") else "DOUBLE PRECISION",
+                  "return_days": "INTEGER"},
     "technicians": {
         "available": "BOOLEAN NOT NULL DEFAULT TRUE",
         "away_reason": "TEXT",

@@ -334,8 +334,9 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
                 "overtime": overtime_slots if decision and decision.get("choice") == "overtime" else 0,
                 "decision": decision,
                 "state": "planned",
-                # A booked job never starts before the car's booked time; the pieces after it follow it
-                "earliest": max(now, ro.starts_at) if idx == 0 and ro.starts_at else now,
+                # A booked job (or the first piece left, if it was finished before) never starts before the car's booked
+                # time; the pieces after it follow it
+                "earliest": max(now, ro.starts_at) if before is None and ro.starts_at else now,
                 "fixed": None,
                 "arrival": None,
                 "waiting_reason": None,
@@ -364,6 +365,9 @@ def _gather(store_id: int, now: datetime, db: Session, assume: Optional[Dict[int
             finished = done.get(idx)
             if finished and item["state"] != "waiting":
                 _finish(item, datetime.fromisoformat(finished["at"]))
+                if item["state"] != "fixed":
+                    # Finished, and never on this plan (the car was off it since, e.g. home for a part): nothing to plan
+                    continue
             items.append(item)
             before = item
     _unpin_clashes(items)
@@ -628,11 +632,14 @@ def build(
     focus_ro: Optional[int] = None,
     assume: Optional[Dict[int, Optional[datetime]]] = None,
     free_tech: Optional[int] = None,
+    fresh_ro: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Compute a plan for the store. With solve_it=False it describes the plan as booked.
     `free_tech` finished early: their cars still to start may change bay freely, so they don't sit idle.
     `assume` ({ro_id: part arrival}) previews the day as if those fixes were approved; nothing is saved.
+    `fresh_ro`: this car's part just arrived. Its work starts as soon as any skilled technician is free,
+    not when the one who had it is (it isn't held to the bay and technician the last plan gave it).
     """
     now = now or _now()
     data = _gather(store_id, now, db, assume)
@@ -687,9 +694,11 @@ def build(
                     after=it["after"],
                     overtime=it["overtime"],
                     # Where it was last planned, or booked if it hasn't been re-planned yet
-                    prev_bay=None if free_tech is not None and not it["fixed"] and ((it["prev"] or {}).get("tech_id") or it["booked"][1]) == free_tech
+                    prev_bay=None if (free_tech is not None and not it["fixed"] and ((it["prev"] or {}).get("tech_id") or it["booked"][1]) == free_tech)
+                    or (fresh_ro is not None and ro.id == fresh_ro and not it["fixed"])
                     else (it["prev"] or {}).get("bay_id") or it["booked"][0],
-                    prev_tech=(it["prev"] or {}).get("tech_id") or it["booked"][1],
+                    prev_tech=None if fresh_ro is not None and ro.id == fresh_ro and not it["fixed"]
+                    else (it["prev"] or {}).get("tech_id") or it["booked"][1],
                     exclude_techs=it["exclude_techs"],
                 )
             )
@@ -944,13 +953,14 @@ def replan(
     note: Optional[str] = None,
     focus_ro: Optional[int] = None,
     free_tech: Optional[int] = None,
+    fresh_ro: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Re-plan the store's day and make it live: save it, move each job to its new bay and
     technician, and (after an approval) keep it on the approved plan too.
     """
     db.flush()  # the caller's pending changes (an approval, a no-show, a walk-in) must be visible to the plan
-    schedule = build(store_id, db, reason, now=now, focus_ro=focus_ro, free_tech=free_tech)
+    schedule = build(store_id, db, reason, now=now, focus_ro=focus_ro, free_tech=free_tech, fresh_ro=fresh_ro)
     if note:
         schedule["changes"] = [note] + schedule["changes"]
     for j in schedule["jobs"]:
@@ -965,6 +975,9 @@ def replan(
     from trust.auto_text import good_news
 
     good_news(schedule, db)  # answers a customer who just declined a repair
+    from replan import spots
+
+    spots.update(store_id, schedule, db, now=now)  # where each car stands now; anyone who must move one is told
     if plan is not None:
         plan.schedule = schedule
     if commit:
@@ -1040,4 +1053,7 @@ def current(store_id: int, db: Session) -> Dict[str, Any]:
     schedule["jobs"] = [{**j, "stuck_since_plan": j["ro_id"] in stuck_now} for j in schedule["jobs"]]
     schedule["unscheduled"] = [dict(u) for u in schedule.get("unscheduled", [])]
     schedule["tomorrow"] = [dict(t) for t in schedule.get("tomorrow", [])]
+    from replan import spots
+
+    schedule["spots"] = spots.live(store_id, schedule, db)  # where each car is: in a bay, or the waiting area
     return with_told(schedule, db)

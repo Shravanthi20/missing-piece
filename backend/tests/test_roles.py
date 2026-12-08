@@ -831,7 +831,7 @@ def _nowhere(part_no):
         db.commit()
 
 
-def test_when_nothing_has_the_part_the_manager_gets_four_choices_and_a_follow_up(client):
+def test_when_nothing_has_the_part_the_manager_gets_five_choices_and_a_follow_up(client):
     from models import AuditLog, Escalation
 
     _nowhere("TOY-WP-2021")
@@ -841,7 +841,7 @@ def test_when_nothing_has_the_part_the_manager_gets_four_choices_and_a_follow_up
     assert "No sister store or supplier has the water pump." in card["reasons"]
     opts = client.get(f"/stalls/{card['stall_id']}/options").json()
     assert opts["parts"][0]["options"] == [] and [c["id"] for c in opts["no_source"]["choices"]] == [
-        "send_home", "loaner", "call_supplier", "escalate"]
+        "send_home", "loaner", "call_supplier", "escalate", "not_today"]
 
     out = client.post(f"/stalls/{card['stall_id']}/no-source", json={"choice": "call_supplier", "manager_id": "Neha Kapoor"}).json()
     assert out["task"].startswith("Check with") and " by " in out["task"]
@@ -979,7 +979,7 @@ def test_rejecting_and_getting_it_yourself_never_leaves_a_silent_stall(client):
     assert client.post("/tech/part-here", json={"ro_id": SARAH}, headers=as_(RAVI)).status_code == 409
 
 
-def test_a_booked_jobs_part_cannot_be_dropped_and_no_source_cards_need_a_choice(client):
+def test_a_booked_jobs_part_waits_for_another_day_and_no_source_cards_need_a_choice(client):
     client.post("/tech/report", json={"ro_id": NOAH, "parts": ["brake pads"], "note": "No pads."}, headers=as_(RAVI))
     with SessionLocal() as db:
         from models import ApprovalRequest as AR
@@ -989,8 +989,13 @@ def test_a_booked_jobs_part_cannot_be_dropped_and_no_source_cards_need_a_choice(
         db.add(req)
         db.commit()
         rid = req.id
+    # "Not today" on the booked job's own part: it isn't dropped, the car waits outside for the part
     r = client.post(f"/manager/approvals/{rid}/decide", json={"approve": False, "instead": "skip"}, headers=as_(NEHA))
-    assert r.status_code == 409 and "can't be skipped" in r.json()["detail"]
+    assert r.status_code == 200, r.text
+    with SessionLocal() as db:
+        from source.no_source import state
+
+        assert state(NOAH, db)["choice"] == "not_today"
     _nowhere("TOY-WP-2021")
     report_pump(client)
     ns = next(x for x in pending(client, NEHA) if x["kind"] == "no_source")
