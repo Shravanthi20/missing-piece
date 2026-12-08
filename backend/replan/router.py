@@ -162,6 +162,23 @@ def _part_words(plan: Plan, db: Session) -> str:
     return " and ".join(cats) or "part"
 
 
+_FIT_JOBS: Dict[int, set] = {}  # ro_id -> the plan jobs that waited for the part just checked in
+
+
+def _fit_bay(ro: RepairOrder, schedule: Dict[str, Any], db: Session, ids: Optional[set] = None) -> Optional[str]:
+    """The bay the part goes to: where the job that fits it is planned now (or the car's next job)."""
+    now = service._now()
+    mine = sorted((j for j in schedule.get("jobs", []) if j["ro_id"] == ro.id and j.get("bay") and not j.get("done_at")
+                   and datetime.fromisoformat(j["end"]) > now), key=lambda j: j["start"])
+    # The job that waited for this part; else the next job not under way (the one the technician is told about)
+    pick = (next((j for j in mine if ids and j.get("job_id") in ids), None)
+            or next((j for j in mine if j.get("state") != "fixed"), None) or (mine[0] if mine else None))
+    if pick:
+        return pick["bay"]
+    bay = db.query(Bay).filter(Bay.id == ro.bay_id).first() if ro.bay_id else None
+    return bay.name if bay else None
+
+
 def _part_arrived(ev: EventIn, db: Session) -> tuple:
     """The part is checked in at the store and taken to the car's bay: the job can go on now."""
     from models import Reservation, Stock
@@ -172,8 +189,9 @@ def _part_arrived(ev: EventIn, db: Session) -> tuple:
     if all(c.get("arrived_at") for c in decision.get("options", [])):
         raise HTTPException(status_code=409, detail="This part was already checked in")
     now = service._now()
-    bay = db.query(Bay).filter(Bay.id == ro.bay_id).first() if ro.bay_id else None
-    where = bay.name if bay else "the bay"
+    live = service.current(ro.store_id, db)
+    _FIT_JOBS[ro.id] = {j.get("job_id") for j in live.get("jobs", []) if j["ro_id"] == ro.id and j.get("state") == "part_coming"}
+    where = _fit_bay(ro, live, db, _FIT_JOBS[ro.id]) or "the bay"
     options = []
     for c in decision.get("options", []):
         if not c.get("arrived_at"):
@@ -318,11 +336,22 @@ def _apply_event(ev: EventIn, background: BackgroundTasks, db: Session, actor: s
                               fresh_ro=ro_id if ev.type == "part_arrived" else None)
     if ev.type == "part_arrived":
         ro = db.query(RepairOrder).filter(RepairOrder.id == ro_id).first()
-        part = _part_words(db.query(Plan).filter(Plan.id == ev.plan_id).first(), db)
-        if spots.after_part(ro, part, before, schedule, db) is None:
-            bay = db.query(Bay).filter(Bay.id == ro.bay_id).first() if ro.bay_id else None
+        plan = db.query(Plan).filter(Plan.id == ev.plan_id).first()
+        part = _part_words(plan, db)
+        # The re-plan may have moved the job that fits it: the part goes where that job is now
+        where = _fit_bay(ro, schedule, db, _FIT_JOBS.pop(ro.id, None)) or "the bay"
+        decision = dict(plan.chosen_option or {})
+        was_at = next((c.get("delivered_to") for c in decision.get("options", []) if c.get("delivered_to")), None)
+        if was_at and was_at != where:
+            decision["options"] = [{**c, "delivered_to": where} if c.get("delivered_to") == was_at else c
+                                   for c in decision.get("options", [])]
+            plan.chosen_option = decision
+            message = message.replace(f"delivered to {was_at}", f"delivered to {where}")
+            if schedule.get("changes"):
+                schedule["changes"] = [c.replace(f"delivered to {was_at}", f"delivered to {where}") for c in schedule["changes"]]
+        if spots.after_part(ro, part, before, schedule, db, bay=None if where == "the bay" else where) is None:
             _tell_tech(ro, f"{part[:1].upper()}{part[1:]} is here",
-                       f"RO #{ro.id} · {ro.customer_name}'s {ro.job_type}: delivered to {bay.name if bay else 'the bay'}. You can carry on.", db)
+                       f"RO #{ro.id} · {ro.customer_name}'s {ro.job_type}: delivered to {where}. You can carry on.", db)
     audit(db, actor, ev.type, {"ro_id": ro_id, "store_id": store_id, **ev.model_dump(exclude_none=True)}, message)
     if ev.type == "part_wrong":
         _log_return(ev, store_id, ro_id, db)

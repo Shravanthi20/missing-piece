@@ -102,8 +102,8 @@ def check(db, store_id: Optional[int] = None) -> List[str]:
         if (st.get("nudged_at") and not st.get("call_id") and waited >= timedelta(minutes=settings.APPROVAL_CALL_MINUTES)
                 and since_nudge >= timedelta(minutes=settings.APPROVAL_CALL_MINUTES - settings.APPROVAL_NUDGE_MINUTES)):
             esc = Escalation(ro_id=ro.id, store_id=ro.store_id, status="open", opened_at=now,
-                             reason=f"Call {ro.customer_name}: no OK for the {part} {settings.APPROVAL_CALL_MINUTES} minutes after we asked, "
-                                    "even after a reminder. The bay is waiting on it.")
+                             reason=f"Call {ro.customer_name}: no OK after {settings.APPROVAL_CALL_MINUTES} min and a reminder. "
+                                    f"The bay is waiting on the {part}.")
             db.add(esc)
             db.flush()
             st["call_id"] = esc.id

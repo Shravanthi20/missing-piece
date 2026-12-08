@@ -266,7 +266,7 @@ def _tell(fresh: List[PlanNotice], db: Session) -> None:
         elif o["kind"] == "added":
             body = f"{what} is yours: {o['new_bay']} at {_when(n.new_start)}."
         elif o["kind"] == "removed":
-            body = f"{what} " + (f"goes to {o['other_tech']}." if o["other_tech"] else "is off your list.")
+            body = f"{what} is off your list" + (f" · now with {o['other_tech']}." if o["other_tech"] else ".")
         else:
             body = f"{what} moved: {o['old_bay']} {_when(n.old_start)} → {o['new_bay']} {_when(n.new_start)}."
         body += f" {o['reason']}"

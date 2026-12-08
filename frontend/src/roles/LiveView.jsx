@@ -9,6 +9,7 @@ import { chime, setSound, soundOn } from "../components/sound.js";
 import { PhoneFrame } from "../components/Phone.jsx";
 import { Logo } from "../components/Art.jsx";
 import Director from "./Director.jsx";
+import { bayOpening } from "../screens/bayOpening.js";
 
 /**
  * The presenter's view: each person's app in its own frame, all live on the same backend.
@@ -769,16 +770,34 @@ export default function LiveView() {
     },
     {
       act: 1, focus: ["mgr"], who: "A no-show",
-      caption: "Emma doesn't turn up: her slot goes to the next car",
-      sub: "Jobs not started yet move up; jobs under way stay where they are.",
+      caption: "Emma doesn't turn up",
+      sub: "The plan is worked out again without her job.",
       run: async () => {
         setMgrNote(null);
         await tap("mgr", ".viewseg button", "Floor").catch(() => {});
         await wait(800);
+        const before = await api.schedule(1).catch(() => null);
+        const hers = (before?.jobs || []).find((j) => j.ro_id === EMMA_RO && j.bay_id);
         const res = await api.event({ type: "no_show", ro_id: EMMA_RO }).catch(() => null);
         await wait(2500);
-        const moved = ((await api.schedule(1)).changes || []).filter((c) => typeof c === "string").slice(0, 1)[0];
-        return res ? { sub: moved && moved.length < 110 ? moved : t("Neha marked the no-show; the floor re-plans itself, one car at a time.") } : null;
+        if (!res) return null;
+        // Say only what really happened: a job moved up into her slot, or her bay is open for a walk-in
+        const plan = await api.schedule(1);
+        const was = Object.fromEntries((before?.jobs || []).map((j) => [`${j.ro_id}-${j.job_id ?? j.label}`, j]));
+        const up = (plan.jobs || []).find((j) => {
+          const w = was[`${j.ro_id}-${j.job_id ?? j.label}`];
+          return w && j.ro_id !== EMMA_RO && new Date(j.start) < new Date(w.start);
+        });
+        if (up) return { caption: t("Emma doesn't turn up: {name}'s job moves up", { name: up.customer }), sub: t("{name} now starts at {time} in {bay}.", { name: up.customer, time: fmtTime(up.start), bay: up.bay }) };
+        const open = hers ? bayOpening(plan.jobs, hers.bay_id, new Date(plan.now).getTime()) : null;
+        if (open?.kind === "open") {
+          return {
+            caption: open.until ? t("Emma doesn't turn up: {bay} is open until {time} for a walk-in", { bay: hers.bay, time: fmtTime(open.until) })
+              : t("Emma doesn't turn up: {bay} is open for a walk-in", { bay: hers.bay }),
+            sub: t("Nothing else moves: jobs under way stay where they are."),
+          };
+        }
+        return { sub: t("Neha marked the no-show; the floor re-plans itself, one car at a time.") };
       },
       point: [["mgr", ".floor"]],
     },
@@ -851,13 +870,19 @@ export default function LiveView() {
         await until(async () => ((await carOf(NOAH_RO)).notifications || []).some((n) => n.kind === "text") || outcome === "neha", t("Noah's text"), 15000);
         ctx.noahFrom = from;
         ctx.noahAsk = outcome === "neha";
+        // The agent's re-plan may have given Noah's job to someone else: show the phone of whoever holds it now
+        const now = (await holderOf(NOAH_RO)) || holder;
+        if (now !== holder) {
+          ctx.noahTech = now;
+          setTech(now);
+        }
         if (outcome === "neha") {
           setMgr(NEHA);
           await findSoon("mgr", "article.areq", "Noah");
-          return { sub: `${phoneOf(holder)} ${t("Getting the pads makes him late, so Neha decides.")}`, callout: ["mgr", "article.areq"] };
+          return { sub: `${phoneOf(ctx.noahTech)} ${t("Getting the pads makes him late, so Neha decides.")}`, callout: ["mgr", "article.areq"] };
         }
         return {
-          sub: `${phoneOf(holder)} ${from
+          sub: `${phoneOf(ctx.noahTech)} ${from
             ? t("{from} sends pads by {at}: on time, so the agent approved alone.", { from, at })
             : t("Still on time, so the agent approved alone and texted him.")}`,
         };
@@ -941,8 +966,8 @@ export default function LiveView() {
     },
     {
       act: 2, focus: ["tech", "mgr"], who: "Arrives damaged",
-      caption: "Arrives damaged: caught before fitting, Store C sends another set",
-      sub: "No bay time lost on a bad part. Noah stays on promise.",
+      caption: "Noah's brake pads arrive: checked before fitting",
+      sub: "",
       run: async (ctx) => {
         setMgrNote(null);
         const texted = await count(NOAH_RO, "customer_texted");
@@ -1004,6 +1029,10 @@ export default function LiveView() {
         mark(null);
         await skipToArrival(ctx.aarav);
         await until(async () => (await count(ctx.aarav, "part_arrived")) >= 1, t("Aarav's alternator"));
+        // Noah's new set falls due while Aarav's job runs: check it in at its own time, not when the clock next jumps
+        const pads = (await api.sourcing(1)).find((i) => i.stall?.ro_id === NOAH_RO && i.plan_id && !i.held && i.arrives_at && !i.chosen.every((c) => c.arrived_at));
+        const aaravEnd = Math.max(0, ...((await api.schedule(1)).jobs || []).filter((j) => j.ro_id === ctx.aarav).map((j) => new Date(j.end).getTime()));
+        if (pads && new Date(pads.arrives_at).getTime() < aaravEnd) await skipToArrival(NOAH_RO);
         await finishJob(ctx.aarav, AARAV.name, async () => ["completed", "ready"].includes((await roOf(ctx.aarav)).status) || !!(await roOf(ctx.aarav)).ready_at);
         await api.handedOver(NEHA, ctx.aarav).catch(() => {});
         const ro = await roOf(ctx.aarav);
@@ -1121,12 +1150,19 @@ export default function LiveView() {
       run: async () => {
         setMgrNote(null);
         setCallout(null);
+        // Later in the day: the pump comes hours after nobody had one, never in the same minute
+        const now = await shopNow();
+        const evening = new Date(now);
+        evening.setHours(17, 30, 0, 0);
+        await api.advanceClock(Math.max(30, Math.ceil((evening.getTime() - now) / 60000))).catch(() => {});
         setMgr(NEHA);
         setCust(OLIVIA_RO);
         await showTab("today");
         await point("mgr", ".awaited-list li", "Olivia");
         await wait(2500);
-        await tapIn("mgr", ".awaited-list li", "Olivia", ".awaited-actions button").catch(() => api.managerPartHere(OLIVIA_RO));
+        // The tap missed (or the pump is already marked here): Neha's own call, as Neha; "already here" is fine
+        await tapIn("mgr", ".awaited-list li", "Olivia", ".awaited-actions button")
+          .catch(() => api.asUser(NEHA, "/manager/part-here", { ro_id: OLIVIA_RO }).catch(() => {}));
         const rb = await until(async () => {
           const r = (await carOf(OLIVIA_RO)).rebook;
           return r?.slots?.length ? r : null;
@@ -1487,6 +1523,9 @@ export default function LiveView() {
   const pressReal = (e) => {
     const hit = e.target.closest(TAPPABLE);
     if (!hit || !callout) return;
+    // Only a step that waits for a choice takes taps: a callout that just shows a card (Olivia's pump on the
+    // Awaited list at step 22) must never press its buttons ("Part is here") by accident
+    if (!steps[nav.current.i]?.choice) return;
     const copies = [...e.currentTarget.querySelectorAll(TAPPABLE)];
     const el = find(callout.pane, callout.selector, callout.text);
     if (!el) return;

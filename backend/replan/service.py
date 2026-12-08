@@ -144,6 +144,7 @@ TOLD_RE = re.compile(r"ready (tomorrow )?at (\d{1,2}:\d{2} [AP]M)|won't be ready
 
 
 ANY_TIME_RE = re.compile(r"(\d{1,2}:\d{2}\s?[AaPp]\.?[Mm]\.?)")
+NEWS_BY_WORDS = ("update you by", "hear from us by", "hear back by", "call you by")
 OLD_TIME_WORDS = ("instead of", "not ", "was ", "from ", "originally", "promised", "than the", "rather than")
 
 
@@ -178,6 +179,8 @@ def _read_time(text: str) -> Optional[str]:
         before = text[max(0, m.start() - 20):m.start()].lower()
         if any(w in before for w in OLD_TIME_WORDS):
             continue
+        if any(w in text[max(0, m.start() - 40):m.start()].lower() for w in NEWS_BY_WORDS):
+            continue  # "we'll update you by 12:00 PM" is when she hears next, never a ready time
         t = re.sub(r"\s|\.", "", m.group(1)).upper()
         t = t[:-2] + " " + t[-2:]
         return ("tomorrow " if "tomorrow" in before else "") + t

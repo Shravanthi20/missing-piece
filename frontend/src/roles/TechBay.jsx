@@ -220,7 +220,7 @@ export function noticeText(n, { t, part, job: jobName }, jobs = []) {
       ? t("Yours now: {bay} at {time} · was with {name}", { bay: n.new_bay, time: fmtTime(n.new_start), name: n.other_tech })
       : t("Yours now: {bay} at {time}", { bay: n.new_bay, time: fmtTime(n.new_start) });
   } else {
-    change = n.other_tech ? t("{name} does it now, not you", { name: n.other_tech }) : t("Taken off your list");
+    change = n.other_tech ? t("Off your list · now with {name}", { name: n.other_tech }) : t("Off your list");
   }
   const still = n.kind === "removed" && n.job_idx ? jobs.find((j) => j.ro_id === n.ro_id) : null;
   const keep = still ? t("You still do the {job} on this car.", { job: jobName(still.job_type).toLowerCase() }) : null;

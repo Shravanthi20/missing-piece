@@ -260,6 +260,13 @@ function EventsRow({ plan, onTheWay, onEvent, busy, notify, storeId = 1 }) {
     (ros || []).forEach((r) => seen.has(r.vin) || seen.set(r.vin, r.vehicle_label));
     return [...seen.entries()];
   }, [ros]);
+  // The floor's "Walk-in" button on an open bay: bring this walk-in card into view
+  const walkRef = useRef(null);
+  useEffect(() => {
+    const show = () => walkRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    window.addEventListener("mp:walk-in", show);
+    return () => window.removeEventListener("mp:walk-in", show);
+  }, []);
   const [noShow, setNoShow] = useState("");
   const [walk, setWalk] = useState(0);
   const [vin, setVin] = useState("");
@@ -308,7 +315,7 @@ function EventsRow({ plan, onTheWay, onEvent, busy, notify, storeId = 1 }) {
           </button>
         </div>
 
-        <div className="event-card spot">
+        <div className="event-card spot" ref={walkRef}>
           <span className="event-icon">
             <Icon.Car width={16} height={16} />
           </span>

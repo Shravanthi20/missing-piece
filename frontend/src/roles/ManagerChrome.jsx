@@ -10,6 +10,13 @@ import { chime } from "../components/sound.js";
 import { LangSwitch, useT } from "./i18n.jsx";
 import { actionLabel } from "../actions.js";
 
+/** "Call Sarah: no OK after 30 min and a reminder. The bay is waiting on the water pump." -> title and body. */
+export const callTask = (reason = "") => {
+  if (!/^Call [^:]+:/.test(reason)) return null;
+  const cut = reason.indexOf(". ");
+  return cut > 0 ? { title: reason.slice(0, cut), body: reason.slice(cut + 2) } : { title: reason.replace(/\.$/, ""), body: "" };
+};
+
 /**
  * The manager's window frame: a slim icon rail, a store switcher, a bell with what happened, and
  * toasts that slide in when something changes. Every item comes from the backend: a new request,
@@ -266,7 +273,12 @@ export function useFeed(user, inboxQ, custQ) {
     const esc = custQ.data.filter((c) => c.escalation);
     add(diff("esc", esc.map((c) => `${c.ro_id}-${c.escalation.id}`), (k) => {
       const c = esc.find((x) => `${x.ro_id}-${x.escalation.id}` === k);
-      return { tone: "bad", title: t("{name} wants to talk to a person", { name: c.customer }), body: c.escalation.reason, go: "customers", ro: c.ro_id };
+      // A call task the agent opened ("Call Sarah: no OK after 30 min and a reminder. ...") is titled by its own first line;
+      // only a customer who asked for a person "wants to talk to a person"
+      const task = callTask(c.escalation.reason);
+      return task
+        ? { tone: "bad", title: task.title, body: task.body, go: "customers", ro: c.ro_id }
+        : { tone: "bad", title: t("{name} wants to talk to a person", { name: c.customer }), body: c.escalation.reason, go: "customers", ro: c.ro_id };
     }));
   }, [custQ.data]); // eslint-disable-line react-hooks/exhaustive-deps
 

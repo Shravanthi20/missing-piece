@@ -776,7 +776,8 @@ function JobCard({ job, onReport, onProblem, onHere, onHandOver, onHistory, onFi
       <div className="tjob-head">
         <span className="tjob-bay">RO #{job.ro_id} · {job.bay}</span>
         <span className="tjob-time">
-          <Icon.Clock width={14} height={14} /> {job.delayed ? t("Now") : t("Due")} {fmtTime(job.pickup_at)}
+          <Icon.Clock width={14} height={14} /> {job.done_by_plan ? t("Planned to end {time} · tap Job done", { time: fmtTime(job.pickup_at) })
+            : <>{job.delayed ? t("Now") : t("Due")} {fmtTime(job.pickup_at)}</>}
           {job.delayed && <s>{fmtTime(job.promised_at)}</s>}
         </span>
       </div>

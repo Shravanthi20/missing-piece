@@ -35,6 +35,18 @@ def part_name(part_no: str, db: Session) -> str:
     return p.category if p else part_no
 
 
+def done_by_plan(ro: RepairOrder, schedule: Optional[Dict[str, Any]], now: datetime) -> bool:
+    """Every job of this car has reached its planned end on the shop clock (nobody tapped Done yet, e.g. after the
+    clock skipped ahead), and nothing still holds it up: it counts as finished, never as late."""
+    if not schedule or ro.status not in ("scheduled", "in_progress"):
+        return False
+    held = ({w["ro_id"] for w in schedule.get("waiting", [])} | {u["ro_id"] for u in schedule.get("unscheduled", [])}
+            | {t["ro_id"] for t in schedule.get("tomorrow", [])})
+    mine = [j for j in schedule.get("jobs", []) if j["ro_id"] == ro.id]
+    return (bool(mine) and ro.id not in held and all(j.get("state") != "part_coming" for j in mine)
+            and all(j.get("done_at") or datetime.fromisoformat(j["end"]) <= now for j in mine))
+
+
 def ro_card(ro: RepairOrder, db: Session) -> Dict[str, Any]:
     bay = db.query(Bay).filter(Bay.id == ro.bay_id).first() if ro.bay_id else None
     tech = db.query(Technician).filter(Technician.id == ro.tech_id).first() if ro.tech_id else None
@@ -43,7 +55,8 @@ def ro_card(ro: RepairOrder, db: Session) -> Dict[str, Any]:
     planned = (live.schedule.get("pickups", {}).get(str(ro.id)) if live else None) or None
     pickup = planned
     shown = planned or _iso(ro.promised_at)
-    if shown and ro.status != "completed":
+    finished = done_by_plan(ro, live.schedule if live else None, clock.now())
+    if shown and ro.status != "completed" and not finished:
         now = clock.now()
         if datetime.fromisoformat(shown).replace(tzinfo=None) < now:
             pickup = now.replace(second=0, microsecond=0).isoformat()  # never a ready time that has already gone by
@@ -63,6 +76,7 @@ def ro_card(ro: RepairOrder, db: Session) -> Dict[str, Any]:
         "delayed": bool(pickup and ro.promised_at and datetime.fromisoformat(pickup) > ro.promised_at),
         "scheduled_date": ro.scheduled_date.isoformat(),
         "deferred": _deferred(ro, db), "skipped": _skipped(ro, db),
+        "done_by_plan": finished,
     }
 
 
@@ -454,14 +468,14 @@ def _car_state(ro: RepairOrder, card: Dict[str, Any], store_id: int, db: Session
     stage = part_states(ro, db)["stage"]
     needs_ok = db.query(ApprovalRequest).filter(ApprovalRequest.ro_id == ro.id, ApprovalRequest.status == "pending",
                                                 ApprovalRequest.store_id == store_id).first() is not None
-    ready = ro.status == "completed"
+    ready = ro.status == "completed" or bool(card.get("done_by_plan"))  # its planned end has passed: finished, not late
     flags = {
         "needs_ok": needs_ok,
         "waiting_customer": stage == "waiting_customer" and not ready,
         "waiting_part": stage in ("finding", "waiting_approval", "no_source", "coming") and not ready,
         "late": bool(card["delayed"]) and not ready,
         "in_service": ro.status in ("in_progress", "stalled") and not ready,
-        "booked": ro.status == "scheduled",
+        "booked": ro.status == "scheduled" and not ready,
         "ready": ready,
     }
     return {"state": next(s for s in STATES if flags[s]) if any(flags.values()) else "booked",

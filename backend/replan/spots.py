@@ -25,6 +25,7 @@ import json
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 import clock
@@ -324,14 +325,24 @@ def move_out(mv: CarMove, db: Session) -> Dict[str, Any]:
             "done_at": mv.done_at.isoformat() if mv.done_at else None}
 
 
+def _current(rows: List[CarMove], db: Session) -> List[CarMove]:
+    """The moves still worth doing: the newest for each car (even if a newer one went to another technician),
+    and none for a car whose work is finished (it's ready for pickup: nothing to move)."""
+    ros = {mv.ro_id for mv in rows}
+    if not ros:
+        return []
+    newest = {ro: mid for ro, mid in db.query(CarMove.ro_id, func.max(CarMove.id)).filter(CarMove.ro_id.in_(ros))
+              .group_by(CarMove.ro_id).all()}
+    finished = {r.id for r in db.query(RepairOrder).filter(RepairOrder.id.in_(ros), RepairOrder.status == "completed").all()}
+    return [mv for mv in rows if mv.id == newest.get(mv.ro_id) and mv.ro_id not in finished]
+
+
 def for_tech(tech_id: int, db: Session) -> List[Dict[str, Any]]:
-    """Moves still to do for this technician's cars, oldest first; a newer move of the same car replaces an older one."""
+    """Moves still to do for this technician's cars, oldest first; a newer move of the same car replaces an older one,
+    and a car whose job is finished has nothing left to move."""
     rows = (db.query(CarMove).filter(CarMove.tech_id == tech_id, CarMove.done_at.is_(None))
             .order_by(CarMove.id).all())
-    last: Dict[int, CarMove] = {}
-    for mv in rows:
-        last[mv.ro_id] = mv
-    return [move_out(mv, db) for mv in sorted(last.values(), key=lambda m: m.id)]
+    return [move_out(mv, db) for mv in _current(rows, db)]
 
 
 def mark_done(tech_id: int, ids: Optional[List[int]], db: Session) -> int:
@@ -349,7 +360,7 @@ def mark_done(tech_id: int, ids: Optional[List[int]], db: Session) -> int:
 
 def for_store(store_id: int, db: Session) -> List[Dict[str, Any]]:
     """Moves nobody has marked done yet, for the manager."""
-    rows = db.query(CarMove).filter(CarMove.store_id == store_id, CarMove.done_at.is_(None)).order_by(CarMove.id).all()
+    rows = _current(db.query(CarMove).filter(CarMove.store_id == store_id, CarMove.done_at.is_(None)).order_by(CarMove.id).all(), db)
     names = {t.id: t.name for t in db.query(Technician).filter(Technician.store_id == store_id).all()}
     return [{**move_out(mv, db), "tech": names.get(mv.tech_id)} for mv in rows]
 
@@ -403,7 +414,8 @@ def summary(ro: RepairOrder, db: Session) -> str:
     return " ".join(bits)
 
 
-def after_part(ro: RepairOrder, what: str, before: Dict[str, Any], schedule: Dict[str, Any], db: Session) -> Optional[str]:
+def after_part(ro: RepairOrder, what: str, before: Dict[str, Any], schedule: Dict[str, Any], db: Session,
+               bay: Optional[str] = None) -> Optional[str]:
     """
     The part is here and the day was re-planned to start the job as soon as anyone can. The technician who
     had the car carries on if they're the one free soonest: they're told which bay. Otherwise the job goes to
@@ -423,28 +435,29 @@ def after_part(ro: RepairOrder, what: str, before: Dict[str, Any], schedule: Dic
     now_tech = nxt["tech_id"]
     names = {t.id: t.name for t in db.query(Technician).filter(Technician.store_id == ro.store_id).all()}
     start = _t(_dt(nxt["start"]))
+    place = bay or nxt["bay"]  # the bay the part was delivered to: the same one in every message
     is_ = "are" if what.endswith("s") or " and " in what else "is"
     if was is None or was == now_tech:
         line = (f"The {what} {is_} here: {names.get(now_tech, 'the technician')} carries on with "
-                f"{ro.customer_name}'s {nxt['label'].lower()} in {nxt['bay']} at {start}.")
+                f"{ro.customer_name}'s {nxt['label'].lower()} in {place} at {start}.")
         audit(db, AGENT, "part_here_carry_on", {"ro_id": ro.id, "store_id": ro.store_id, "tech_id": now_tech}, line)
         u = _tech_user(now_tech, db)
         if u:
-            push.notify(u.id, f"{what[:1].upper()}{what[1:]} {is_} here", f"{ro.customer_name}'s car goes to {nxt['bay']}: start at {start}.",
+            push.notify(u.id, f"{what[:1].upper()}{what[1:]} {is_} here", f"{ro.customer_name}'s car goes to {place}: start at {start}.",
                         url=f"/#/tech/{u.id}", tag=f"part-{ro.id}", db=db)
         return line
     story = summary(ro, db)
     db.add(JobHandover(ro_id=ro.id, store_id=ro.store_id, from_tech_id=was, to_tech_id=now_tech, reason="part_arrived",
                        note=story[:1000], scope="one", created_at=clock.now()))
     line = (f"The {what} {is_} here and {names.get(was, 'the technician')} is busy, so {names.get(now_tech, 'another technician')} "
-            f"starts {ro.customer_name}'s {nxt['label'].lower()} in {nxt['bay']} at {start}, with the car's story so far.")
+            f"starts {ro.customer_name}'s {nxt['label'].lower()} in {place} at {start}, with the car's story so far.")
     audit(db, AGENT, "job_dropped", {"ro_id": ro.id, "store_id": ro.store_id, "from_tech": was, "to_tech": now_tech,
                                      "reason": "part_arrived", "note": "", "scope": "one"}, line)
     drop_for([ro.id], db)  # the hand-over tells the new technician; no second notice
     u = _tech_user(now_tech, db)
     if u:
         push.notify(u.id, f"New job: {ro.customer_name}'s {nxt['label'].lower()}",
-                    f"The {what} {is_} here and {names.get(was, 'the technician')} is busy. {nxt['bay']} at {start}. {story}"[:400],
+                    f"The {what} {is_} here and {names.get(was, 'the technician')} is busy. {place} at {start}. {story}"[:400],
                     url=f"/#/tech/{u.id}", tag=f"handover-{ro.id}", db=db)
     old = _tech_user(was, db)
     if old:

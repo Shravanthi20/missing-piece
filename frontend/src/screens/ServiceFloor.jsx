@@ -6,6 +6,7 @@ import { Icon } from "../components/Icons.jsx";
 import { AllInPlace, PartIcon, Piece, TopCar } from "../components/Art.jsx";
 import { chime } from "../components/sound.js";
 import { useT } from "../roles/i18n.jsx";
+import { bayOpening, bayWords } from "./bayOpening.js";
 
 /**
  * The service floor: every car where it really is, drawn from the plan and the shop clock.
@@ -69,6 +70,9 @@ export function placeCars(plan, cars, now) {
       inBay.add(s.bay_id);
     } else if (s.where === "waiting_area" && (!p || p.zone === "queue") && s.state !== "no_bay") {
       out[ro] = { ...(p || {}), zone: "waiting", order: Infinity, why: `out_${s.state}` };
+    } else if (s.where === "waiting_area" && p?.zone === "queue" && (info[ro]?.flags?.includes("waiting_part") || p.job?.state === "part_coming")) {
+      // Rolled out of its bay to make room while its part is still coming: it waits outside, in the part lane
+      out[ro] = { ...p, zone: "waiting", order: at(p.job?.part_arrives_at) || p.order };
     }
   });
   return out;
@@ -145,6 +149,31 @@ function FloorCar({ car, big = false, now, onOpen, snap, fresh, sub, present }) 
       {big ? <PromiseRing car={car} now={now} /> : car.tech && <span className="fcar-tech">{initials(car.tech)}</span>}
       {snap && <span className="fcar-flash">{t("Ready to fit")}</span>}
     </motion.button>
+  );
+}
+
+/** An empty bay: the car due in within the hour, faded and pulling in, or open for a walk-in. Never a bare "Free". */
+function BayOpen({ bay, jobs, now, narrow, onOpen }) {
+  const { t, job } = useT();
+  const o = bayOpening(jobs, bay.id, now);
+  const words = bayWords(o, { t, fmt: fmtTime, jobName: job }, narrow);
+  if (o.kind === "next") {
+    return (
+      <button className="fbay-next" onClick={() => onOpen(String(o.job.ro_id))} title={words.main}>
+        {!narrow && <TopCar vehicle={o.job.vehicle || ""} width={44} />}
+        <span className="fbay-next-text">
+          <strong>{words.main}</strong>
+          <small className="fbay-count">{words.sub}</small>
+        </span>
+      </button>
+    );
+  }
+  const walkIn = () => window.dispatchEvent(new CustomEvent("mp:walk-in", { detail: { bay: bay.name } }));
+  return (
+    <span className="fbay-open">
+      <span>{words.main}</span>
+      <button className="btn btn-secondary btn-sm" onClick={walkIn}>{t("Walk-in")}</button>
+    </span>
   );
 }
 
@@ -300,12 +329,14 @@ export default function ServiceFloor({ plan, liveNow, alerts = [], onText, onOpe
       const where = (p) => (p.zone === "ready" ? t("Ready for pickup") : p.zone === "waiting" ? t("Waiting on part") : bayName[p.bay] || "");
       let text = "";
       if (was && now) {
-        text = `${name}: ${where(was)} → ${where(now)}`;
+        // Never "Bay 4 → Bay 4": the same place is a car pulling in from its queue, or no move to tell
+        text = where(was) !== where(now) ? `${name}: ${where(was)} → ${where(now)}`
+          : now.zone === "bay" && was.zone !== "bay" ? t("{name} pulls into {bay}", { name, bay: where(now) }) : "";
         if (now.zone === "ready") text = t("{name}'s car is done: ready for pickup", { name });
         else if (was.zone === "waiting") text = t("{name}: the part is here, ready to fit in {bay}", { name, bay: bayName[now.bay] || "" });
         else if (now.zone === "waiting") text = t("{name}: waiting on a part", { name });
         if (before.pickup && pickup && before.pickup !== pickup && now.zone !== "ready")
-          text += ` · ${t("ready {time} (was {was})", { time: fmtTime(pickup), was: fmtTime(before.pickup) })}`;
+          text = `${text || name} · ${t("ready {time} (was {was})", { time: fmtTime(pickup), was: fmtTime(before.pickup) })}`;
         if (was.zone !== now.zone || was.bay !== now.bay)
           setGhosts((g) => [...g, { id: `${next}-${Date.now()}`, ro: next, place: was, name, big: was.zone === "bay" }]);
       } else if (now) {
@@ -436,7 +467,7 @@ export default function ServiceFloor({ plan, liveNow, alerts = [], onText, onOpe
                             {here && <FloorCar key={here} car={carOf(here)} big snap={snaps[here]} fresh={fresh(here)} {...common} />}
                           </AnimatePresence>
                           {ghostsIn("bay", b.id).map((g) => <Ghost key={g.id} ghost={g} />)}
-                          {!here && !ghostsIn("bay", b.id).length && <span className="fbay-free">{t("Free")}</span>}
+                          {!here && !ghostsIn("bay", b.id).length && <BayOpen bay={b} jobs={plan.jobs} now={liveNow} narrow={narrow} onOpen={setOpen} />}
                         </div>
                         <div className="fbay-queue">
                           <AnimatePresence custom={present}>

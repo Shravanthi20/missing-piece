@@ -151,6 +151,26 @@ def test_a_move_out_is_told_to_the_technician_and_the_manager_with_the_reason():
         assert spots.mark_done(noah.tech_id, [mine[0]["id"]], db) == 1 and spots.for_tech(noah.tech_id, db) == []
 
 
+def test_a_move_card_closes_when_the_car_is_finished_or_a_newer_move_replaces_it():
+    with SessionLocal() as db:
+        add = lambda ro, tech, frm, to: db.add(CarMove(store_id=1, ro_id=ro, tech_id=tech, from_bay=frm, to_bay=to, reason="r",
+                                                         created_at=at(11)))
+        add(NOAH, RAVI_T, "Bay 1", "Bay 2")
+        add(SARAH, RAVI_T, "Bay 3", None)
+        db.flush()
+        assert sorted(m["ro_id"] for m in spots.for_tech(RAVI_T, db)) == [SARAH, NOAH]
+        # A newer move of Noah's car went to Carlos: Ravi's older card closes, Carlos has the new one
+        add(NOAH, CARLOS_T, "Bay 2", "Bay 4")
+        db.flush()
+        assert [m["ro_id"] for m in spots.for_tech(RAVI_T, db)] == [SARAH]
+        assert [(m["ro_id"], m["to_bay"]) for m in spots.for_tech(CARLOS_T, db)] == [(NOAH, "Bay 4")]
+        # Sarah's car is finished: nothing left to move, for her technician or the manager
+        db.query(RepairOrder).filter(RepairOrder.id == SARAH).first().status = "completed"
+        db.flush()
+        assert spots.for_tech(RAVI_T, db) == []
+        assert [m["ro_id"] for m in spots.for_store(1, db)] == [NOAH]
+
+
 def test_the_schedule_says_where_each_car_is(client):
     s = client.get("/schedule?store_id=1").json()
     assert s["spots"] and all(v["where"] in ("bay", "waiting_area") for v in s["spots"].values())

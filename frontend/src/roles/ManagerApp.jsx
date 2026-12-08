@@ -420,7 +420,13 @@ function quietLine(plan, t, pending = 0) {
   const risk = lasts.find((j) => j.late_minutes > 0);
   const next = lasts.find((j) => new Date(j.pickup_at).getTime() >= now);
   const calm = !pending && !(plan.waiting || []).length && !(plan.unscheduled || []).length && !risk;
-  const parts = [calm ? t("Nothing needs you right now") : head, t("{n} of {m} bays working", { n: working.size, m: plan.bays.length })];
+  // No bay working: say what's coming into them, not "0 of 4 bays working" (it reads as idle bays)
+  const upcoming = plan.jobs.filter((j) => j.bay_id && !j.done_at && new Date(j.start).getTime() >= now)
+    .sort((a, b) => new Date(a.start) - new Date(b.start))[0];
+  const bays = working.size ? t("{n} of {m} bays working", { n: working.size, m: plan.bays.length })
+    : upcoming ? t("{m} bays open · next: {name} {time}", { m: plan.bays.length, name: upcoming.customer, time: fmtTime(upcoming.start) })
+      : t("{m} bays open", { m: plan.bays.length });
+  const parts = [calm ? t("Nothing needs you right now") : head, bays];
   if (risk) parts.push(t("next risk: {name} {time}, promised {promised}", { name: risk.customer, time: fmtTime(risk.pickup_at), promised: fmtTime(risk.promised_at) }));
   else if (next) parts.push(t("next out: {name} {time}", { name: next.customer, time: fmtTime(next.pickup_at) }));
   return parts.join(" · ");
@@ -1393,7 +1399,7 @@ function Customers({ custQ, notify, openRo, now = Date.now() }) {
                           <span className="cust-who">
                             <strong>
                               {c.customer}
-                              {c.escalation && <span className="dot-bad" title={t("Wants a person")} />}
+                              {c.escalation && <span className="dot-bad" title={/^Call [^:]+:/.test(c.escalation.reason || "") ? c.escalation.reason : t("Wants a person")} />}
                             </strong>
                             <small>
                               <CarSilhouette vehicle={c.vehicle} width={30} />

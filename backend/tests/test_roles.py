@@ -619,6 +619,33 @@ def test_a_checked_in_part_is_delivered_to_the_bay_and_the_technician_sees_it(cl
     assert client.post("/events", json={"type": "part_arrived", "plan_id": item["plan_id"]}).status_code == 409
 
 
+def test_the_delivered_to_bay_is_the_same_in_the_toast_the_phone_and_the_log(client):
+    item = _noah_on_the_way(client)
+    msg = client.post("/events", json={"type": "part_arrived", "plan_id": item["plan_id"]}).json()["message"]
+    bay = re.search(r"delivered to (Bay \d+)", msg).group(1)
+    techs = [RAVI] + [u for u in (102, 103, 104) if u != RAVI]
+    cards = [j for u in techs for j in client.get("/tech/jobs", headers=as_(u)).json() if j["ro_id"] == NOAH]
+    pads = [p for j in cards for p in j["parts"] if p["state"] == "delivered"]
+    assert pads and all(p["delivered_to"] == bay for p in pads)
+    lines = [e["reason"] for e in client.get(f"/audit?ro_id={NOAH}").json()
+             if e["action"] in ("part_here_carry_on", "job_dropped", "part_arrived")]
+    assert lines and all(re.findall(r"Bay \d+", ln) in ([], [bay]) or bay in ln for ln in lines)
+    for ln in lines:
+        assert set(re.findall(r"(?:in|to) (Bay \d+)", ln)) <= {bay}, ln
+
+
+def test_a_job_past_its_planned_end_counts_as_finished_not_late(client):
+    try:
+        client.get("/schedule?store_id=1")
+        # The clock skips to 2 PM; nobody tapped Done on David's 10:30-11:30 oil change
+        assert client.post("/demo/advance", json={"minutes": 225}).status_code == 200
+        david = next(c for c in client.get("/manager/customers", headers=as_(NEHA)).json() if c["ro_id"] == DAVID)
+        assert david["done_by_plan"] and not david["delayed"] and "late" not in david["flags"]
+        assert david["state"] == "ready" and not david["pickup_at"].startswith("2026-12-08T14:")
+    finally:
+        clock.set_offset(0)
+
+
 def test_a_damaged_part_is_written_off_and_the_agent_finds_another_source(client):
     item = _noah_on_the_way(client)
     first = item["chosen"][0]
@@ -672,7 +699,9 @@ def _chase_sarah(client):
     assert not any("a quick reminder" in e["reason"] for e in log[1:])
     assert client.post("/demo/advance", json={"minutes": 15}).json()["reminders"] == [f"call task {SARAH}"]
     custs = client.get("/manager/customers", headers=as_(NEHA)).json()
-    assert next(c for c in custs if c["ro_id"] == SARAH)["escalation"]
+    esc = next(c for c in custs if c["ro_id"] == SARAH)["escalation"]
+    # A call task, not "Sarah wants to talk to a person": she never asked
+    assert esc["reason"].startswith("Call Sarah: no OK after 30 min and a reminder.") and "water pump" in esc["reason"]
     client.post("/me/approve-repair", headers=as_(SARAH))  # she says yes: the call task closes
     with SessionLocal() as db:
         from models import Escalation

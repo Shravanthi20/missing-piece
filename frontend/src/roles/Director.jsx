@@ -52,6 +52,12 @@ export default function Director({ running, onPlay, onStop, notify, onClock, onH
   const [busy, setBusy] = useState(false);
   const [walk, setWalk] = useState(0);
   const [vin, setVin] = useState("");
+  const [forBay, setForBay] = useState(null); // the open bay the floor's Walk-in button came from
+  useEffect(() => {
+    const show = (e) => { setForBay(e.detail?.bay || null); setOpen("walkin"); };
+    window.addEventListener("mp:walk-in", show);
+    return () => window.removeEventListener("mp:walk-in", show);
+  }, []);
   const planQ = usePolling(() => api.schedule(STORE), open ? 3000 : 8000);
   const wayQ = usePolling(() => api.sourcing(STORE), open ? 3000 : 8000);
   const rosQ = usePolling(() => api.repairOrders(STORE), 30000);
@@ -182,7 +188,7 @@ export default function Director({ running, onPlay, onStop, notify, onClock, onH
             : nothing}
         </Pop>
         <Pop id="walkin" label={t("Walk-in")} icon={<Icon.Car width={14} height={14} />} {...pp}>
-          <span className="dir-menu-title">{t("A walk-in arrived")}</span>
+          <span className="dir-menu-title">{t("A walk-in arrived")}{forBay && open === "walkin" ? ` · ${t("{bay} is open", { bay: forBay })}` : ""}</span>
           <div className="dir-form">
             <select className="field" value={walk} onChange={(e) => setWalk(Number(e.target.value))} aria-label={t("Job")}>
               {WALK_IN_JOBS.map((w, i) => (

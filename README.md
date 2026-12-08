@@ -1056,7 +1056,7 @@ missing-piece/
 | **Front door**: animated landing page, How to Use with 27 walkthroughs | Done |
 | **Where cars stand**: bay holds and roll-outs, "Not today", awaited parts, daily reminders to every store | Done, 12 tests |
 | **After the part is found**: booking a car at home back in, parts nobody comes back for, supplier reliability, rush delivery | Done, 15 tests |
-| **Presenting**: 30-step walkthrough in four acts with live choices, held shop clock, preflight, end card from the event log, saved Sarvam answers, end-to-end browser test | Done, passes 3 runs in a row |
+| **Presenting**: 30-step walkthrough in four acts with live choices, held shop clock, preflight, end card from the event log, saved Sarvam answers, end-to-end browser test | Done |
 
 ## Limits
 

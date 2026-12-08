@@ -108,6 +108,23 @@ def test_a_plan_change_compares_with_the_last_plan_the_technician_saw(client):
         assert out(fresh[0], db)["kind"] == "moved"
 
 
+def test_the_old_technician_hears_off_your_list_now_with_the_new_one(client, monkeypatch):
+    from workflow import push
+    from workflow.notices import out, record
+
+    sent = []
+    monkeypatch.setattr(push, "notify", lambda uid, title, body, **kw: sent.append(body))
+    with SessionLocal() as db:
+        # Moved from Ravi (tech 1) to Maya (tech 2): Ravi's phone says it's off his list and who has it now
+        gone = record(1, {"jobs": [_job("Bay 2", at(12), 2, "Bay 1", at(11), 1)]}, "Ravi was busy", db)
+        ravi = out(next(n for n in gone if n.tech_id == 1), db)
+        maya = out(next(n for n in gone if n.tech_id == 2), db)
+        assert ravi["kind"] == "removed" and ravi["other_tech"] == maya["tech"]
+        assert maya["kind"] == "added" and maya["other_tech"] == ravi["tech"]  # "Yours now ... was with Ravi" is Maya's, never Ravi's
+        assert any(f"is off your list · now with {maya['tech']}." in b for b in sent)
+        assert not any("goes to" in b for b in sent)
+
+
 def test_a_job_taken_away_then_given_back_says_back_to_you(client):
     from workflow.notices import out, record
 
