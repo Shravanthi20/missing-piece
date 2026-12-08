@@ -375,7 +375,7 @@ export default function LiveView() {
     // Act 1: Sarah, the hero
     {
       act: 0, focus: ["all"], who: "Store A opens",
-      caption: "Morning at Store A: every bay is working",
+      caption: "Morning at Store A: the day's jobs are under way",
       sub: "Ravi (technician), Neha (manager), Sarah (customer): one backend, every screen live.",
       run: async () => {
         setCallout(null);
@@ -430,7 +430,7 @@ export default function LiveView() {
     {
       act: 0, focus: ["mgr"], who: "Bay 3 is flagged",
       caption: "Bay 3 is flagged: no water pump on the shelf",
-      sub: "Her brake pads and rotors are set aside for her. The idle cost on Bay 3 is now being counted.",
+      sub: "Her brake pads and rotors are set aside for her, and the agent starts looking for a pump.",
       run: async () => {
         await showTab("today");
         await tap("mgr", ".viewseg button", "Dispatch").catch(() => {});
@@ -727,7 +727,7 @@ export default function LiveView() {
         }
         const rush = opts.find((o) => o.rush);
         const plain = rush && opts.find((o) => !o.rush && o.source === rush.source.replace(" (rush)", ""));
-        if (!rush) return { sub: t("{n} sources ranked by what the delay really costs.", { n: opts.length }) };
+        if (!rush) return { caption: t("No alternator here: every source is ranked by what the wait costs"), sub: t("{n} sources ranked by what the delay really costs.", { n: opts.length }) };
         const sooner = plain?.arrives_at && rush.arrives_at ? Math.round((new Date(plain.arrives_at) - new Date(rush.arrives_at)) / 36e5) : null;
         return {
           sub: sooner
@@ -747,6 +747,8 @@ export default function LiveView() {
         const top = opts[0];
         const late = shaky ? shaky.reliability_note.split(",")[0] : "";
         return {
+          caption: shaky ? t("{source} is often late, so the agent adds an hour", { source: firstName(shaky.source).replace(" (rush)", "") })
+            : t("The agent picks the source that keeps Aarav's time"),
           sub: [shaky ? t("{source}: {note}.", { source: firstName(shaky.source).replace(" (rush)", ""), note: late }) : "",
                 top ? t("{source} ranks first.", { source: firstName(top.source) }) : ""].filter(Boolean).join(" "),
         };
@@ -1059,7 +1061,7 @@ export default function LiveView() {
         await showTab("today");
         await point("mgr", ".choice-buttons");
         return {
-          caption: t("The new set comes too late to finish before closing: Neha chooses"),
+          caption: t("Noah's job doesn't fit before closing: Neha chooses"),
           sub: t("Overtime or tomorrow? Noah is texted the real time once she chooses."),
           callout: ["mgr", ".choice-buttons"],
         };
@@ -1246,17 +1248,42 @@ export default function LiveView() {
       act: 3, focus: ["mgr"], who: "The day in numbers",
       caption: "The day in numbers",
       sub: "",
-      run: async () => {
+      run: async (ctx) => {
         await showTab("reports");
         await findSoon("mgr", ".reports");
         const r = await api.asUser(NEHA, "/manager/reports?days=7&store_id=1").catch(() => null);
         const d = (r?.daily || []).find((x) => x.today);
         if (!d) return null;
+        // From this run's own texts: each car told a ready time, against when it really was ready and its first promise
+        const mins = (txt) => {
+          const m = /(\d{1,2}):(\d{2})\s*([AP]M)/.exec(txt || "");
+          return m ? ((Number(m[1]) % 12) + (m[3] === "PM" ? 12 : 0)) * 60 + Number(m[2]) : null;
+        };
+        const ofDay = (iso) => { const x = new Date(iso); return x.getHours() * 60 + x.getMinutes(); };
+        let told = 0, kept = 0, late = 0, lateWarned = 0;
+        for (const ro of [SARAH_RO, NOAH_RO, OLIVIA_RO, ctx.aarav].filter(Boolean)) {
+          const car = await api.asUser(NEHA, `/manager/ro/${ro}`).catch(() => null);
+          if (!car?.ready_at) continue;
+          const said = (await log(ro)).filter((e) => e.action === "customer_texted" && !/tomorrow/i.test(e.reason || ""))
+            .map((e) => ({ id: e.id, at: mins(/ready (?:at|about|by) ([^.,;"]+)/i.exec(e.reason || "")?.[1]) }))
+            .filter((x) => x.at != null).sort((a, b) => a.id - b.id);
+          if (!said.length) continue;
+          told += 1;
+          const ready = ofDay(car.ready_at);
+          const ok = ready <= said[said.length - 1].at;
+          if (ok) kept += 1;
+          if (car.promised_at && new Date(car.ready_at) > new Date(car.promised_at)) {
+            late += 1;
+            if (ok) lateWarned += 1;
+          }
+        }
         return {
-          caption: t("Today: {h} idle bay hours saved, worth {rs}", { h: d.idle_hours_saved, rs: fmtInr(d.rupees_saved) }),
-          sub: t("Every stall today, counted in Reports: {k} promises kept, {x} missed, each with its reason.", {
-            k: d.promise_kept, x: d.promise_missed,
-          }),
+          caption: t("Today: {h} idle bay hours and {rs} saved", { h: d.idle_hours_saved, rs: fmtInr(d.rupees_saved) }),
+          sub: told
+            ? [t("{k} of {n} told times kept", { k: kept, n: told }),
+               late ? (lateWarned === late ? t("{l} cars later than first promised, each told in advance", { l: late })
+                 : t("{l} cars later than first promised", { l: late })) : t("every car on its first promise")].join(" · ")
+            : t("Every stall today is counted in Reports, each with its reason."),
         };
       },
       point: [["mgr", ".reports"]],
