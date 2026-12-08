@@ -213,15 +213,20 @@ def seed_database(db: Session, reset: bool = False) -> None:
     stock_rows = []
     # TOY-BP-2015: Noah's brake pads come from a sister store and the agent approves it alone
     store1_zero = {"TOY-WP-2021", "HON-ALT-2020", "FRD-BR-2020", "SUB-ALT-2021", "TOY-BP-2015"}
+    # SUB-WP-2021: no store has the Outback's water pump and no supplier lists it, so finding it on
+    # Olivia's car gives the "No source found" card (the walkthrough's afternoon)
+    NOWHERE = {"SUB-WP-2021"}
     for p in parts:
         # Store 1
         qty1 = 0 if p.part_no in store1_zero else 4
-        stock_rows.append(Stock(store_id=1, part_no=p.part_no, qty=qty1, reserved=0))
         # Store 2 (the sister store has one TOY-WP-2021 left)
         qty2 = 1 if p.part_no == "TOY-WP-2021" else 3  # its last one: Store B's manager is asked first
-        stock_rows.append(Stock(store_id=2, part_no=p.part_no, qty=qty2, reserved=0))
         # Store 3 (sold out of TOY-WP-2021, so the sister store is the only transfer)
         qty3 = 0 if p.part_no == "TOY-WP-2021" else 2
+        if p.part_no in NOWHERE:
+            qty1 = qty2 = qty3 = 0
+        stock_rows.append(Stock(store_id=1, part_no=p.part_no, qty=qty1, reserved=0))
+        stock_rows.append(Stock(store_id=2, part_no=p.part_no, qty=qty2, reserved=0))
         stock_rows.append(Stock(store_id=3, part_no=p.part_no, qty=qty3, reserved=0))
     db.add_all(stock_rows)
     db.flush()
@@ -230,11 +235,30 @@ def seed_database(db: Session, reset: bool = False) -> None:
     suppliers = [
         Supplier(id=1, name="Supplier A", part_no="TOY-WP-2021", price=4000.0, delivery_cost=500.0, eta_hours=4.0),
         Supplier(id=2, name="Supplier B", part_no="TOY-WP-2021", price=4375.0, delivery_cost=625.0, eta_hours=None),
-        Supplier(id=3, name="Supplier C", part_no="HON-ALT-2020", price=6000.0, delivery_cost=375.0, eta_hours=3.0),
-        Supplier(id=4, name="Supplier A", part_no="FRD-BR-2020", price=2750.0, delivery_cost=375.0, eta_hours=2.5),
+        Supplier(id=3, name="Supplier C", part_no="HON-ALT-2020", price=6000.0, delivery_cost=375.0, eta_hours=3.0,
+                 rush_eta_hours=1.0, rush_fee=1800.0, return_days=14),
+        Supplier(id=4, name="Supplier A", part_no="FRD-BR-2020", price=2750.0, delivery_cost=375.0, eta_hours=2.5,
+                 rush_eta_hours=1.0, rush_fee=1000.0),
     ]
     db.add_all(suppliers)
     db.flush()
+
+    # 8b. The last 60 days of deliveries, so supplier reliability has a record to learn from (source/reliability.py):
+    # Supplier A is on time 9 times in 10; Supplier C was late 3 times in 6 and once sent a damaged alternator.
+    from models import Delivery
+
+    def delivered(source, part_no, days_ago, late_hours=0.0, problem=None):
+        promised = datetime.utcnow() - timedelta(days=days_ago)
+        db.add(Delivery(source=source, source_type="supplier", part_no=part_no, promised_at=promised,
+                        arrived_at=promised + timedelta(hours=late_hours), problem=problem, created_at=promised))
+
+    for d in (4, 9, 13, 18, 24, 30, 37, 43, 51):
+        delivered("Supplier A", "TOY-WP-2021" if d % 2 else "FRD-BR-2020", d)
+    delivered("Supplier A", "TOY-WP-2021", 56, late_hours=0.5)
+    for d, late, problem in ((6, 2.0, None), (15, 0.0, None), (22, 1.5, None), (33, 0.0, "damaged"), (41, 2.5, None), (55, 0.0, None)):
+        delivered("Supplier C", "HON-ALT-2020", d, late, problem)
+    for d, late in ((11, 3.0), (26, 0.0), (39, 3.0), (52, 0.0)):
+        delivered("Supplier B", "TOY-WP-2021", d, late)
 
     # 9. 20 Repair Orders (including RO #4521 Sarah's SUV in Bay 3, today's waiting jobs, and tomorrow's bookings)
     today = anchor.date()

@@ -58,6 +58,19 @@ export function placeCars(plan, cars, now) {
   (plan.unscheduled || []).forEach((u) => (out[u.ro_id] = out[u.ro_id] || { zone: "waiting", order: Infinity, why: "not_today" }));
   (plan.tomorrow || []).forEach((u) => (out[u.ro_id] = out[u.ro_id] || { zone: "waiting", order: Infinity, why: "tomorrow" }));
   (cars || []).forEach((c) => c.state === "ready" && !out[c.ro_id] && (out[c.ro_id] = { zone: "ready", order: at(c.pickup_at) || 0 }));
+  // Where the cars really stand (the server's spots): a car waiting while a bay is free waits in that bay,
+  // and a car the manager sent out ("Not today", a loaner, a hold that ran out) waits outside
+  const inBay = new Set(Object.values(out).filter((p) => p.zone === "bay").map((p) => p.bay));
+  Object.entries(plan.spots || {}).forEach(([ro, s]) => {
+    const p = out[ro];
+    if (s.state === "working" || p?.zone === "bay" || p?.zone === "ready") return;
+    if (s.where === "bay" && !inBay.has(s.bay_id)) {
+      out[ro] = { ...(p || {}), zone: "bay", bay: s.bay_id, order: p?.order ?? 0, held: true };
+      inBay.add(s.bay_id);
+    } else if (s.where === "waiting_area" && (!p || p.zone === "queue") && s.state !== "no_bay") {
+      out[ro] = { ...(p || {}), zone: "waiting", order: Infinity, why: `out_${s.state}` };
+    }
+  });
   return out;
 }
 
@@ -380,7 +393,8 @@ export default function ServiceFloor({ plan, liveNow, alerts = [], onText, onOpe
   const openCar = open && places[open] ? carOf(open) : null;
   const total = Object.keys(places).length;
   const waitingSub = (car) =>
-    car.why === "not_today" ? t("Doesn't fit today") : car.why === "tomorrow" ? t("Tomorrow") : car.why === "stuck" ? t("No source yet")
+    car.why === "out_not_today" ? t("Not today") : car.why === "out_loaner" ? t("Loaner out") : car.why === "out_hold_over" ? t("Held a day")
+      : car.why === "not_today" ? t("Doesn't fit today") : car.why === "tomorrow" ? t("Tomorrow") : car.why === "stuck" ? t("No source yet")
       : car.arrives ? t("part {time}", { time: fmtTime(car.arrives) }) : t("being found");
 
   return (

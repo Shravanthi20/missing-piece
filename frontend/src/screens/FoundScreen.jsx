@@ -22,7 +22,7 @@ function hoursText(h) {
   return n === 1 ? tt("1 hour") : tt("{n} hours", { n });
 }
 
-const optKey = (o) => `${o.source_type}-${o.source_id}-${o.part_no}`;
+const optKey = (o) => `${o.source_type}-${o.source_id}-${o.part_no}${o.rush ? "-rush" : ""}`;
 const placeName = (o) => o.source.replace(" - ", " · ");
 const shortName = (o) => o.source.split(" - ")[0];
 
@@ -201,6 +201,8 @@ function OptionCard({ option, promisedAt, selected, chosen, locked, onSelect, sc
       ) : (
         !best && !unknown && !whyRow?.why && <p className="option-reason">{option.reason}</p>
       )}
+      {option.rush_note && <p className="option-reason">{t(option.rush_note)}</p>}
+      {option.reliability_note && <p className="option-reason">{t(option.reliability_note)}</p>}
       <DayLine row={whyRow} option={option} />
 
       <button
@@ -539,7 +541,7 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
   const pickTotal = picked.reduce((s, p) => s + p.option.total, 0);
 
   // Before the tap: what approving these picks does to everyone else's day (nothing is saved).
-  const pickBody = JSON.stringify(picked.map(({ option: o }) => ({ part_no: o.part_no, source_type: o.source_type, source_id: o.source_id })));
+  const pickBody = JSON.stringify(picked.map(({ option: o }) => ({ part_no: o.part_no, source_type: o.source_type, source_id: o.source_id, rush: !!o.rush })));
   useEffect(() => {
     setPreview(null);
     if (!plan?.plan_id || approved) return undefined;
@@ -591,7 +593,7 @@ export default function FoundScreen({ stall: handedStall, onBack, onNext, onAppr
     try {
       const res = await api.approvePlan(plan.plan_id, {
         manager_id: "Service manager",
-        options: picked.map(({ option: o }) => ({ part_no: o.part_no, source_type: o.source_type, source_id: o.source_id })),
+        options: picked.map(({ option: o }) => ({ part_no: o.part_no, source_type: o.source_type, source_id: o.source_id, rush: !!o.rush })),
       });
       const fell = res.reservations.find((r) => r.fell_back_from);
       if (res.knock_on && res.knock_on.length) notify(res.knock_on.join(" "), "warn");

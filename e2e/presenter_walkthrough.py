@@ -2,7 +2,7 @@
 End-to-end test of the presenter walkthrough (Live view, "Watch the automation").
 
 It opens the Live view, starts the walkthrough (step 1 resets the demo), and answers every live
-choice and manual step with the usual answer (→). Each of the 15 steps must reach its end, the
+choice and manual step with the usual answer (→). Each of the 30 steps must reach its end, the
 walkthrough must never stop with an error, and the end card must appear. Run it several times in a
 row with --runs; it exits non-zero if any run fails.
 
@@ -21,6 +21,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 STEP_TIMEOUT = 240  # seconds a single step may take (clock skips, the AI read, re-plans)
+STEPS = 30  # the walkthrough's steps (LiveView.jsx)
 
 # The caption's text column on a 1280 px wide screen: 1280 - padding 48 - gaps 40 - act 210 - keys 280
 CAPTION_WIDTH_AT_1280 = 700
@@ -50,7 +51,7 @@ def run_once(page, run: int, shots: Path, shot_steps) -> dict:
                 raise
             print(f"  [{run}] the page reloaded before the walkthrough started; starting it again", flush=True)
             page.reload()
-    result = {n: "not reached" for n in range(1, 16)}
+    result = {n: "not reached" for n in range(1, STEPS + 1)}
     cut = {}  # step -> captions that wouldn't fit on one line at 1280 px
     current, started, last_text = 0, time.time(), ""
 
@@ -76,7 +77,7 @@ def run_once(page, run: int, shots: Path, shot_steps) -> dict:
             card = page.locator(".live-endcard")
             page.screenshot(path=str(shots / f"run{run}-end.png"))
             return {"steps": result, "end": card.count() > 0, "end_card": card.inner_text() if card.count() else "", "error": None}
-        m = re.search(r"Step (\d+) of 15", text)
+        m = re.search(r"Step (\d+) of (\d+)", text)
         if not m:
             if time.time() - started > STEP_TIMEOUT:
                 return {"steps": result, "end": False, "error": "the walkthrough never started"}
@@ -118,7 +119,7 @@ def main() -> int:
     ap.add_argument("--url", default="http://localhost:5173")
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--shots", default="e2e/shots")
-    ap.add_argument("--shot-steps", default="13,14,15")
+    ap.add_argument("--shot-steps", default="14,20,27,30")
     args = ap.parse_args()
     shots = Path(args.shots)
     shots.mkdir(parents=True, exist_ok=True)

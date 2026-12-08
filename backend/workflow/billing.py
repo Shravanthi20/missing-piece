@@ -67,6 +67,17 @@ def bill(ro: RepairOrder, db: Session) -> Dict[str, Any]:
             lines.append({"label": f"{_title(part.category)} replacement (found during service)",
                           "amount": ADDED_REPAIR_PRICES.get(part.category, DEFAULT_ADDED_PRICE), "kind": "added",
                           "category": part.category})
+    # A part the car is booked back in for (it went home without it) is billed once it's fitted, not
+    # when it arrives: until then the car is at home and the work isn't done
+    from source import rebook
+    from workflow.views import fitted
+
+    later = rebook.state(ro.id, db)
+    if later:
+        done = fitted(ro.id, db)
+        waiting = {p.category for p in db.query(Part).filter(Part.part_no.in_(later.get("part_nos") or [])).all()
+                   if p.part_no not in done}
+        lines = [l for l in lines if not (l["kind"] == "added" and l.get("category") in waiting)]
     adjustments = db.query(BillAdjustment).filter(BillAdjustment.ro_id == ro.id).order_by(BillAdjustment.id).all()
     for a in adjustments:
         lines.append({"label": a.reason, "amount": a.amount, "kind": "adjustment", "by": a.by,

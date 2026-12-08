@@ -41,6 +41,24 @@ class Settings:
     # other choices, and the customer's next update, the next day at this hour
     NO_SOURCE_CHECK_MINUTES: int = int(os.getenv("NO_SOURCE_CHECK_MINUTES", "120"))
     NO_SOURCE_UPDATE_HOUR: int = int(os.getenv("NO_SOURCE_UPDATE_HOUR", "12"))
+    # Every shop day at this hour, a part nobody has is brought up again with this store's manager and the sister stores'
+    NO_SOURCE_REMINDER_HOUR: int = int(os.getenv("NO_SOURCE_REMINDER_HOUR", "9"))
+    # "I'll get the part myself": the car keeps its bay this long (unless another car needs the bay), then it's moved out
+    BAY_HOLD_HOURS: float = float(os.getenv("BAY_HOLD_HOURS", "24"))
+    # A car that went home is booked back in when its part arrives (source/rebook.py): the customer picks one of
+    # REBOOK_SLOTS times; no pick after REBOOK_CALL_HOURS and the manager gets a call task
+    REBOOK_SLOTS: int = int(os.getenv("REBOOK_SLOTS", "3"))
+    REBOOK_LEAD_MINUTES: int = int(os.getenv("REBOOK_LEAD_MINUTES", "60"))
+    REBOOK_CALL_HOURS: float = float(os.getenv("REBOOK_CALL_HOURS", "4"))
+    # A part nobody comes back for: suppliers take it back for PART_RETURN_DAYS (unless a supplier says otherwise);
+    # the manager is asked to return it or shelve it RETURN_WARN_DAYS before that
+    PART_RETURN_DAYS: int = int(os.getenv("PART_RETURN_DAYS", "30"))
+    RETURN_WARN_DAYS: int = int(os.getenv("RETURN_WARN_DAYS", "5"))
+    # Supplier reliability (source/reliability.py): deliveries in the last RELIABILITY_DAYS; a supplier on time less
+    # than RELIABILITY_ON_TIME_MIN of the time (with RELIABILITY_MIN_DELIVERIES or more) gets its lateness added
+    RELIABILITY_DAYS: int = int(os.getenv("RELIABILITY_DAYS", "90"))
+    RELIABILITY_MIN_DELIVERIES: int = int(os.getenv("RELIABILITY_MIN_DELIVERIES", "3"))
+    RELIABILITY_ON_TIME_MIN: float = float(os.getenv("RELIABILITY_ON_TIME_MIN", "0.8"))
     # A repair the customer declined: remind them this many days later
     DEFERRED_REMINDER_DAYS: int = int(os.getenv("DEFERRED_REMINDER_DAYS", "14"))
     VOICE_AI_TIMEOUT_SECONDS: float = float(os.getenv("VOICE_AI_TIMEOUT_SECONDS", "15.0"))

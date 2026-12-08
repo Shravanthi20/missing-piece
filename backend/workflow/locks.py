@@ -26,6 +26,34 @@ def ro_lock(ro_id: int) -> Iterator[None]:
 demo_gate = threading.Lock()
 
 
+# Requests from open screens during a reset: they wait for it (main.py), and the reset waits for the ones
+# already running to finish before it drops the tables. Neither side sees a half-built database.
+resetting = threading.Event()
+_busy = 0
+_busy_guard = threading.Lock()
+
+
+def request_started() -> None:
+    global _busy
+    with _busy_guard:
+        _busy += 1
+
+
+def request_ended() -> None:
+    global _busy
+    with _busy_guard:
+        _busy -= 1
+
+
+def wait_for_requests(timeout: float = 10.0) -> None:
+    """Let requests already reading the data finish (a stuck one can't hold a reset back for long)."""
+    import time
+
+    end = time.monotonic() + timeout
+    while _busy > 0 and time.monotonic() < end:
+        time.sleep(0.02)
+
+
 def unless_resetting(job):
     """A background job that skips its turn while a demo reset is rebuilding the data."""
     def run() -> None:

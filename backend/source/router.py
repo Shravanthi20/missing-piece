@@ -283,7 +283,7 @@ def _picked_arrival(chosen: List[Dict[str, Any]]) -> Optional[datetime]:
 
 def _same(o: Dict[str, Any], pick: Dict[str, Any]) -> bool:
     return (o["part_no"] == pick.get("part_no") and o["source_type"] == pick.get("source_type")
-            and o["source_id"] == pick.get("source_id"))
+            and o["source_id"] == pick.get("source_id") and bool(o.get("rush")) == bool(pick.get("rush")))
 
 
 def _starts(plan: Plan, groups: List[Dict[str, Any]], picks: List[Dict[str, Any]]) -> Dict[int, int]:

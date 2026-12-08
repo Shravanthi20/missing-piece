@@ -319,7 +319,8 @@ def why_not(plan: Plan, db: Session) -> Dict[str, Any]:
                    "lend_risk": o.get("lend_risk"), "day": d,
                    # How the total was made: part, delivery, idle bay hours, loaner (the "How we got" breakdown)
                    "math": {k: o.get(k) for k in ("source_type", "part_cost", "delivery_cost", "eta_hours", "arrives_at",
-                                                  "idle_bay_cost", "wait_cost", "total_known")}}
+                                                  "idle_bay_cost", "wait_cost", "total_known", "risk_cost",
+                                                  "quoted_eta_hours", "rush_fee")}}
             if d is None:
                 row["why"], row["kind"] = ("No delivery time yet, so its effect on the day can't be worked out until "
                                            "someone calls the supplier."), "unknown"

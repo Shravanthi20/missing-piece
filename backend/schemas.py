@@ -161,6 +161,15 @@ class OptionOut(BaseModel):
     order_key: str = ""
     # A sister store's own risk of running short if it lends this one (lend_risk/model.py)
     lend_risk: Optional[Dict[str, Any]] = None
+    # A supplier's own record (source/reliability.py): its quoted time, the buffer added, damaged or wrong deliveries
+    quoted_eta_hours: Optional[float] = None
+    reliability: Optional[Dict[str, Any]] = None
+    reliability_note: str = ""
+    risk_cost: float = 0.0
+    # Express delivery for a fee, offered only when it pays for itself (source/options.py _worth_rushing)
+    rush: bool = False
+    rush_fee: Optional[float] = None
+    rush_note: str = ""
     # The day re-planned as if this source were chosen ({missed, not_ready, late_minutes, pickup_at, ...});
     # #1 is the source whose day misses the fewest promises (source/why_not.py rank_by_day). None: can't be worked out.
     day: Optional[Dict[str, Any]] = None

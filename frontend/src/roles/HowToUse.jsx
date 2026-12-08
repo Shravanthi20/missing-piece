@@ -26,6 +26,7 @@ const WHO = {
   neha: { label: "Neha · manager, Store A", cls: "mgr" },
   arjun: { label: "Arjun · manager, Store B", cls: "mgr2" },
   sarah: { label: "Sarah · customer", cls: "cust" },
+  olivia: { label: "Olivia · customer", cls: "cust" },
   story: { label: "Guided story", cls: "story" },
   api: { label: "API", cls: "any" },
 };
@@ -113,7 +114,7 @@ const GROUPS = [
         steps: [
           RESET,
           ["carlos", "Open Carlos (`#/tech/103`). On Liam's **Battery Replacement** (2020 Ford F-150) tap **Report a missing part** → **Brake Rotors** → **Send to Missing Piece**."],
-          ["neha", "Open Neha (`#/manager/201`). The request lists Store B first, then **Supplier A ₹12,188**, then **Store C ₹10,719**. Store C is cheaper but ranked last."],
+          ["neha", "Open Neha (`#/manager/201`). The request lists Store B first, then **Supplier A (rush) ₹8,500** (the ₹1,000 rush fee pays for itself), then **Supplier A ₹12,188**, then **Store C ₹10,719**. Store C is cheaper than Supplier A's standard delivery but ranked last."],
           ["neha", "Store C carries **Lending risk 30%** in red and *Why not: Unsafe to lend: model 30% chance Store C runs short itself before its next delivery. Last year: 157 of 365 spells ran short.*. A Ford taxi fleet services at Store C and eats brake parts."],
         ],
         see: ["Store B's chip shows a near-zero risk: it has three and sells few.", "`GET /lend-risk` shows the model's check on 90 held-out days."],
@@ -195,9 +196,14 @@ const GROUPS = [
         proves: "A rejection is never a silent stall: the manager chooses what happens instead.",
         steps: [
           ["any", "Run *Store B agrees* until Neha's request appears."],
-          ["neha", "Tap **Reject**, then **Not today** (drops the new work from the job, plan and bill) or **I'll get the part myself** (a follow-up deadline for Neha)."],
+          ["neha", "Tap **Reject**, then **Not today** or **I'll get the part myself** (a follow-up deadline for Neha, reminded every day)."],
+          ["sarah", "After *Not today*: Sarah's page asks **Take it home** or **Leave it here** (a part the car is unsafe without: it stays, no choice)."],
         ],
-        see: ["After *Not today*: Ravi is told not to fit it.", "After *I'll get the part myself*: Ravi gets an **It's here** button for when it arrives."],
+        see: [
+          "After *Not today*: Ravi is told not to fit it; the water pump is saved as recommended work, or waits for the part if Sarah leaves the car.",
+          "After *I'll get the part myself*: the car keeps its bay for up to a day (unless another car needs it), and Ravi gets an **It's here** button.",
+          "Neha's **Awaited parts** panel lists every part on its way, every part nobody has, and which cars someone still has to move.",
+        ],
         links: [["Live demo", "#/live"]],
       },
       {
@@ -233,13 +239,36 @@ const GROUPS = [
       },
       {
         title: "Nobody has the part",
-        proves: "Never an empty list: four choices, each with a follow-up deadline.",
+        proves: "Never an empty list: five choices, each with a follow-up deadline.",
         steps: [
-          ["any", "Every demo part has at least one source, so this case is proven by the automated test `test_when_nothing_has_the_part_the_manager_gets_four_choices_and_a_follow_up`. It sets the water pump's stock to zero everywhere and removes its suppliers."],
-          ["neha", "In that state, reporting the pump gives Neha a **No source found** card (also on Found) with: send home and rebook (only if the car is safe to drive), keep the car with a loaner, call the supplier, escalate to the manufacturer."],
+          RESET,
+          ["carlos", "Open Carlos (`#/tech/103`). On Olivia's **Brake Job** (2021 Subaru Outback) tap **Report a missing part** → **Water Pump** → **Send to Missing Piece**. No store has the Outback's water pump and no supplier lists it."],
+          ["neha", "Neha gets a **No source found** card (also on Found) with: send home and rebook (only if the car is safe to drive), keep the car with a loaner, call the supplier, escalate to the manufacturer, or Not today."],
         ],
-        see: ["Each choice creates a follow-up task with a deadline, and Neha is reminded if it passes.", "Sarah is promised when she'll hear next, never a made-up arrival date."],
-        links: [],
+        see: ["Each choice creates a follow-up task with a deadline, and Neha is reminded if it passes.", "Olivia is promised when she'll hear next, never a made-up arrival date.", "Walkthrough steps 19 to 22 play this live."],
+        links: [["Carlos", "#/tech/103"], ["Neha", "#/manager/201"]],
+      },
+      {
+        title: "The part arrives for a car at home",
+        proves: "A car at home isn't planned into a bay: its customer picks a time, and a part nobody comes back for goes back in time.",
+        steps: [
+          ["neha", "From the case above, choose **Send home and rebook when it arrives**, and send the text. Finish Olivia's brake job on Carlos's phone and mark her car handed over: Awaited parts keeps the pump."],
+          ["neha", "When the pump turns up, tap **Part is here** on its row in **Awaited parts**."],
+          ["olivia", "Her page shows **Your water pump is here** with three free times. One tap books the car in."],
+          ["neha", "If she doesn't pick, a **Call Olivia** task appears after 4 hours. Close to the supplier's return window, the row offers **Return it** or **Put it on the shelf**."],
+        ],
+        see: ["Awaited parts shows the part as *Here*, then *Booked* with the time and bay.", "Today's booking is re-planned straight away; nothing is planned while the car is at home.", "Walkthrough steps 26 and 27 play this live; `tests/test_rebook.py` covers every branch."],
+        links: [["Carlos", "#/tech/103"], ["Neha", "#/manager/201"]],
+      },
+      {
+        title: "Late suppliers and rush delivery",
+        proves: "A supplier is trusted as far as its own deliveries go, and rush is paid for only when it saves more than it costs.",
+        steps: [
+          ["neha", "Open **Parts** → **Supplier record**: Supplier C was late 3 times in 6 and sent a damaged alternator, so 1 hour is added to its quoted times. Supplier A is on time 9 times in 10 and used as quoted."],
+          ["any", "Report the Ford's brake rotors (or the Honda's alternator): the options include **Supplier A (rush)** with *Rush costs ₹1,000 more and arrives 1.5 hours sooner… so it pays for itself*, and Supplier C's option explains its added hour."],
+        ],
+        see: ["Every late, damaged or wrong delivery in the demo goes on the record, so the numbers move as the day goes on."],
+        links: [["Neha", "#/manager/201"]],
       },
     ],
   },

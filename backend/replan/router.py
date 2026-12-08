@@ -14,6 +14,7 @@ from replan import service
 from replan.service import ceil_slot, fmt
 from spot.vin import decode_vin
 from trust.audit import AGENT, MANAGER, audit
+from source import reliability
 from trust.customer_text import draft_for_job, draft_tomorrow, pickup_job, unscheduled_entry
 
 router = APIRouter()
@@ -129,7 +130,9 @@ def _part_late(ev: EventIn, db: Session) -> tuple:
     arrives = (max(was, now) if was else now) + timedelta(hours=hours) if ev.delay_hours is not None else now + timedelta(hours=hours)
     options = []
     for c in decision.get("options", []):
-        options.append({**c, "arrives_at": arrives.isoformat(), "late_from": c.get("arrives_at")})
+        options.append({**c, "arrives_at": arrives.isoformat(), "late_from": c.get("arrives_at"),
+                        # the time first promised, so the supplier's record counts this delivery as late
+                        "first_arrives_at": c.get("first_arrives_at") or c.get("arrives_at")})
     decision["options"] = options
     plan.chosen_option = decision  # reassign so the JSON change is saved
     ro = db.query(RepairOrder).filter(RepairOrder.id == plan.ro_id).first()
@@ -174,7 +177,9 @@ def _part_arrived(ev: EventIn, db: Session) -> tuple:
     options = []
     for c in decision.get("options", []):
         if not c.get("arrived_at"):
-            c = {**c, "arrived_at": now.isoformat(), "arrives_at": now.isoformat(), "delivered_to": where}
+            reliability.record(db, c, ro.id, now)  # on time or late, against the time first promised
+            c = {**c, "arrived_at": now.isoformat(), "arrives_at": now.isoformat(), "delivered_to": where,
+                 "first_arrives_at": c.get("first_arrives_at") or c.get("arrives_at")}
             res = db.query(Reservation).filter(Reservation.order_key == c.get("order_key")).first()
             if res:
                 res.status = "received"
@@ -189,8 +194,6 @@ def _part_arrived(ev: EventIn, db: Session) -> tuple:
     plan.chosen_option = decision  # reassign so the JSON change is saved
     part = _part_words(plan, db)
     was = "were" if part.endswith("s") or " and " in part else "was"
-    _tell_tech(ro, f"{part[:1].upper()}{part[1:]} {'are' if was == 'were' else 'is'} here",
-               f"RO #{ro.id} · {ro.customer_name}'s {ro.job_type}: delivered to {where}. You can carry on.", db)
     return ro.store_id, f"The {part} for {ro.customer_name}'s car {was} checked in at {fmt(now)} and delivered to {where}.", ro.id
 
 
@@ -216,6 +219,15 @@ def _part_wrong(ev: EventIn, db: Session) -> tuple:
     sources = []
     for c in (plan.chosen_option or {}).get("options", []):
         add_bad_source(ro.id, c, db, problem, ev.reported_by, clock.now().isoformat())
+        if not c.get("arrived_at"):  # checked in already: that delivery is on record, this adds what was wrong with it
+            reliability.record(db, c, ro.id, clock.now(), problem)
+        else:
+            from models import Delivery
+
+            last = (db.query(Delivery).filter(Delivery.ro_id == ro.id, Delivery.part_no == c.get("part_no"))
+                    .order_by(Delivery.id.desc()).first())
+            if last is not None:
+                last.problem = problem
         sources.append(c["source"])
         res = db.query(Reservation).filter(Reservation.order_key == c.get("order_key")).first()
         if res:
@@ -298,7 +310,19 @@ def _apply_event(ev: EventIn, background: BackgroundTasks, db: Session, actor: s
     else:
         why = {"no_show": "a no-show", "walk_in": "a walk-in", "part_late": "a late part",
                "part_arrived": "a part arrived"}[ev.type]
-    schedule = service.replan(store_id, ev.type, db, commit=False, note=message, focus_ro=ro_id)
+    from replan import spots
+
+    before = spots.techs_before(ro_id, db) if ev.type == "part_arrived" else None
+    # A part that arrived: its job starts as soon as anyone skilled is free, not only the technician who had it
+    schedule = service.replan(store_id, ev.type, db, commit=False, note=message, focus_ro=ro_id,
+                              fresh_ro=ro_id if ev.type == "part_arrived" else None)
+    if ev.type == "part_arrived":
+        ro = db.query(RepairOrder).filter(RepairOrder.id == ro_id).first()
+        part = _part_words(db.query(Plan).filter(Plan.id == ev.plan_id).first(), db)
+        if spots.after_part(ro, part, before, schedule, db) is None:
+            bay = db.query(Bay).filter(Bay.id == ro.bay_id).first() if ro.bay_id else None
+            _tell_tech(ro, f"{part[:1].upper()}{part[1:]} is here",
+                       f"RO #{ro.id} · {ro.customer_name}'s {ro.job_type}: delivered to {bay.name if bay else 'the bay'}. You can carry on.", db)
     audit(db, actor, ev.type, {"ro_id": ro_id, "store_id": store_id, **ev.model_dump(exclude_none=True)}, message)
     if ev.type == "part_wrong":
         _log_return(ev, store_id, ro_id, db)

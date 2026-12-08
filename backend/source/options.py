@@ -21,10 +21,14 @@ from sqlalchemy.orm import Session
 from config import settings
 from models import Alternative, Part, RepairOrder, Stock, Store, Supplier, Vehicle
 from money import inr
+from source import reliability
 
 FLAG_NO_ETA = "call to confirm delivery time"
 FLAG_ALTERNATIVE = "approved alternative part"
 FLAG_RISKY_LEND = "unsafe to lend"
+FLAG_OFTEN_LATE = "often late"
+FLAG_PROBLEMS = "damaged or wrong before"
+FLAG_RUSH = "rush delivery"
 
 
 def _money(x: float) -> float:
@@ -123,28 +127,44 @@ def find_options(part_no: str, store_id: int, db: Session, vehicle: Optional[Veh
                 }
             )
 
-        # 2. Supplier rows for this part
+        # 2. Supplier rows for this part, each quoted time adjusted by the supplier's own record
         for sup in db.query(Supplier).filter(Supplier.part_no == part.part_no).order_by(Supplier.id).all():
+            rel = reliability.stats(sup.name, db)
+            buffer = (rel or {}).get("buffer_hours") or 0.0
             flags = list(base_flags)
             if sup.eta_hours is None:
                 flags.append(FLAG_NO_ETA)
-            options.append(
-                {
-                    "source": sup.name,
-                    "source_type": "supplier",
-                    "source_id": sup.id,
-                    "part_no": part.part_no,
-                    "part_name": part.name,
-                    "original_part_no": part_no,
-                    "is_alternative": is_alt,
-                    "part_cost": _money(sup.price),
-                    "delivery_cost": _money(sup.delivery_cost),
-                    "eta_hours": None if sup.eta_hours is None else float(sup.eta_hours),
-                    "distance_km": None,
-                    "available_qty": None,
-                    "flags": flags,
-                }
-            )
+            if buffer and sup.eta_hours is not None:  # only a quoted time can be adjusted
+                flags.append(FLAG_OFTEN_LATE)
+            if (rel or {}).get("problem_rate") and sup.eta_hours is not None:
+                flags.append(FLAG_PROBLEMS)
+            standard = {
+                "source": sup.name,
+                "source_type": "supplier",
+                "source_id": sup.id,
+                "part_no": part.part_no,
+                "part_name": part.name,
+                "original_part_no": part_no,
+                "is_alternative": is_alt,
+                "part_cost": _money(sup.price),
+                "delivery_cost": _money(sup.delivery_cost),
+                "eta_hours": None if sup.eta_hours is None else round(float(sup.eta_hours) + buffer, 2),
+                "quoted_eta_hours": None if sup.eta_hours is None else float(sup.eta_hours),
+                "distance_km": None,
+                "available_qty": None,
+                "reliability": rel,
+                "reliability_note": reliability.note(rel),
+                "problem_rate": (rel or {}).get("problem_rate") or 0.0,
+                "rush": False,
+                "flags": flags,
+            }
+            options.append(standard)
+            if sup.rush_eta_hours is not None and sup.rush_fee and sup.eta_hours is not None:
+                # Express delivery for a fee: kept only if it beats the standard delivery on total (ranked_options)
+                options.append({**standard, "source": f"{sup.name} (rush)", "rush": True, "rush_fee": _money(sup.rush_fee),
+                                "delivery_cost": _money(sup.delivery_cost + sup.rush_fee),
+                                "eta_hours": round(float(sup.rush_eta_hours) + buffer, 2),
+                                "quoted_eta_hours": float(sup.rush_eta_hours), "flags": flags + [FLAG_RUSH]})
     return options
 
 
@@ -165,17 +185,21 @@ def score(option: Dict[str, Any], ro: RepairOrder, reference_time: datetime) -> 
 
     if eta is None:
         # Never guess a delivery time: idle and wait costs are unknown until someone calls.
-        scored.update(idle_bay_cost=0.0, wait_cost=0.0, total=part_and_delivery, arrives_at=None, total_known=False)
+        scored.update(idle_bay_cost=0.0, wait_cost=0.0, risk_cost=0.0, total=part_and_delivery, arrives_at=None,
+                      total_known=False)
         return scored
 
     arrives_at = reference_time + timedelta(hours=eta)
     idle = _money(eta * settings.IDLE_BAY_COST_PER_HOUR)
     late = ro.promised_at is not None and arrives_at > ro.promised_at
     wait = _money(settings.LOANER_CAR_COST if late else 0.0)
+    # A supplier that sends damaged or wrong parts: the expected cost of waiting all over again for another
+    risk = _money((option.get("problem_rate") or 0.0) * eta * settings.IDLE_BAY_COST_PER_HOUR)
     scored.update(
         idle_bay_cost=idle,
         wait_cost=wait,
-        total=_money(part_and_delivery + idle + wait),
+        risk_cost=risk,
+        total=_money(part_and_delivery + idle + wait + risk),
         arrives_at=arrives_at,
         total_known=True,
     )
@@ -209,8 +233,8 @@ def rank(options: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def order_key(ro_id: int, option: Dict[str, Any]) -> str:
-    """Unique per RO, part and source, so a retry or double tap can never order twice."""
-    return f"{ro_id}:{option['part_no']}:{option['source_type']}-{option['source_id']}"
+    """Unique per RO, part and source (and delivery speed), so a retry or double tap can never order twice."""
+    return f"{ro_id}:{option['part_no']}:{option['source_type']}-{option['source_id']}" + ("-rush" if option.get("rush") else "")
 
 
 def ranked_options(
@@ -219,10 +243,34 @@ def ranked_options(
     """find_options -> score -> rank, with an order key on each option."""
     vehicle = db.query(Vehicle).filter(Vehicle.vin == ro.vin).first()
     scored = [score(o, ro, reference_time) for o in find_options(part_no, ro.store_id, db, vehicle)]
+    scored = _worth_rushing(scored)
     ranked = rank(scored)
     for o in ranked:
         o["order_key"] = order_key(ro.id, o)
     return ranked
+
+
+def _worth_rushing(scored: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    A rush delivery is offered only when the bay time it saves is worth more than its fee: its total
+    (fee included) must be below the same supplier's standard delivery. Each kept one says why.
+    """
+    out = []
+    for o in scored:
+        if not o.get("rush"):
+            out.append(o)
+            continue
+        std = next((s for s in scored if not s.get("rush") and s["source_type"] == "supplier"
+                    and s["source_id"] == o["source_id"] and s["part_no"] == o["part_no"]), None)
+        if std is None or not std.get("total_known") or o["total"] >= std["total"]:
+            continue
+        saved_h = round(std["eta_hours"] - o["eta_hours"], 2)
+        saved = _money(std["idle_bay_cost"] + std["wait_cost"] + std.get("risk_cost", 0)
+                       - o["idle_bay_cost"] - o["wait_cost"] - o.get("risk_cost", 0))
+        out.append({**o, "rush_saves_hours": saved_h, "rush_saves": saved,
+                    "rush_note": f"Rush costs {inr(o['rush_fee'])} more and arrives {_hours(saved_h)} sooner: "
+                                 f"{inr(saved)} less idle bay and waiting, so it pays for itself."})
+    return out
 
 
 def option_reason(option: Dict[str, Any], top: Dict[str, Any]) -> str:

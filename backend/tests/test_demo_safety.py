@@ -195,3 +195,84 @@ def test_cross_origin_refusal_is_readable(client):
     s = client.get("/system/status", headers={**B, "Origin": "https://missing-piece.example.app"})
     exposed = s.headers.get("access-control-expose-headers", "").lower()
     assert "x-shop-offset" in exposed and "x-demo-locked" in exposed
+
+
+# ---------- a reset while screens are open ----------
+
+def test_a_request_during_a_reset_waits_for_it_and_gets_the_fresh_day(client):
+    """A screen that polls while the tables are being rebuilt waits, then gets an answer: never a 500."""
+    import threading
+
+    from spot import router as spot_router
+    from workflow.locks import resetting
+
+    started, release = threading.Event(), threading.Event()
+    real = spot_router._rebuild
+
+    def slow_rebuild():
+        started.set()
+        release.wait(5)
+        return real()
+
+    spot_router._rebuild = slow_rebuild
+    try:
+        reset = threading.Thread(target=lambda: client.post("/demo/reset"))
+        reset.start()
+        assert started.wait(5) and resetting.is_set()
+        answer = {}
+        poll = threading.Thread(target=lambda: answer.update(r=client.get("/schedule", params={"store_id": 1})))
+        poll.start()
+        time.sleep(0.3)
+        assert poll.is_alive()  # held back while the reset runs
+        release.set()
+        reset.join(10)
+        poll.join(10)
+        assert answer["r"].status_code == 200 and not resetting.is_set()
+    finally:
+        spot_router._rebuild = real
+        release.set()
+
+
+def test_a_link_made_during_a_reset_gives_way_to_the_saved_one(client, monkeypatch):
+    """A screen made a fresh link for Sarah while the reset rebuilt the tables: the reset keeps her saved link."""
+    from models import AppState
+    from workflow.links import ro_for, token_for
+
+    with SessionLocal() as db:
+        saved = token_for(4521, db)
+        db.commit()
+    from spot import router as spot_router
+
+    real_seed = spot_router.seed_database
+
+    def seed_then_a_screen_asks(db, reset=False):
+        real_seed(db, reset=reset)
+        with SessionLocal() as other:  # another request, between the rebuild and the links coming back
+            token_for(4521, other)
+            other.commit()
+
+    monkeypatch.setattr(spot_router, "seed_database", seed_then_a_screen_asks)
+    assert client.post("/demo/reset").status_code == 200
+    with SessionLocal() as db:
+        assert db.query(AppState).filter(AppState.key == "link_of:4521").count() == 1
+        assert token_for(4521, db) == saved and ro_for(saved, db) == 4521
+
+
+def test_two_screens_making_the_same_first_link_get_the_same_one(monkeypatch):
+    """Both looked, found no link, and made one: the second gets the first one's link, not an error."""
+    from workflow import links
+
+    with SessionLocal() as db:
+        first = links.token_for(4521, db)
+        db.commit()
+    real_get = links._get
+    calls = {"n": 0}
+
+    def missed_once(key, db):  # this screen looked just before the other one saved its link
+        calls["n"] += 1
+        return None if calls["n"] == 1 else real_get(key, db)
+
+    monkeypatch.setattr(links, "_get", missed_once)
+    with SessionLocal() as db:
+        assert links.token_for(4521, db) == first
+        db.commit()

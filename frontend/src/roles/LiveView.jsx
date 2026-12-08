@@ -23,15 +23,20 @@ import Director from "./Director.jsx";
  */
 const NOAH_RO = 4525;
 const SARAH_RO = 4521;
+const EMMA_RO = 4524;
+const OLIVIA_RO = 4526;
 const RAVI = 101;
+const CARLOS = 103;
 const NEHA = 201;
 const ARJUN = 202;
-const TECHS = [101, 102, 103, 104];
+const TECHS = [101, 102, 103, 107]; // Store A's technicians: Ravi, Maya, Carlos, Omar
+// Aarav walks in at lunch with a Honda CR-V that won't charge: Store A has no alternator for it
+const AARAV = { name: "Aarav", vin: "5J6RW2H89LA014210", job: "alternator replacement", minutes: 90 };
 const VOICE_CLIP = "/samples/ravi-water-pump-hi.wav"; // "वाटर पंप लीक हो रहा है", read by the real voice pipeline
 const AUTO_SECONDS = 12;
 const CALLOUT_ZOOM = 1.35; // matches .live-callout-zoom in ui.css
-const ACTS = ["Act 1 · Sarah, the hero", "Act 2 · The agent alone"];
-const END_CARD = "Now live: AI off · Night-before check · Parts → Order · Reports · Full record";
+const ACTS = ["Act 1 · Sarah, the hero", "Act 2 · A walk-in at lunch", "Act 3 · The afternoon", "Act 4 · Closing the loops"];
+const END_CARD = "Now live: AI off · Parts → Order · Stocking tips · Full record";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
@@ -113,7 +118,7 @@ function MoreMenu({ t, sound, onSound, onReset, resetOff, auto, onAuto }) {
 }
 
 export default function LiveView() {
-  const { t } = useT();
+  const { t, part } = useT();
   const [tech, setTech] = useState(RAVI);
   const [mgr, setMgr] = useState(NEHA);
   const [cust, setCust] = useState(SARAH_RO);
@@ -211,6 +216,13 @@ export default function LiveView() {
     if (!el) throw new Error(t("Couldn't find “{what}” on the screen", { what: text || selector }));
     el.click();
   };
+  /** Tap a button inside the one card that mentions this car (several cards can be open at once). */
+  const tapIn = async (pane, card, text, button) => {
+    const box = await findSoon(pane, card, text);
+    const el = box?.querySelector(button);
+    if (!el) throw new Error(t("Couldn't find “{what}” on the screen", { what: text }));
+    el.click();
+  };
   const post = (pane, msg) => frames[pane].current?.contentWindow?.postMessage(msg, window.location.origin);
   const showTab = async (tab) => {
     for (let i = 0; i < 4; i += 1) {
@@ -230,7 +242,14 @@ export default function LiveView() {
   const log = (ro) => api.audit(ro);
   const count = async (ro, action) => (await log(ro)).filter((e) => e.action === action).length;
   const pending = (who) => api.asUser(who, "/manager/inbox").then((r) => r.pending);
-  const linkNow = async (ro) => (await api.users()).customer.find((p) => p.id === ro)?.link;
+  // A customer's link, remembered once seen: the sign-in list shows only today's cars, and a car
+  // booked back in for another day leaves it while her phone is still on screen
+  const links = useRef({});
+  const linkNow = async (ro) => {
+    const link = (await api.users()).customer.find((p) => p.id === ro)?.link;
+    if (link) links.current[ro] = link;
+    return link || links.current[ro];
+  };
   const carOf = async (ro) => api.asCustomer(await linkNow(ro), "/me/car");
   const shopNow = async () => new Date((await api.status()).shop_now).getTime();
   /** Jump the shop clock to a part's delivery (the Director's skip): the parts counter checks it in. */
@@ -275,6 +294,44 @@ export default function LiveView() {
     docOf("tech")?.querySelectorAll("[data-demo-callout]").forEach((x) => x.removeAttribute("data-demo-callout"));
     el?.setAttribute("data-demo-callout", "1");
   };
+
+  /** The technician who has the car fits its parts and taps Job done on their own phone (the server only if the button isn't there). */
+  const finishJob = async (ro, name, isDone) => {
+    for (let k = 0; k < 3 && !(await isDone()); k += 1) {
+      const who = (await holderOf(ro)) || RAVI;
+      setTech(who);
+      await wait(600);
+      screen("tech", "jobs");
+      const job = (await api.asUser(who, "/tech/jobs")).find((j) => j.ro_id === ro);
+      for (const p of (job?.parts || []).filter((x) => !x.fitted && x.part_no)) {
+        await api.asUser(who, "/tech/fitted", { ro_id: ro, part_no: p.part_no }).catch(() => {}); // a part not here yet stays unfitted
+      }
+      const card = await findSoon("tech", "article.tjob", name);
+      const done = card?.querySelector(".tjob-done");
+      if (done) {
+        card.scrollIntoView({ block: "center" });
+        mark(done);
+        await wait(1500);
+        done.click();
+      } else {
+        const piece = (job?.plan?.jobs || []).find((x) => !x.done_at);
+        await api.asUser(who, "/tech/done", { ro_id: ro, idx: piece?.idx ?? 0 }).catch(() => {});
+      }
+      await wait(1500);
+    }
+    mark(null);
+  };
+  /** The text sheet open on Neha's screen: she reads it, then sends it. */
+  const sendSheet = async (ro) => {
+    const before = await count(ro, "customer_texted");
+    if (!(await findSoon("mgr", ".sheet .phone-bubble", null, 20))) return false;
+    await wait(2000);
+    await tap("mgr", ".sheet .sheet-actions .btn-primary").catch(() => {});
+    await until(async () => (await count(ro, "customer_texted")) > before, t("Neha's text"), 15000).catch(() => {});
+    return (await count(ro, "customer_texted")) > before;
+  };
+  const roOf = async (ro) => api.asUser(NEHA, `/manager/ro/${ro}`);
+  const firstName = (source) => (source || "").split(" - ")[0];
 
   // ------------------------------------------------------------------ the walkthrough
   // Act 2, when getting Noah's pads would make him late: Neha approves on screen, then sends her text with the new time
@@ -616,9 +673,158 @@ export default function LiveView() {
       },
       point: [["cust", ".cbill .btn-primary"]],
     },
-    // Act 2: the agent alone
+    // Act 2: a walk-in at lunch
     {
-      act: 1, focus: ["cust", "mgr"], who: "The agent acted first",
+      act: 1, focus: ["mgr"], who: "A walk-in",
+      caption: "Aarav walks in: his CR-V won't charge",
+      sub: "The planner fits his alternator job into the first free bay and gives him a time.",
+      run: async (ctx) => {
+        setMgr(NEHA);
+        setMgrNote(null);
+        await showTab("today");
+        await tap("mgr", ".viewseg button", "Floor").catch(() => {});
+        const res = await api.event({ type: "walk_in", vin: AARAV.vin, job_type: AARAV.job, duration_minutes: AARAV.minutes, customer_name: AARAV.name });
+        const ro = (await api.repairOrders(1)).filter((r) => r.customer_name === AARAV.name).sort((a, b) => b.id - a.id)[0];
+        ctx.aarav = ro?.id;
+        const job = ((await api.schedule(1)).jobs || []).find((j) => j.ro_id === ctx.aarav);
+        const now = await shopNow();
+        return {
+          caption: t("{time}: Aarav walks in, his CR-V won't charge", { time: fmtTime(new Date(now).toISOString()) }),
+          sub: job
+            ? t("The planner fits his alternator job into {bay} at {start}, promised {promised}.", { bay: job.bay || t("a free bay"), start: fmtTime(job.start), promised: fmtTime(ro.promised_at) })
+            : res.message,
+        };
+      },
+      point: [["mgr", ".floor"]],
+    },
+    {
+      act: 1, focus: ["mgr"], who: "Rush only if it pays",
+      caption: "No alternator here: rush is offered only when it pays",
+      sub: "",
+      run: async (ctx) => {
+        // The agent checks a booked job's parts before it starts: the alternator isn't on the shelf
+        await api.bookedCheck(ctx.aarav);
+        const outcome = await until(async () => {
+          if ((await count(ctx.aarav, "auto_approved")) >= 1) return "auto";
+          if ((await pending(NEHA)).some((r) => r.ro?.ro_id === ctx.aarav)) return "neha";
+          return null;
+        }, t("the agent's decision on Aarav's alternator"));
+        ctx.aaravAsk = outcome === "neha";
+        // Every source, live from the ranking (the same numbers whether the agent or Neha decides)
+        const item = (await api.sourcing(1)).find((x) => x.stall?.ro_id === ctx.aarav);
+        const opts = item?.stall?.id ? ((await api.options(item.stall.id).catch(() => null))?.options || []) : [];
+        ctx.aaravOpts = opts;
+        await showTab("today");
+        if (!ctx.aaravAsk && opts.length) {
+          setMgrNote({
+            title: t("Aarav's alternator: {n} sources ranked", { n: opts.length }),
+            items: opts.slice(0, 4).map((o) => `${firstName(o.source)} ${fmtInr(o.total)}${o.rush ? ` · ${t("rush pays for itself")}` : ""}${o.reliability_note && !o.rush ? ` · ${t("+1 h: often late")}` : ""}`),
+          });
+        }
+        const rush = opts.find((o) => o.rush);
+        const plain = rush && opts.find((o) => !o.rush && o.source === rush.source.replace(" (rush)", ""));
+        if (!rush) return { sub: t("{n} sources ranked by what the delay really costs.", { n: opts.length }) };
+        const sooner = plain?.arrives_at && rush.arrives_at ? Math.round((new Date(plain.arrives_at) - new Date(rush.arrives_at)) / 36e5) : null;
+        return {
+          sub: sooner
+            ? t("{rush}: {fee} more, {h} h sooner, so the idle bay it saves pays for it.", { rush: rush.source, fee: fmtInr(rush.rush_fee || 0), h: sooner })
+            : t("{rush}: the idle bay it saves pays for its fee.", { rush: rush.source }),
+          callout: ctx.aaravAsk ? ["mgr", "article.areq", AARAV.name] : undefined,
+        };
+      },
+    },
+    {
+      act: 1, focus: ["mgr"], who: "The agent decides",
+      caption: "Supplier C is often late, so the agent adds an hour",
+      sub: "",
+      run: async (ctx) => {
+        const opts = ctx.aaravOpts || [];
+        const shaky = opts.find((o) => o.reliability_note);
+        const top = opts[0];
+        const late = shaky ? shaky.reliability_note.split(",")[0] : "";
+        return {
+          sub: [shaky ? t("{source}: {note}.", { source: firstName(shaky.source).replace(" (rush)", ""), note: late }) : "",
+                top ? t("{source} ranks first.", { source: firstName(top.source) }) : ""].filter(Boolean).join(" "),
+        };
+      },
+      choice: {
+        label: "Approve",
+        when: (ctx) => ctx.aaravAsk,
+        done: async (ctx) => !(await pending(NEHA)).some((r) => r.ro?.ro_id === ctx.aarav),
+        tap: (ctx) => tapIn("mgr", "article.areq", AARAV.name, ".areq-actions .btn-primary"),
+      },
+      after: async (ctx) => {
+        if (ctx.aaravAsk) await sendSheet(ctx.aarav); // a late car: Neha checks the text before it goes
+        await wait(1500);
+        const item = (await api.sourcing(1)).find((x) => x.stall?.ro_id === ctx.aarav && x.plan_id && x.arrives_at);
+        if (!item) return null;
+        const store = firstName(item.chosen?.[0]?.source);
+        return ctx.aaravAsk
+          ? { caption: t("Neha approves: {store} sends the alternator", { store }), sub: t("It arrives at {time}. Aarav is told his real time.", { time: fmtTime(item.arrives_at) }) }
+          : { caption: t("Still on time, so the agent approves alone: {store} sends it", { store }), sub: t("It arrives at {time}. Aarav got one text with his real time.", { time: fmtTime(item.arrives_at) }) };
+      },
+    },
+    {
+      act: 1, focus: ["mgr"], who: "A no-show",
+      caption: "Emma doesn't turn up: her slot goes to the next car",
+      sub: "Jobs not started yet move up; jobs under way stay where they are.",
+      run: async () => {
+        setMgrNote(null);
+        await tap("mgr", ".viewseg button", "Floor").catch(() => {});
+        await wait(800);
+        const res = await api.event({ type: "no_show", ro_id: EMMA_RO }).catch(() => null);
+        await wait(2500);
+        const moved = ((await api.schedule(1)).changes || []).filter((c) => typeof c === "string").slice(0, 1)[0];
+        return res ? { sub: moved && moved.length < 110 ? moved : t("Neha marked the no-show; the floor re-plans itself, one car at a time.") } : null;
+      },
+      point: [["mgr", ".floor"]],
+    },
+    {
+      act: 1, focus: ["mgr"], who: "The van is late",
+      caption: "Store B's van is running 2 hours late",
+      sub: "",
+      run: async (ctx) => {
+        const item = (await api.sourcing(1)).find((i) => i.stall?.ro_id === ctx.aarav && i.plan_id && !i.held && i.arrives_at && !i.chosen.every((c) => c.arrived_at));
+        if (!item) return { caption: t("Aarav's alternator is already here"), sub: t("Nothing to re-plan.") };
+        const store = firstName(item.chosen?.[0]?.source);
+        const before = await count(ctx.aarav, "customer_texted");
+        await api.event({ type: "part_late", plan_id: item.plan_id, delay_hours: 2 });
+        await wait(2500);
+        const plan = await api.schedule(1);
+        ctx.aaravOvertime = (plan.unscheduled || []).some((u) => u.ro_id === ctx.aarav);
+        if (ctx.aaravOvertime) {
+          await showTab("today");
+          await point("mgr", ".choice-buttons");
+          return {
+            caption: t("{store}'s van is 2 hours late: Aarav can't finish before closing", { store }),
+            sub: t("Overtime or tomorrow? Neha chooses first, so Aarav is never texted a time that won't hold."),
+            callout: ["mgr", ".choice-buttons"],
+          };
+        }
+        const job = (plan.jobs || []).find((j) => j.ro_id === ctx.aarav);
+        const texted = (await count(ctx.aarav, "customer_texted")) > before;
+        return {
+          caption: t("{store}'s van is running 2 hours late", { store }),
+          sub: job
+            ? t("The day is re-planned around it: Aarav now ready {time}.", { time: fmtTime(job.end) }) + (texted ? ` ${t("He's texted the new time.")}` : "")
+            : t("The day is re-planned around it."),
+        };
+      },
+      point: [["mgr", ".floor"]],
+      choice: {
+        label: "Stay late (up to 2 h overtime)",
+        when: (ctx) => ctx.aaravOvertime,
+        done: async (ctx) => !((await api.schedule(1)).unscheduled || []).some((u) => u.ro_id === ctx.aarav),
+        tap: () => tap("mgr", ".choice-buttons .btn-primary"),
+      },
+      after: async (ctx) => {
+        if (ctx.aaravOvertime) await sendSheet(ctx.aarav);
+        return null;
+      },
+    },
+    // Act 3: the afternoon
+    {
+      act: 2, focus: ["cust", "mgr"], who: "The agent acted first",
       caption: "Before anyone asked, the agent noticed Noah's pads were missing",
       sub: "His booked brake job had no pads on the shelf.",
       run: async (ctx) => {
@@ -659,7 +865,79 @@ export default function LiveView() {
       after: afterNehaForNoah,
     },
     {
-      act: 1, focus: ["tech", "mgr"], who: "Arrives damaged",
+      act: 2, focus: ["tech"], who: "Carlos finds a leak",
+      caption: "Carlos finds Olivia's water pump leaking",
+      sub: "In the middle of her brake job he reports it from his phone: one tap, Water pump.",
+      run: async () => {
+        setMgrNote(null);
+        setTech(CARLOS);
+        setCust(OLIVIA_RO); // her phone from here on: she hears what's happening with her car
+        await wait(1200);
+        screen("cust", "status");
+        screen("tech", "jobs");
+        const card = await findSoon("tech", "article.tjob", "Olivia");
+        card?.scrollIntoView({ block: "center" });
+        mark(card);
+        applyOverride(nav.current.i, { callout: ["tech", "[data-demo-callout]"] });
+        await wait(2500);
+        await api.asUser(CARLOS, "/tech/report", { ro_id: OLIVIA_RO, parts: ["water pump"], note: "" });
+        await until(async () => (await count(OLIVIA_RO, "no_source_found")) >= 1, t("the search for the pump"));
+        mark(null);
+        return { callout: null };
+      },
+    },
+    {
+      act: 2, focus: ["mgr"], who: "Nobody has it",
+      caption: "Three stores and every supplier: nobody has one",
+      sub: "No made-up date and never an empty list: five choices, each with a follow-up deadline.",
+      run: async () => {
+        setMgr(NEHA);
+        await showTab("today");
+        await findSoon("mgr", "article.areq-no_source", "Olivia");
+      },
+      point: [["mgr", "article.areq-no_source"]],
+      choice: {
+        label: "Send home and rebook when it arrives",
+        done: async () => (await count(OLIVIA_RO, "no_source_choice")) >= 1,
+        tap: () => tapIn("mgr", "article.areq-no_source", "Olivia", ".nosrc-grid button"),
+      },
+    },
+    {
+      act: 2, focus: ["mgr", "cust"], who: "Olivia is told",
+      caption: "Olivia is told the truth: no date we can't keep",
+      sub: "Her car is safe to drive, so she takes it home after her brakes, with a time she'll hear from us.",
+      run: async () => {
+        setCust(OLIVIA_RO);
+        await findSoon("mgr", ".sheet .phone-bubble");
+      },
+      point: [["mgr", ".sheet .phone-bubble"]],
+      choice: {
+        label: "Send text",
+        done: async () => (await count(OLIVIA_RO, "customer_texted")) >= 1,
+        tap: () => tap("mgr", ".sheet .sheet-actions .btn-primary"),
+      },
+      after: async () => {
+        screen("cust", "status");
+        await wait(2500);
+        return { callout: ["cust", ".cnotes li"] };
+      },
+    },
+    {
+      act: 2, focus: ["tech", "mgr"], who: "Olivia drives home",
+      caption: "Olivia drives home; her pump stays on Neha's list",
+      sub: "Carlos finishes her brakes. Awaited parts keeps the pump, and when Neha promised an update.",
+      run: async () => {
+        setCallout(null);
+        await finishJob(OLIVIA_RO, "Olivia", async () => !!(await carOf(OLIVIA_RO)).ready_at);
+        await api.handedOver(NEHA, OLIVIA_RO).catch(() => {});
+        await showTab("today");
+        await wait(1500);
+        await point("mgr", ".awaited-list li", "Olivia");
+      },
+      callout: ["mgr", ".awaited-list li", "Olivia"],
+    },
+    {
+      act: 2, focus: ["tech", "mgr"], who: "Arrives damaged",
       caption: "Arrives damaged: caught before fitting, Store C sends another set",
       sub: "No bay time lost on a bad part. Noah stays on promise.",
       run: async (ctx) => {
@@ -715,7 +993,27 @@ export default function LiveView() {
       after: afterNehaForNoah,
     },
     {
-      act: 1, focus: ["cust", "tech", "mgr"], who: "Delivered",
+      act: 2, focus: ["tech", "mgr"], who: "Aarav's car is ready",
+      caption: "Aarav's late alternator arrives and is fitted",
+      sub: "",
+      run: async (ctx) => {
+        setMgrNote(null);
+        mark(null);
+        await skipToArrival(ctx.aarav);
+        await until(async () => (await count(ctx.aarav, "part_arrived")) >= 1, t("Aarav's alternator"));
+        await finishJob(ctx.aarav, AARAV.name, async () => ["completed", "ready"].includes((await roOf(ctx.aarav)).status) || !!(await roOf(ctx.aarav)).ready_at);
+        await api.handedOver(NEHA, ctx.aarav).catch(() => {});
+        const ro = await roOf(ctx.aarav);
+        const late = ro.ready_at && ro.promised_at ? Math.round((new Date(ro.ready_at) - new Date(ro.promised_at)) / 60000) : null;
+        return {
+          sub: late == null ? t("Fitted, and the job is done.")
+            : late <= 0 ? t("Ready {time}, on his promise, even with the late van.", { time: fmtTime(ro.ready_at) })
+              : t("Ready {time}: {m} min after his first promise, and he knew the new time before it slipped.", { time: fmtTime(ro.ready_at), m: late }),
+        };
+      },
+    },
+    {
+      act: 2, focus: ["cust", "tech", "mgr"], who: "Delivered",
       caption: "Finishing Noah's car",
       sub: "",
       run: async (ctx) => {
@@ -812,6 +1110,118 @@ export default function LiveView() {
       },
       point: [["mgr", ".side-status"]],
     },
+    // Act 4: closing the loops
+    {
+      act: 3, focus: ["mgr", "cust"], who: "Olivia's pump arrives",
+      caption: "The pump arrives, but Olivia's car is at home",
+      sub: "So no bay is planned for a car that isn't here: she is offered free times instead.",
+      run: async () => {
+        setMgrNote(null);
+        setCallout(null);
+        setMgr(NEHA);
+        setCust(OLIVIA_RO);
+        await showTab("today");
+        await point("mgr", ".awaited-list li", "Olivia");
+        await wait(2500);
+        await tapIn("mgr", ".awaited-list li", "Olivia", ".awaited-actions button").catch(() => api.managerPartHere(OLIVIA_RO));
+        const rb = await until(async () => {
+          const r = (await carOf(OLIVIA_RO)).rebook;
+          return r?.slots?.length ? r : null;
+        }, t("Olivia's times"));
+        screen("cust", "status");
+        await wait(2000);
+        return {
+          sub: t("{n} times, each with a bay, a technician and the pump free for the whole job.", { n: rb.slots.length }),
+          callout: ["cust", ".ccard-good"],
+        };
+      },
+    },
+    {
+      act: 3, focus: ["cust"], who: "Olivia books",
+      caption: "Olivia books her own time with one tap",
+      sub: "No pick? Neha gets a call task in 4 hours, and the part goes back before its return window.",
+      run: async () => {
+        screen("cust", "status");
+        await wait(800);
+      },
+      point: [["cust", ".ccard-slots"]],
+      choice: {
+        label: "Pick a time",
+        done: async () => (await carOf(OLIVIA_RO)).rebook?.status === "booked",
+        tap: () => tap("cust", ".ccard-slots button"),
+      },
+      after: async () => {
+        const booked = (await carOf(OLIVIA_RO)).rebook?.booked;
+        await wait(1500);
+        await showTab("today");
+        await point("mgr", ".awaited-list li", "Olivia");
+        return booked
+          ? { caption: t("Olivia is booked back in: {time}", { time: booked.label }), sub: t("{bay} with {tech}; the pump is set aside for her car.", { bay: booked.bay, tech: booked.tech }), callout: ["cust", ".ccard"] }
+          : null;
+      },
+    },
+    {
+      act: 3, focus: ["mgr"], who: "Suppliers are scored",
+      caption: "Every delivery is scored: a late supplier is trusted less",
+      sub: "",
+      run: async () => {
+        setCallout(null);
+        await showTab("parts");
+        await findSoon("mgr", ".supplier-board");
+        const rows = (await api.asUser(NEHA, "/manager/suppliers").catch(() => null))?.suppliers || [];
+        const shaky = rows.find((r) => r.buffer_hours);
+        const good = rows.find((r) => !r.buffer_hours && r.on_time_pct != null);
+        return {
+          sub: [shaky && t("{s}: on time {p}%, so +{h} h on its quotes.", { s: shaky.source, p: shaky.on_time_pct, h: shaky.buffer_hours }),
+                good && t("{s}: {p}%, trusted as quoted.", { s: good.source, p: good.on_time_pct })].filter(Boolean).join(" "),
+        };
+      },
+      point: [["mgr", ".supplier-board"]],
+    },
+    {
+      act: 3, focus: ["mgr"], who: "Tomorrow, checked tonight",
+      caption: "Tonight, tomorrow's bookings are checked against stock",
+      sub: "",
+      run: async () => {
+        await showTab("parts");
+        await point("mgr", ".side-card.night");
+        await wait(1500);
+        await tap("mgr", ".side-card.night button").catch(() => api.nightCheck());
+        const warnings = await until(async () => {
+          const w = (await api.stalls()).night_warnings || [];
+          return w.length ? w : null;
+        }, t("tomorrow's check"), 20000).catch(() => []);
+        await point("mgr", ".side-card.night");
+        // e.g. "CR-V alternator": the model from "2020 Honda CR-V 1.5L", and the part it's missing
+        const who = warnings.map((w) => `${(w.vehicle_label || "").split(" ")[2] || ""} ${part(w.missing_detail?.[0]?.category || "").toLowerCase()}`.trim());
+        return warnings.length
+          ? {
+              caption: t("Tonight: {n} of tomorrow's cars are missing a part", { n: warnings.length }),
+              sub: t("{names}: caught tonight, not in a stuck bay.", { names: who.join(", ") }),
+            }
+          : { sub: t("Every car booked for tomorrow has its parts.") };
+      },
+      point: [["mgr", ".side-card.night"]],
+    },
+    {
+      act: 3, focus: ["mgr"], who: "The day in numbers",
+      caption: "The day in numbers",
+      sub: "",
+      run: async () => {
+        await showTab("reports");
+        await findSoon("mgr", ".reports");
+        const r = await api.asUser(NEHA, "/manager/reports?days=7&store_id=1").catch(() => null);
+        const d = (r?.daily || []).find((x) => x.today);
+        if (!d) return null;
+        return {
+          caption: t("Today: {h} idle bay hours saved, worth {rs}", { h: d.idle_hours_saved, rs: fmtInr(d.rupees_saved) }),
+          sub: t("Every stall today, counted in Reports: {k} promises kept, {x} missed, each with its reason.", {
+            k: d.promise_kept, x: d.promise_missed,
+          }),
+        };
+      },
+      point: [["mgr", ".reports"]],
+    },
   ];
   const total = steps.length;
 
@@ -905,7 +1315,8 @@ export default function LiveView() {
 
   /** What this run did, counted from its own event log (never typed in). */
   async function runCounts() {
-    const log = (await Promise.all([log_(SARAH_RO), log_(NOAH_RO)])).flat();
+    const cars = [SARAH_RO, NOAH_RO, OLIVIA_RO, EMMA_RO, nav.current.ctx.aarav].filter(Boolean);
+    const log = (await Promise.all(cars.map(log_))).flat();
     const n = (action, f = () => true) => log.filter((e) => e.action === action && f(e)).length;
     const texts = log.filter((e) => e.action === "customer_texted");
     const auto = texts.filter((e) => e.input?.automatic).length;
@@ -913,6 +1324,9 @@ export default function LiveView() {
     const rows = [
       [missing, t("{n} missing parts found", { n: missing })],
       [n("part_written_off"), t("{n} damaged delivery caught before fitting", { n: n("part_written_off") })],
+      [n("no_source_found"), t("{n} part nobody had: the car went home, then its customer booked it back in", { n: n("no_source_found") })],
+      [n("part_late"), t("{n} late van re-planned around", { n: n("part_late") })],
+      [n("walk_in") + n("no_show"), t("{a} walk-in and {b} no-show fitted into the day", { a: n("walk_in"), b: n("no_show") })],
       [n("auto_approved"), t("{n} decided by the agent alone", { n: n("auto_approved") })],
       [n("plan_approved") + n("last_unit_approved"), t("{n} approved by a person", { n: n("plan_approved") + n("last_unit_approved") })],
       [texts.length, t("{n} texts to customers ({a} automatic)", { n: texts.length, a: auto })],
@@ -1194,7 +1608,7 @@ export default function LiveView() {
           </figcaption>
           {actChip("cust")}
           <PhoneFrame title="Customer">
-            {keep(cust, demo ? [SARAH_RO, NOAH_RO] : []).filter((id) => linkOf(id)).map((id) => (
+            {keep(cust, demo ? [SARAH_RO, NOAH_RO, OLIVIA_RO] : []).filter((id) => linkOf(id)).map((id) => (
               <iframe key={`c${id}`} title="Customer" src={`#/c/${linkOf(id)}`} hidden={id !== cust} ref={(el) => el && id === cust && (custFrame.current = el)} />
             ))}
           </PhoneFrame>

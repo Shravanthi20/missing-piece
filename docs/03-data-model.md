@@ -200,6 +200,8 @@ erDiagram
 
 **The demo hinge:** Store A has **0** water pumps `TOY-WP-2021` but 4 pads and 4 rotors. The sister store has 2 water pumps. Store C has none, so Source ranks the sister store (₹8,375) first and Supplier A (₹18,250) second, with Supplier B (no delivery time) last.
 
+**Nobody has it:** the Outback's water pump `SUB-WP-2021` has 0 in all three stores and no supplier lists it, so finding it on Olivia's car (RO #4526) gives the **No source found** card. The walkthrough's afternoon uses it, then books her back in when the part arrives.
+
 Run `python seed.py` (inside `backend/`) to drop and reload everything, or use **Reset demo data** in the app.
 
 ## Migrations
