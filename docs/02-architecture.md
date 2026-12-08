@@ -78,6 +78,7 @@ flowchart TB
     APS[[APScheduler · 7 PM]]
 
     FE -->|REST, polled every 3s| BE
+    BE -.->|GET /stream · Server-Sent Events: something changed, refresh now| FE
     BE --> DB
     trust --> RD
     APS --> NC
