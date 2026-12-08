@@ -396,7 +396,20 @@ def job_done(payload: DoneIn, user: User = Depends(current_user), db: Session = 
         rest = [j for j in plan["jobs"] if j["ro_id"] == ro.id and j.get("idx", 0) not in done]
         pending = any(w["ro_id"] == ro.id for w in plan.get("waiting", []) + plan.get("unscheduled", []))
         finished_car = not rest and not pending
-    if finished_car:
+    from source.no_source import kept_for
+
+    kept = kept_for(ro.id, db) if finished_car else []
+    if kept:
+        # Today's work is done, but the car stays for its part (Leave it here, Not today, a loaner): it
+        # leaves the bay for the waiting area, and she's told that, not "ready for pickup"
+        from trust.auto_text import waiting_for_part
+
+        line = f"{tech} finished the {what} on {ro.customer_name}'s car. It waits outside for the {' and '.join(kept)}."
+        schedule = replan(ro.store_id, "job_done", db, commit=False, note=line, focus_ro=ro.id, free_tech=user.tech_id)
+        _log_replan(db, ro, schedule, f"{tech} finished the {what}")
+        waiting_for_part(db, ro, kept)
+        db.commit()
+    elif finished_car:
         # The last piece of the car's work: it's ready, leaves its bay, and the customer hears now
         from trust.auto_text import car_ready
 

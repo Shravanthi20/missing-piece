@@ -239,6 +239,26 @@ def test_not_today_for_found_work_that_is_safe_still_lets_her_leave_the_car(clie
         assert spot["where"] == "waiting_area"  # her brake job is done, the car waits outside for the pump
 
 
+def test_job_done_on_a_car_left_for_its_part_moves_it_out_and_does_not_say_ready(client):
+    from models import Message
+    from tests.test_roles import _neha_card
+
+    card = _neha_card(client)
+    client.post(f"/manager/approvals/{card['id']}/decide", json={"approve": False, "instead": "skip"}, headers=as_(NEHA))
+    client.post("/me/wait-choice", json={"answer": "leave"}, headers=as_(SARAH))
+    piece = next(j for j in client.get("/schedule?store_id=1").json()["jobs"] if j["ro_id"] == SARAH)
+    tech = {RAVI_T: RAVI, MAYA_T: MAYA}.get(piece["tech_id"], 103)
+    r = client.post("/tech/done", json={"ro_id": SARAH, "idx": piece.get("idx", 0), "done": True}, headers=as_(tech))
+    assert r.status_code == 200, r.text
+    with SessionLocal() as db:
+        assert db.query(RepairOrder).filter(RepairOrder.id == SARAH).first().status != "completed"
+        last = db.query(Message).filter(Message.ro_id == SARAH).order_by(Message.id.desc()).first()
+        assert (last.facts or {}).get("kind") == "waiting_for_part"
+        assert "is ready" not in last.text and "water pump" in last.text
+    spot = client.get("/schedule?store_id=1").json()["spots"][str(SARAH)]
+    assert spot["where"] == "waiting_area", spot
+
+
 # ---------------------------------------------------------------- every day, with every store
 
 def test_a_part_nobody_has_is_raised_every_day_with_this_store_and_the_sister_stores(client):

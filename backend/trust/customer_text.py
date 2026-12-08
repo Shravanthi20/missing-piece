@@ -96,6 +96,12 @@ def ready_text(customer: str, vehicle: str) -> str:
     return f"Hi {customer}, your {vehicle} is ready. You can pick it up now."
 
 
+def waiting_for_part_text(customer: str, vehicle: str, part: str) -> str:
+    """Today's work is finished, but the car stays (as she asked) until a part is here and fitted."""
+    return (f"Hi {customer}, today's work on your {vehicle} is done. It stays with us until the {part} is fitted, "
+            "as you asked, and we'll update you every day.")
+
+
 def update_text(customer: str, vehicle: str, pickup: datetime, told: str) -> str:
     """
     A later text, when the customer was already told a time: only what changed. The part was
