@@ -67,6 +67,20 @@ def car_ready(db, ro: RepairOrder) -> Optional[Message]:
                 "sent automatically: the work is finished", kind="ready")
 
 
+def waiting_for_part(db, ro: RepairOrder, parts) -> Optional[Message]:
+    """Today's work is finished but the car stays for its part, as she asked: say so, never "ready" (once)."""
+    from trust.customer_text import waiting_for_part_text
+    from workflow.views import vehicle_label
+
+    last = db.query(Message).filter(Message.ro_id == ro.id).order_by(Message.id.desc()).first()
+    if last is not None and (last.facts or {}).get("kind") == "waiting_for_part":
+        return None
+    what = " and ".join(parts) or "part"
+    return send(db, ro, waiting_for_part_text(ro.customer_name, vehicle_label(ro, db), what), None,
+                "sent automatically: today's work is finished, the car waits for its part",
+                kind="waiting_for_part", extra={"part": what})
+
+
 def already_told_on_time(db, ro: RepairOrder, pickup: Optional[datetime]) -> bool:
     """The last text was already "still on time" with this same pickup: another one would say nothing new."""
     from replan.service import pickup_words, told_pickup

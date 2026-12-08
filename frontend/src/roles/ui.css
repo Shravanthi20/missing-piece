@@ -1155,6 +1155,7 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; border: 1px solid 
 .live-callout { position: fixed; z-index: 95; pointer-events: auto; cursor: default; user-select: none; padding: 12px; border-radius: 18px; background: var(--mp-page, #fff);
   box-shadow: 0 0 0 3px rgba(8, 122, 255, .5), 0 22px 60px rgba(15, 23, 42, .35); max-height: calc(100vh - 220px); overflow: hidden; }
 .live-callout-zoom { zoom: 1.35; }
+.live-callout :is(button, a[href], [role="button"]):not(:disabled) { cursor: pointer; }
 .live-callout.from-right::before, .live-callout.from-left::before { content: ""; position: absolute; top: 22px; width: 14px; height: 14px; background: var(--mp-page, #fff);
   transform: rotate(45deg); box-shadow: -2px 2px 0 0 rgba(8, 122, 255, .5); }
 .live-callout.from-right::before { left: -7px; }

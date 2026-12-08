@@ -15,7 +15,7 @@ import Director from "./Director.jsx";
  * Every pane can switch to another person, and each app keeps its own language.
  *
  * "Watch the automation" is presenter-led: it starts from a clean morning, then waits at each step
- * until the presenter presses → (← shows the step before again, P pauses; auto-advance after 12 s
+ * until the presenter presses → (← shows the step before again, P pauses; auto-advance after 8 s
  * is optional). It acts for each person through their own app (it taps the same buttons they
  * would), and at a live choice it waits for the presenter's own tap in the phone or window, or
  * takes the usual answer on →. The acting panel is ringed, a dot travels on each hand-off, a
@@ -33,7 +33,8 @@ const TECHS = [101, 102, 103, 107]; // Store A's technicians: Ravi, Maya, Carlos
 // Aarav walks in at lunch with a Honda CR-V that won't charge: Store A has no alternator for it
 const AARAV = { name: "Aarav", vin: "5J6RW2H89LA014210", job: "alternator replacement", minutes: 90 };
 const VOICE_CLIP = "/samples/ravi-water-pump-hi.wav"; // "वाटर पंप लीक हो रहा है", read by the real voice pipeline
-const AUTO_SECONDS = 12;
+const AUTO_SECONDS = 8;
+const PACE = 0.6; // every pause inside a step, scaled
 const CALLOUT_ZOOM = 1.35; // matches .live-callout-zoom in ui.css
 const ACTS = ["Act 1 · Sarah, the hero", "Act 2 · A walk-in at lunch", "Act 3 · The afternoon", "Act 4 · Closing the loops"];
 const END_CARD = "Now live: AI off · Parts → Order · Stocking tips · Full record";
@@ -184,17 +185,19 @@ export default function LiveView() {
   // ------------------------------------------------------------------ helpers the steps use
   const frames = { tech: techFrame, mgr: mgrFrame, cust: custFrame };
   const docOf = (pane) => (pane === "dir" ? document : frames[pane].current?.contentDocument);
+  // The pauses that let a change be seen, scaled down together
   const wait = async (ms) => {
-    for (let left = ms; left > 0; left -= 200) {
+    for (let left = ms * PACE; left > 0; left -= 200) {
       if (stopped.current) throw new Error("stopped");
       await sleep(Math.min(200, left));
     }
   };
   const until = async (check, what, ms = 45000) => {
-    for (let left = ms; left > 0; left -= 1000) {
+    for (let left = ms; left > 0; left -= 500) {
       const hit = await check().catch(() => null);
       if (hit) return hit;
-      await wait(1000);
+      if (stopped.current) throw new Error("stopped");
+      await sleep(500);
     }
     throw new Error(t("Timed out waiting for {what}", { what }));
   };
@@ -1267,7 +1270,8 @@ export default function LiveView() {
           nav.current.pick = false;
           await s.choice.tap(ctx).catch((err) => notify(err.message, "error"));
         }
-        await wait(700);
+        await sleep(400);
+        if (stopped.current) throw new Error("stopped");
       }
       setDemo((d) => ({ ...d, choice: null }));
     }
@@ -1465,7 +1469,7 @@ export default function LiveView() {
       const floor = (area ? area.bottom : window.innerHeight) - 8;
       const tall = r.height * CALLOUT_ZOOM + 26;
       const top = Math.max((area ? area.top : 0) + 8, Math.min(f.top + r.top, floor - tall));
-      const next = { html, side: pane === "cust" ? "left" : "right", top, maxH: floor - top,
+      const next = { html, pane, selector, text, side: pane === "cust" ? "left" : "right", top, maxH: floor - top,
                      x: pane === "cust" ? box.left - 18 : box.right + 18, w: r.width };
       const sig = `${html.length}|${Math.round(top)}|${Math.round(floor)}`;
       if (sig !== last) {
@@ -1477,6 +1481,18 @@ export default function LiveView() {
     const id = setInterval(draw, 900);
     return () => clearInterval(id);
   }, [calloutKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The enlarged copy is only a picture: a tap on one of its buttons presses the same button in the phone
+  const TAPPABLE = "button, a[href], [role='button']";
+  const pressReal = (e) => {
+    const hit = e.target.closest(TAPPABLE);
+    if (!hit || !callout) return;
+    const copies = [...e.currentTarget.querySelectorAll(TAPPABLE)];
+    const el = find(callout.pane, callout.selector, callout.text);
+    if (!el) return;
+    const real = [...(el.matches(TAPPABLE) ? [el] : []), ...el.querySelectorAll(TAPPABLE)][copies.indexOf(hit)];
+    if (real && !real.disabled) real.click();
+  };
 
   // A sheet open on the manager's screen (a text to send, a choice) is for tapping: nothing covers it
   const [mgrSheet, setMgrSheet] = useState(false);
@@ -1625,6 +1641,7 @@ export default function LiveView() {
             exit={{ opacity: 0 }}
             transition={{ duration: 0.25 }}
             aria-hidden="true"
+            onClick={pressReal}
           >
             <div className="live-callout-zoom" style={{ width: callout.w }} dangerouslySetInnerHTML={{ __html: callout.html }} />
           </motion.div>

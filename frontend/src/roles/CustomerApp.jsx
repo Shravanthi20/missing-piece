@@ -144,7 +144,7 @@ function Note({ n, askHere, declinedHere, car, extra, onChanged, notify }) {
  * or stay with us until it's fitted, her choice. A car that isn't safe stays, and the page says why.
  */
 function WaitChoice({ offer, car, onChanged, notify }) {
-  const { t, part } = useT();
+  const { t, part, job } = useT();
   const [busy, setBusy] = useState(null);
   const what = offer.parts.map((p) => part(p).toLowerCase()).join(", ");
   async function choose(answer) {
@@ -182,7 +182,7 @@ function WaitChoice({ offer, car, onChanged, notify }) {
     <section className="ccard ccard-warn">
       <h3><Icon.Wrench width={16} height={16} /> {t("The {part} can't be fitted today", { part: what })}</h3>
       <p>{offer.kind === "skip"
-        ? t("Your {job} goes ahead. Take your car home after it, or leave it with us until the {part} is fitted?", { job: car.job_type, part: what })
+        ? t("Your {job} goes ahead. Take your car home after it, or leave it with us until the {part} is fitted?", { job: job(car.job_type).toLowerCase(), part: what })
         : t("Your car is safe to drive without it. Take it home until the part is here, or leave it with us until it's fitted?")}</p>
       <div className="ccard-actions">
         <button className="btn btn-primary" onClick={() => choose("home")} disabled={!!busy}>

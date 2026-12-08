@@ -7,7 +7,7 @@
 An AI agent for dealership service departments. It **spots** a stalled repair the moment a technician says it, **sources** the right part across sister stores and suppliers, and **re-plans** every bay so the customer still gets their car on time.
 
 [![checks](https://github.com/Shravanthi20/missing-piece/actions/workflows/checks.yml/badge.svg)](https://github.com/Shravanthi20/missing-piece/actions/workflows/checks.yml)
-![Tests](https://img.shields.io/badge/tests-381%20(376%20without%20PostgreSQL)-2ea44f)
+![Tests](https://img.shields.io/badge/tests-382%20(377%20without%20PostgreSQL)-2ea44f)
 ![Languages](https://img.shields.io/badge/languages-English%20·%20हिन्दी%20·%20ಕನ್ನಡ%20·%20தமிழ்-4f8cff)
 ![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
 ![React](https://img.shields.io/badge/frontend-React%20%2B%20Vite-61dafb)
@@ -819,7 +819,7 @@ export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 python -m pytest -q
 ```
 
-Tests use their own SQLite file and switch the AI off, so they need no network or keys, and never read or write the saved Sarvam answers. The suite has **381 tests (376 run without PostgreSQL)**; the other 5 need PostgreSQL: set `TEST_POSTGRES_URL` and takes about 3 minutes. `PYTEST_DISABLE_PLUGIN_AUTOLOAD` keeps unrelated pytest plugins installed on your machine from loading.
+Tests use their own SQLite file and switch the AI off, so they need no network or keys, and never read or write the saved Sarvam answers. The suite has **382 tests (377 run without PostgreSQL)**; the other 5 need PostgreSQL: set `TEST_POSTGRES_URL` and takes about 3 minutes. `PYTEST_DISABLE_PLUGIN_AUTOLOAD` keeps unrelated pytest plugins installed on your machine from loading.
 
 **On every push and pull request**, [GitHub Actions](.github/workflows/checks.yml) runs three jobs: the full test suite on SQLite, the 5 row-lock and order-key tests against a real PostgreSQL 16, and a production build of the web app.
 
@@ -1023,7 +1023,7 @@ missing-piece/
 │   ├── ai_guard.py        refuses misleading notes, removes personal data, checks AI answers
 │   ├── demo_guard.py      presenter lock, presenter token and auto reset for a shared demo
 │   ├── scripts/           evidence: scenarios (5 methods, 200 stalls), scale, note evaluation
-│   └── tests/             381 tests (376 run without PostgreSQL); tests/data has the misleading and fresh note sets
+│   └── tests/             382 tests (377 run without PostgreSQL); tests/data has the misleading and fresh note sets
 ├── frontend/
 │   ├── public/            app manifests, icons, service worker
 │   └── src/
@@ -1093,7 +1093,7 @@ What Missing Piece does not prove yet, so the numbers above are read the right w
 - **The AI uses outside services** (Gemini or OpenAI for notes and wording, Sarvam for voice and translation). Without keys, keyword rules and hand-written templates take over, which covers fewer phrasings and fewer languages. Gemini is called through `google-generativeai`, which Google has deprecated; moving to `google-genai` needs newer `pydantic` and `httpx` first.
 
 **Testing**
-- **The 381 backend tests (376 run without PostgreSQL) and the web app build run on every push.** The 30-step browser walkthrough doesn't: it needs a running backend, the AI switched on and a public `APP_URL`, so it is run by hand.
+- **The 382 backend tests (377 run without PostgreSQL) and the web app build run on every push.** The 30-step browser walkthrough doesn't: it needs a running backend, the AI switched on and a public `APP_URL`, so it is run by hand.
 
 ## Future scope
 

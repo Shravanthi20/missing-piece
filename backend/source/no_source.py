@@ -432,6 +432,20 @@ def wait_answer(ro_id: int, db) -> Optional[Dict[str, Any]]:
     return json.loads(row.value) if row else None
 
 
+def kept_for(ro_id: int, db) -> List[str]:
+    """
+    The parts this car stays at the shop for once its other work is done: she tapped Leave it here, or
+    the manager chose Not today (and she hasn't said she's taking it home) or a loaner. [] otherwise.
+    """
+    answer = (wait_answer(ro_id, db) or {}).get("answer")
+    if answer == "home":
+        return []
+    st = state(ro_id, db) or {}
+    if answer == "leave" or st.get("choice") in ("not_today", "loaner"):
+        return list(st.get("parts") or (skipped(ro_id, db) or {}).get("parts") or ["part"])
+    return []
+
+
 def wait_offer(ro: RepairOrder, db) -> Optional[Dict[str, Any]]:
     """
     The choice the customer gets after "Not today", for their app: {kind, parts, safe, answer}.
